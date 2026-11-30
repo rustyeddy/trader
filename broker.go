@@ -298,15 +298,16 @@ func (br *broker) nextID() string {
 // (nil for none), the order being filled:
 //
 //   - margin, notional and risk: what its submitted opens that have not filled yet
-//     hold, each at its reference price. An open's risk is its risk at the price
-//     bound, or its planned risk when it has no bound. Closes reserve nothing.
+//     hold, margin and notional at each one's reference price. An open's risk is
+//     its risk at the price bound, or its planned risk in a market that bypasses
+//     the bound; one without it is unknown. Closes reserve nothing.
 //   - heldRisk: what its open positions lose if each is closed at its live stop
 //     (the stop order the broker holds, as amends and trails left it) from its
 //     latest mark: units times the losing-side distance from the mark to the stop,
 //     zero when the mark is at or beyond it. A stop that locks in profit still
 //     counts the distance from the mark, which current equity includes.
-//   - unknown: the first open or position whose risk it cannot tell, an open that
-//     was never sized or a position with no stop or more than one; "" when none.
+//   - unknown: the first open or position whose risk it cannot tell, an open with
+//     no risk recorded or a position with no stop or more than one; "" when none.
 //     The account refuses new exposure on it rather than count it as zero.
 func (br *broker) reserved(act *account, except *order) (reservation, error) {
 	zero, err := zeroMoneyOf(act.currency)
@@ -333,13 +334,18 @@ func (br *broker) reserved(act *account, except *order) (reservation, error) {
 			if r.notional, err = r.notional.Add(n); err != nil {
 				return reservation{}, err
 			}
-			risk := o.risk.atBound
-			if !risk.IsValid() {
-				risk = o.risk.planned
+			// marginFor above has already refused an unknown market. A market with
+			// a price bound must have its risk at the bound (a limit entry's is its
+			// planned risk, with no buffer); the planned risk, which is smaller,
+			// would reserve too little.
+			mkt, _ := br.markets.lookup(o.instrument)
+			risk, what := o.risk.atBound, "risk at its price bound"
+			if mkt.rules.unbounded {
+				risk, what = o.risk.planned, "planned risk"
 			}
 			if !risk.IsValid() {
 				if r.unknown == "" {
-					r.unknown = "pending open " + o.id + " on " + o.instrument + " has no planned risk"
+					r.unknown = "pending open " + o.id + " on " + o.instrument + " has no " + what
 				}
 				continue
 			}

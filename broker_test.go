@@ -396,16 +396,16 @@ func TestBroker_Submit_UnknownInstrumentIsFatal(t *testing.T) {
 }
 
 // The account's pending opens reserve their margin and their notional at their
-// reference prices, and their risk at their price bound (or as planned without
-// one); closes and other accounts' orders reserve nothing, and the order being
-// filled is left out of its own reservation.
+// reference prices, and their risk (planned here: the test markets bypass the
+// price bound); closes and other accounts' orders reserve nothing, and the order
+// being filled is left out of its own reservation.
 func TestBroker_Reserved(t *testing.T) {
 	captureLogs(t)
 	second := &order{accountID: "a", instrument: "EURUSD", action: open, units: qty(5000), price: px(110000), state: stateSubmitted, // $110 margin, $5500 notional
-		risk: orderRisk{planned: usd(50)}} // no bound: its planned risk
+		risk: orderRisk{planned: usd(50)}}
 	br := &broker{id: "t", markets: testMarkets(), orders: map[string][]*order{"EURUSD": {
 		{accountID: "a", instrument: "EURUSD", action: open, units: qty(10000), price: px(110000), state: stateSubmitted, // $220, $11000
-			risk: orderRisk{planned: usd(100), atBound: usd(102)}}, // its risk at the bound
+			risk: orderRisk{planned: usd(100), atBound: usd(102)}}, // no bound in these markets: planned
 		second,
 		{accountID: "a", instrument: "EURUSD", action: close, state: stateSubmitted},                                      // frees, never reserves
 		{accountID: "b", instrument: "EURUSD", action: open, units: qty(99999), price: px(110000), state: stateSubmitted}, // another account's
@@ -415,16 +415,61 @@ func TestBroker_Reserved(t *testing.T) {
 
 	got, err := br.reserved(act, nil)
 	require.NoError(t, err)
-	assert.Equal(t, reservation{margin: usd(330), notional: usd(16500), risk: usd(152), heldRisk: zero}, got)
+	assert.Equal(t, reservation{margin: usd(330), notional: usd(16500), risk: usd(150), heldRisk: zero}, got)
 
 	without, err := br.reserved(act, second)
 	require.NoError(t, err)
-	assert.Equal(t, reservation{margin: usd(220), notional: usd(11000), risk: usd(102), heldRisk: zero}, without,
+	assert.Equal(t, reservation{margin: usd(220), notional: usd(11000), risk: usd(100), heldRisk: zero}, without,
 		"the order being filled is not its own reservation")
 
 	none, err := br.reserved(&account{id: "nobody", currency: usdCurrency}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, reservation{margin: zero, notional: zero, risk: zero, heldRisk: zero}, none)
+}
+
+// In a market with a price bound a pending open reserves its risk at the bound,
+// never the smaller planned risk: one without it is unknown, however much it
+// planned. A recorded zero is a risk of zero, not a missing one.
+func TestBroker_Reserved_ABoundedOpenReservesItsRiskAtTheBound(t *testing.T) {
+	captureLogs(t)
+	for _, tc := range []struct {
+		name    string
+		risk    orderRisk
+		want    string
+		unknown string
+	}{
+		{"at the bound", orderRisk{planned: usd(100), atBound: usd(102)}, "102", ""},
+		{"zero at the bound", orderRisk{planned: cents(0), atBound: cents(0)}, "0", ""},
+		{"planned but no risk at the bound", orderRisk{planned: usd(100)}, "0",
+			"pending open t-1 on EURUSD has no risk at its price bound"},
+		{"neither", orderRisk{}, "0", "pending open t-1 on EURUSD has no risk at its price bound"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			br, act := boundedBroker()
+			br.orders["EURUSD"] = []*order{{id: "t-1", accountID: "a", instrument: "EURUSD", action: open,
+				units: qty(10000), price: eurusd1_10, state: stateSubmitted, risk: tc.risk}}
+
+			got, err := br.reserved(act, nil)
+
+			require.NoError(t, err)
+			assert.Equal(t, usdText(tc.want), got.risk)
+			assert.Equal(t, tc.unknown, got.unknown)
+		})
+	}
+	t.Run("a market that bypasses the bound uses the planned risk, and needs it", func(t *testing.T) {
+		br, act := newFillBroker()
+		o := &order{id: "t-1", accountID: "a", instrument: "EURUSD", action: open,
+			units: qty(10000), price: eurusd1_10, state: stateSubmitted, risk: orderRisk{planned: cents(0)}}
+		br.orders["EURUSD"] = []*order{o}
+		got, err := br.reserved(act, nil)
+		require.NoError(t, err)
+		assert.Empty(t, got.unknown, "a recorded zero")
+
+		o.risk = orderRisk{atBound: usd(102)}
+		got, err = br.reserved(act, nil)
+		require.NoError(t, err)
+		assert.Equal(t, "pending open t-1 on EURUSD has no planned risk", got.unknown)
+	})
 }
 
 // A position's risk is what it loses from its mark to its live stop, the one the
@@ -1331,6 +1376,27 @@ func TestBroker_AmendingTheStopChangesWhatAPositionRisks(t *testing.T) {
 	assert.Equal(t, usdText("181.81"), after.heldRisk, "18,181 x 0.01: break-even still risks the profit")
 }
 
+// A trailing stop that follows the price up cuts what the position risks to the
+// distance from the mark to the trailed level. 18,181 units bought at 1.10000,
+// trailing 0.00550 behind the high: a bar to 1.12000 closing at 1.11500 trails the
+// stop to 1.11450, leaving 18,181 x 0.0005 at risk instead of 18,181 x 0.0205.
+func TestBroker_ATrailingStopChangesWhatAPositionRisks(t *testing.T) {
+	captureLogs(t)
+	br, act := newFillBroker()
+	ctx := context.Background()
+	o := &order{Time: testStart, accountID: "a", instrument: "EURUSD", direction: long, action: open,
+		orderType: marketOrder, price: eurusd1_10, stopLoss: px(109450), trail: px(550)}
+	require.NoError(t, br.submit(ctx, o))
+	require.NoError(t, br.onBar(ctx, riskBar(1, 110000, 110000, 110000, 110000)))
+	require.Equal(t, stateFilled, o.state)
+
+	require.NoError(t, br.onBar(ctx, riskBar(2, 110000, 112000, 110000, 111500)))
+
+	r, err := br.reserved(act, nil)
+	require.NoError(t, err)
+	assert.Equal(t, usdText("9.0905"), r.heldRisk)
+}
+
 // A position with no stop has no known risk, so no new open is admitted beside it;
 // one with a stop leaves the rest of the room.
 func TestBroker_Submit_APositionWithNoStopRefusesNewOpens(t *testing.T) {
@@ -1545,8 +1611,8 @@ func TestBroker_Submit_PendingOpensShareTheGrossRoom(t *testing.T) {
 	assert.Equal(t, qty(45454), again.units, "the cancelled open's room is free again")
 }
 
-// Each way an open leaves the queue unfilled gives its gross room back: cancelled,
-// expired, or rejected at the fill. Caps here: 5x an order, 7x gross, on 10,000,
+// Each way an open leaves the queue unfilled gives its gross room and its
+// reserved risk back: cancelled, expired, or rejected at the fill. Caps here: 5x an order, 7x gross, on 10,000,
 // so while the first open waits a second would get only 18,182 units.
 func TestBroker_AnOpenThatLeavesTheQueueUnfilledReleasesItsRoom(t *testing.T) {
 	captureLogs(t)
@@ -1580,11 +1646,15 @@ func TestBroker_AnOpenThatLeavesTheQueueUnfilledReleasesItsRoom(t *testing.T) {
 			held, err := br.reserved(act, nil)
 			require.NoError(t, err)
 			require.Equal(t, num.MustParseMoney("49999.4", usdCurrency), held.notional, "the first open holds its room")
+			require.Equal(t, usdText("4.99994"), held.risk, "and its risk: 45,454 x 0.00011")
 
 			tc.leave(t, br, first)
 
 			require.Equal(t, tc.state, first.state)
 			assert.Empty(t, act.positions)
+			left, err := br.reserved(act, nil)
+			require.NoError(t, err)
+			assert.True(t, left.risk.IsZero(), "its risk is released")
 			second := capOpen("GBPUSD")
 			require.NoError(t, br.submit(ctx, second))
 			assert.Equal(t, qty(45454), second.units, "not 18,182: the room is free again")

@@ -230,10 +230,10 @@ func (r leverageRoom) over(notional num.Money) (string, error) {
 }
 
 // reservation is what the broker knows of an account's exposure (see
-// broker.reserved): what its submitted opens that have not filled hold (margin,
-// notional and risk, estimates at their reference prices, not the worst case),
-// what its positions risk to their live stops (heldRisk), and what it cannot
-// tell the risk of (unknown, "" for nothing).
+// broker.reserved): what its submitted opens that have not filled hold (margin
+// and notional, estimates at their reference prices, not the worst case; risk,
+// at their price bounds), what its positions risk from their marks to their live
+// stops (heldRisk), and what it cannot tell the risk of (unknown, "" for nothing).
 type reservation struct {
 	margin, notional, risk, heldRisk num.Money
 	unknown                          string

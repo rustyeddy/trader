@@ -409,7 +409,7 @@ lose 1% at once. One limit bounds their sum, as a fraction of equity (#748):
 | Counts | As |
 |---|---|
 | each open position | its units times the distance from its latest mark to its live stop (as amends and trails left it), on the losing side; zero when the mark is at or past the stop |
-| each pending open | its risk at its [price bound](#entry-price-bound), or its planned risk when it has none (a limit entry) |
+| each pending open | its risk at its [price bound](#entry-price-bound) (a limit entry has no buffer, so that is its planned risk) |
 | this open | its units times its stop distance plus the entry buffer at sizing; its risk from the fill price to its stop at the fill |
 
 The limit is 3% of equity, the owner's provisional research setting, not a validated
@@ -431,9 +431,11 @@ optimum; no option changes it.
   are never refused, and an account over the limit is not reduced.
 - An unset limit refuses every open (`no aggregate risk limit set`).
 - **Not a maximum loss.** It is the planned loss if every stop filled at its level from
-  the current marks. Gaps, spread, commission and slippage can lose more, and marks are
-  the latest bar's close, which can be stale for an instrument with no bar in the frame.
-  Correlation is not modelled: positions in correlated instruments count separately.
+  the current marks. Gaps, spread, commission and slippage can lose more. A mark is the
+  latest price Trader has: at sizing, the close of the instrument's latest bar; at a fill,
+  the open of its bar in that frame, which the broker marks before any fill. An instrument
+  with no bar in the frame keeps its older mark, which can be stale. Correlation is not
+  modelled: positions in correlated instruments count separately.
 - EMAX's results do not change. Run on one instrument it never asks to open while it
   holds a position or has another open waiting (none of WFA-02's 31,527 opens did), so
   only the open's own 1% counts. On EURUSD and GBPUSD together (the March 2024 replay in
