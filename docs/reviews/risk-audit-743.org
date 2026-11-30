@@ -54,8 +54,8 @@ audited code.
 |----+-------------------------------------------------+------------------------------------------------------------------------+---------------------------------------------------------------------|
 | F1 | Stop must be beyond the reference; on tick      | =TestTrader_OnFrame_AClaimedPriceCannotEnlargeAMarketOpen=                  | Fixed (#745): sized from the decision close                         |
 | F2 | Entry price bound; margin and notional rechecked at the fill | =TestBroker_Fill_AnEntryFillsOnlyWithinItsPriceBound=                                    | Fixed (#746)                                                        |
-| F3 | Gap fills at the open and is journaled          | =..._KnownDefect743_AGapThroughTheStopScalesWithPositionSize=, =TestBroker_OnBar_GapThroughTheStopFillsAtTheOpen= | Cannot be prevented; limit size (D3) and report it (F7) |
-| F4 | Margin limit; USD 50m per order                 | =TestAccount_Size_Open_PlannedLossAcrossStopDistances=                 | Owner-set exposure cap independent of the stop (D3)                 |
+| F3 | Gap fills at the open and is journaled          | =TestBroker_TheLeverageCapShrinksTheLossOfAOnePercentGapThroughATightStop=, =TestBroker_OnBar_GapThroughTheStopFillsAtTheOpen= | Cannot be prevented; size limited (#747), reported (F7) |
+| F4 | Margin limit; USD 50m per order; leverage caps  | =TestAccount_Size_Open_PlannedLossAcrossStopDistances=                 | Fixed (#747): 5x per order, 10x gross                               |
 | F5 | Pending opens reserve margin                    | =..._KnownDefect743_PlannedRiskAddsUpAcrossInstruments=, =TestBroker_Submit_ReservedMarginShrinksTheNextOrder= | Aggregate planned-loss limit, listed as not yet in ADR-093 (D4) |
 | F6 | None                                            | None                                                                   | State it in results; model costs in its own issue                   |
 | F7 | Run settings; rejection reasons in =events.jsonl= | None                                                                 | Record binding limit, planned risk and risk at fill per order       |
@@ -158,10 +158,16 @@ No policy numbers are proposed here.
   backtests diverge from live trading. A live broker cannot know a market fill in
   advance, so a rejection rule must say how it applies there. Owner approval
   before implementation.
-- D3 (F3, F4) :: Add a cap on position or gross notional as a multiple of equity,
-  independent of stop distance and of broker margin. *Suggested: yes*, per order
-  and account-wide, with no default until the owner sets one; per ADR-093 an
-  unset required control must block, not mean unlimited.
+- D3 (F3, F4) :: *Decided 2026-11-30, implemented in #747.* Leverage caps as
+  multiples of equity, independent of stop distance and of broker margin: 5x per
+  order and 10x gross across positions (at their marks) and pending opens (at
+  their reference prices), as provisional research settings. A binding cap
+  shrinks the order; a fill over either is rejected; closes are never refused;
+  unset caps refuse every open (ADR-093). See "Leverage caps" in
+  =docs/UsersGuide.md=. A gap through the stop still loses more than planned, now
+  about 5% for a 1% gap at the cap. The original question: add a cap on position or
+  gross notional as a multiple of equity, per order and account-wide, with no
+  default until the owner sets one.
 - D4 (F5) :: Add an aggregate planned-loss limit across positions and pending
   opens. Needed before trading several instruments or paper trading.
 
@@ -178,7 +184,7 @@ the risk limit for those opens; D3 should be settled first.
 |---------+----------+-------+--------------------------------------------------|
 | F1      | D1       | #745  | replaced (fixed)                                 |
 | F2      | D2       | #746  | replaced (fixed)                                 |
-| F3, F4  | D3       | #747  | =..._AGapThroughTheStop...= (margin-capped case) |
+| F3, F4  | D3       | #747  | replaced (fixed)                                 |
 | F5      | D4       | #748  | =..._PlannedRiskAddsUpAcrossInstruments=         |
 | F7      | -        | #749  | none; an unmet acceptance item of #743           |
 | F10     | D5       | #750  | =..._AStopIgnoresTheBidAndAsk...=                |

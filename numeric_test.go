@@ -154,7 +154,7 @@ func TestAccount_Size_Open_VerificationDropsAStepThatOvershoots(t *testing.T) {
 	o := openOrderAt("EURUSD", long, px(2_000_000)) // price 20, stop 19.8: replaced below
 	o.stopLoss = px(1_000_000)                      // a stop of 10 away
 
-	err := a.size(o, cents(0))
+	err := a.size(o, reserving(cents(0)))
 
 	require.ErrorIs(t, err, errOrderTooSmall, "the one unit that overshoots is dropped, leaving none")
 	assert.True(t, o.units.IsZero())

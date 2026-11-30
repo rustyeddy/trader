@@ -37,7 +37,7 @@ func TestFinancialGolden_FillsMarksAndAccountBalance(t *testing.T) {
 			a := newAccount("golden", money("10000"), testMarkets())
 			start := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
 			openOrder := &order{instrument: "EURUSD", action: open, direction: tc.side, units: qty(10000)}
-			require.NoError(t, a.applyFill(openOrder, price(tc.entry), start))
+			require.NoError(t, a.applyFill(openOrder, price(tc.entry), start, cents(0)))
 			require.Equal(t, money("10000"), a.balance)
 			require.Equal(t, money("10000"), must1(a.equity()))
 
@@ -47,7 +47,7 @@ func TestFinancialGolden_FillsMarksAndAccountBalance(t *testing.T) {
 			require.Equal(t, expectedMarkedEquity, must1(a.equity()))
 
 			closeOrder := &order{instrument: "EURUSD", action: close}
-			require.NoError(t, a.applyFill(closeOrder, price(tc.exit), start.Add(time.Hour)))
+			require.NoError(t, a.applyFill(closeOrder, price(tc.exit), start.Add(time.Hour), cents(0)))
 			require.Equal(t, money(tc.realized), a.trades[0].pnl)
 			require.Equal(t, money(tc.finalBalance), a.balance)
 			require.Equal(t, money(tc.finalBalance), must1(a.equity()))
@@ -62,7 +62,7 @@ func TestFinancialGolden_FillsMarksAndAccountBalance(t *testing.T) {
 func TestFinancialGolden_EquityPathForDrawdownResearch(t *testing.T) {
 	a := newAccount("golden", usd(10000), testMarkets())
 	entry := &order{instrument: "EURUSD", action: open, direction: long, units: qty(10000)}
-	require.NoError(t, a.applyFill(entry, num.MustParsePrice("1.10000"), testStart))
+	require.NoError(t, a.applyFill(entry, num.MustParsePrice("1.10000"), testStart, cents(0)))
 
 	for _, point := range []struct {
 		mark   string

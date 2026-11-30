@@ -42,6 +42,13 @@ var (
 // an account trading policy, separate from any provider constraint (ADR-087).
 const defaultMaxOrderNotional = "50000000"
 
+// The leverage caps every account starts with, as multiples of equity: the
+// owner's provisional research settings (#747), not a validated optimum.
+var (
+	defaultMaxOrderLeverage = num.MustParseRate("5")
+	defaultMaxGrossLeverage = num.MustParseRate("10")
+)
+
 // zeroMoney is a zero amount in currency c, which must be valid: for constants
 // and fixtures. Engine code uses zeroMoneyOf.
 func zeroMoney(c num.Currency) num.Money { return num.MustParseMoney("0", c) }

@@ -22,6 +22,16 @@ const (
 	EntryPolicyCustom = "custom"
 )
 
+// How a run caps leverage (Settings.LeveragePolicy).
+const (
+	// LeveragePolicyCaps caps each open's notional, and the account's gross
+	// notional, at a multiple of equity (#747).
+	LeveragePolicyCaps = "caps"
+	// LeveragePolicyUncapped is a run that bypasses the caps. No run option does
+	// that; only code inside the engine, such as its tests, can.
+	LeveragePolicyUncapped = "uncapped"
+)
+
 // Settings are the risk and account settings a run is sized and admitted under,
 // read from the account, broker and markets the engine uses. They are facts about
 // the run: no client sets them.
@@ -31,6 +41,15 @@ type Settings struct {
 	RiskPerTrade num.Rate `json:"risk_per_trade"`
 	// MaxOrderNotional is the largest notional one opening order may have.
 	MaxOrderNotional num.Money `json:"max_order_notional"`
+	// LeveragePolicy says whether the leverage caps apply. It is empty in the
+	// record of a run made before there were caps.
+	LeveragePolicy string `json:"leverage_policy"`
+	// MaxOrderLeverage is the largest notional one open may have, and
+	// MaxGrossLeverage the largest gross notional of the account's positions and
+	// pending opens with it, as multiples of equity ("5" is 5x). Absent under
+	// LeveragePolicyCaps means unset: opens are refused.
+	MaxOrderLeverage *num.Rate `json:"max_order_leverage,omitempty"`
+	MaxGrossLeverage *num.Rate `json:"max_gross_leverage,omitempty"`
 	// MarginPolicy says whether the broker liquidates by the engine's default rules
 	// (MarginPolicyDefault) or not (MarginPolicyCustom).
 	MarginPolicy string `json:"margin_policy"`
@@ -80,9 +99,22 @@ func settingsOf(br *broker, act *account) Settings {
 	s := Settings{
 		RiskPerTrade:     act.riskPct,
 		MaxOrderNotional: act.maxOrderNotional,
+		LeveragePolicy:   LeveragePolicyCaps,
 		MarginPolicy:     MarginPolicyDefault,
 		EntryPolicy:      EntryPolicyPriceBound,
 		Instruments:      []InstrumentLimits{},
+	}
+	if act.leverageUncapped {
+		s.LeveragePolicy = LeveragePolicyUncapped
+	} else {
+		if r := act.maxOrderLeverage; r != nil {
+			copied := *r // a caller cannot change the account through the settings
+			s.MaxOrderLeverage = &copied
+		}
+		if r := act.maxGrossLeverage; r != nil {
+			copied := *r
+			s.MaxGrossLeverage = &copied
+		}
 	}
 	if br.margin != nil || br.closeout != nil || br.completeCloseout {
 		s.MarginPolicy = MarginPolicyCustom

@@ -38,7 +38,7 @@ var eurusd1_10 = px(110000)
 // openOrderAt is an open order with the stop a strategy would give it: 1% of
 // the price away on the losing side, at least one point.
 // fillOn applies a fill at the price and time already on the order.
-func fillOn(a *account, o *order) error { return a.applyFill(o, o.fillPrice, o.Time) }
+func fillOn(a *account, o *order) error { return a.applyFill(o, o.fillPrice, o.Time, cents(0)) }
 
 func openOrderAt(sym string, d direction, p num.Price) *order {
 	pts := points(p)
@@ -74,7 +74,7 @@ func TestAccount_Size_Open(t *testing.T) {
 				act.riskPct = tt.riskPct
 				o := openOrderAt("EURUSD", d, eurusd1_10)
 
-				require.NoError(t, act.size(o, cents(0)))
+				require.NoError(t, act.size(o, reserving(cents(0))))
 
 				assert.Equal(t, qty(tt.wantUnits), o.units)
 				assert.Equal(t, stateSized, o.state)
@@ -88,11 +88,11 @@ func TestAccount_Size_Open(t *testing.T) {
 func TestAccount_Size_Open_NeverChangesTheStrategysStop(t *testing.T) {
 	captureLogs(t)
 	l := openOrderAt("EURUSD", long, eurusd1_10)
-	require.NoError(t, newAccount("a", usd(10000), testMarkets()).size(l, cents(0)))
+	require.NoError(t, newAccount("a", usd(10000), testMarkets()).size(l, reserving(cents(0))))
 	assert.Equal(t, px(108900), l.stopLoss)
 
 	s := openOrderAt("EURUSD", short, eurusd1_10)
-	require.NoError(t, newAccount("a", usd(10000), testMarkets()).size(s, cents(0)))
+	require.NoError(t, newAccount("a", usd(10000), testMarkets()).size(s, reserving(cents(0))))
 	assert.Equal(t, px(111100), s.stopLoss)
 }
 
@@ -102,13 +102,13 @@ func TestAccount_Size_Open_UsesAStrategyStop(t *testing.T) {
 	// A 2% stop (2200 points) halves the units compared with the default 1%.
 	l := openOrderAt("EURUSD", long, eurusd1_10)
 	l.stopLoss = px(107800)
-	require.NoError(t, newAccount("a", usd(10000), testMarkets()).size(l, cents(0)))
+	require.NoError(t, newAccount("a", usd(10000), testMarkets()).size(l, reserving(cents(0))))
 	assert.Equal(t, qty(4545), l.units) // 4545.45
 	assert.Equal(t, px(107800), l.stopLoss, "the strategy's stop is kept")
 
 	s := openOrderAt("EURUSD", short, eurusd1_10)
 	s.stopLoss = px(112200)
-	require.NoError(t, newAccount("a", usd(10000), testMarkets()).size(s, cents(0)))
+	require.NoError(t, newAccount("a", usd(10000), testMarkets()).size(s, reserving(cents(0))))
 	assert.Equal(t, qty(4545), s.units)
 	assert.Equal(t, px(112200), s.stopLoss)
 }
@@ -117,7 +117,7 @@ func TestAccount_Size_Open_WithoutMarginIsRejected(t *testing.T) {
 	captureLogs(t)
 	for _, bal := range []money{cents(0), mneg(usd(10))} {
 		o := openOrderAt("EURUSD", long, eurusd1_10)
-		err := newAccount("a", bal, testMarkets()).size(o, cents(0))
+		err := newAccount("a", bal, testMarkets()).size(o, reserving(cents(0)))
 
 		require.ErrorIs(t, err, errInsufficientMargin)
 		assert.True(t, isRejection(err))
@@ -158,7 +158,7 @@ func TestAccount_Size_Open_MarginShortfallReducesUnitsInsteadOfRejecting(t *test
 	// The risk budget alone would allow 9090 units, but 9090 units at 1.10
 	// need 19998 of margin against 10000 available. The margin covers 4545.
 	o := openOrderAt("TESTMR", long, eurusd1_10)
-	require.NoError(t, newAccount("a", usd(10000), cat).size(o, cents(0)))
+	require.NoError(t, newAccount("a", usd(10000), cat).size(o, reserving(cents(0))))
 
 	assert.Equal(t, qty(4545), o.units, "floor(10000 / (1.10 * 2))")
 	assert.Equal(t, stateSized, o.state)
@@ -171,10 +171,11 @@ func TestAccount_Size_Open_MarginLimitsAGenerousRiskBudget(t *testing.T) {
 	captureLogs(t)
 	// 100% risk would size 909090 units; at 50:1 the margin covers 454545.
 	a := newAccount("a", usd(10000), testMarkets())
+	a.leverageUncapped = true // about another limit, not the leverage caps (#747)
 	a.riskPct = rt(1_000_000)
 	o := openOrderAt("EURUSD", long, eurusd1_10)
 
-	require.NoError(t, a.size(o, cents(0)))
+	require.NoError(t, a.size(o, reserving(cents(0))))
 
 	assert.Equal(t, qty(454545), o.units)
 	mr := rateTwoPercent
@@ -187,7 +188,7 @@ func TestAccount_Size_Open_RiskLimitWinsWhenItIsSmaller(t *testing.T) {
 	// The default 1% risk (9090 units) is far below what 50:1 margin allows
 	// (454545), so margin plays no part.
 	o := openOrderAt("EURUSD", long, eurusd1_10)
-	require.NoError(t, newAccount("a", usd(10000), testMarkets()).size(o, cents(0)))
+	require.NoError(t, newAccount("a", usd(10000), testMarkets()).size(o, reserving(cents(0))))
 	assert.Equal(t, qty(9090), o.units)
 }
 
@@ -201,20 +202,21 @@ func TestAccount_Size_Open_MarginUnitsRoundDown(t *testing.T) {
 	cat = withMarket(t, cat, inst)
 	newAcct := func() *account {
 		a := newAccount("a", usd(22), cat)
+		a.leverageUncapped = true // about another limit, not the leverage caps (#747)
 		a.riskPct = rt(1_000_000)
 		return a
 	}
 
 	// 1000 units at 1.10000 need exactly $22 of margin: all 1000 fit.
 	o := openOrderAt("TESTCEIL", long, px(110000))
-	require.NoError(t, newAcct().size(o, cents(0)))
+	require.NoError(t, newAcct().size(o, reserving(cents(0))))
 	assert.Equal(t, qty(1000), o.units)
 
 	// At 1.10001 the margin covers 999.99 units, and 1000 would need $22.0002,
 	// more than the $22 available. The size is 999 (rounded down), not 1000 and not
 	// a rejection.
 	o = openOrderAt("TESTCEIL", long, px(110001))
-	require.NoError(t, newAcct().size(o, cents(0)))
+	require.NoError(t, newAcct().size(o, reserving(cents(0))))
 	assert.Equal(t, qty(999), o.units)
 	assert.LessOrEqual(t, requiredMargin(999, px(110001), inst.marginRate).Cmp(ratOf(usd(22))), 0)
 	assert.Positive(t, requiredMargin(1000, px(110001), inst.marginRate).Cmp(ratOf(usd(22))))
@@ -231,9 +233,10 @@ func TestAccount_Size_Open_MarginBelowTheMinimumIsAnInsufficientMarginRejection(
 	// Margin covers 454545 units, less than the 500000 minimum, and the risk
 	// budget (100%) is not what limits the order.
 	a := newAccount("a", usd(10000), cat)
+	a.leverageUncapped = true // about another limit, not the leverage caps (#747)
 	a.riskPct = rt(1_000_000)
 	o := openOrderAt("TESTMINM", long, eurusd1_10)
-	err := a.size(o, cents(0))
+	err := a.size(o, reserving(cents(0)))
 
 	require.ErrorIs(t, err, errInsufficientMargin)
 	assert.NotErrorIs(t, err, errOrderTooSmall)
@@ -252,7 +255,7 @@ func TestAccount_Size_Open_MarginLimitThenUnitStep(t *testing.T) {
 	cat = withMarket(t, cat, inst)
 
 	o := openOrderAt("TESTSTEPM", long, eurusd1_10) // margin covers 4545
-	require.NoError(t, newAccount("a", usd(10000), cat).size(o, cents(0)))
+	require.NoError(t, newAccount("a", usd(10000), cat).size(o, reserving(cents(0))))
 	assert.Equal(t, qty(4500), o.units, "rounded down to the step after the margin limit")
 }
 
@@ -264,14 +267,14 @@ func TestAccount_Size_Open_RespectsInstrumentLimits(t *testing.T) {
 	step.unitStep = qty(100)
 	cat = withMarket(t, cat, step)
 	o := openOrderAt("TESTSTEP", long, eurusd1_10)
-	require.NoError(t, newAccount("a", usd(10000), cat).size(o, cents(0)))
+	require.NoError(t, newAccount("a", usd(10000), cat).size(o, reserving(cents(0))))
 	assert.Equal(t, qty(9000), o.units, "9090 rounded down to the 100 step")
 
 	capped := testInstrument("TESTMAX")
 	capped.maxUnits = qty(5000)
 	cat = withMarket(t, cat, capped)
 	o = openOrderAt("TESTMAX", long, eurusd1_10)
-	require.NoError(t, newAccount("a", usd(10000), cat).size(o, cents(0)))
+	require.NoError(t, newAccount("a", usd(10000), cat).size(o, reserving(cents(0))))
 	assert.Equal(t, qty(5000), o.units, "capped at the maximum")
 
 	both := testInstrument("TESTBOTH")
@@ -279,7 +282,7 @@ func TestAccount_Size_Open_RespectsInstrumentLimits(t *testing.T) {
 	both.unitStep = qty(300)
 	cat = withMarket(t, cat, both)
 	o = openOrderAt("TESTBOTH", long, eurusd1_10)
-	require.NoError(t, newAccount("a", usd(10000), cat).size(o, cents(0)))
+	require.NoError(t, newAccount("a", usd(10000), cat).size(o, reserving(cents(0))))
 	assert.Equal(t, qty(4800), o.units, "the cap is also rounded down to the step")
 }
 
@@ -289,7 +292,7 @@ func TestAccount_Size_Open_BelowTheMinimumIsRejected(t *testing.T) {
 
 	t.Run("budget buys less than one unit", func(t *testing.T) {
 		o := openOrderAt("EURUSD", long, eurusd1_10)
-		err := newAccount("a", usd(1), cat).size(o, cents(0)) // 1/1.1 = 0.9 units
+		err := newAccount("a", usd(1), cat).size(o, reserving(cents(0))) // 1/1.1 = 0.9 units
 
 		require.ErrorIs(t, err, errOrderTooSmall)
 		assert.True(t, isRejection(err))
@@ -303,7 +306,7 @@ func TestAccount_Size_Open_BelowTheMinimumIsRejected(t *testing.T) {
 		cat = withMarket(t, cat, inst)
 
 		o := openOrderAt("TESTMIN", long, eurusd1_10)
-		err := newAccount("a", usd(10000), cat).size(o, cents(0)) // 9090 < 10000
+		err := newAccount("a", usd(10000), cat).size(o, reserving(cents(0))) // 9090 < 10000
 
 		require.ErrorIs(t, err, errOrderTooSmall)
 		assert.Contains(t, err.Error(), "9090 units, minimum 10000")
@@ -311,7 +314,7 @@ func TestAccount_Size_Open_BelowTheMinimumIsRejected(t *testing.T) {
 	t.Run("zero risk budget", func(t *testing.T) {
 		a := newAccount("a", usd(10000), cat)
 		a.riskPct = rt(0)
-		require.ErrorIs(t, a.size(openOrderAt("EURUSD", long, eurusd1_10), cents(0)), errOrderTooSmall)
+		require.ErrorIs(t, a.size(openOrderAt("EURUSD", long, eurusd1_10), reserving(cents(0))), errOrderTooSmall)
 	})
 }
 
@@ -331,8 +334,9 @@ func TestAccount_Size_Open_RiskIsBoundedAndTight(t *testing.T) {
 				for _, rk := range risks {
 					o := openOrderAt("EURUSD", d, p)
 					act := newAccount("a", bal, testMarkets())
+					act.leverageUncapped = true // about another limit, not the leverage caps (#747)
 					act.riskPct = rk
-					err := act.size(o, cents(0))
+					err := act.size(o, reserving(cents(0)))
 					msg := fmt.Sprintf("bal %s price %s %s risk %s", bal, p, d, rk)
 
 					if err != nil {
@@ -382,7 +386,7 @@ func TestAccount_Size_CloseIsTheWholePositionAndNeedsNoMargin(t *testing.T) {
 	captureLogs(t)
 	o := &order{Time: testStart, instrument: "EURUSD", action: close, orderType: marketOrder}
 
-	require.NoError(t, newAccount("a", cents(0), testMarkets()).size(o, cents(0)))
+	require.NoError(t, newAccount("a", cents(0), testMarkets()).size(o, reserving(cents(0))))
 
 	assert.True(t, o.units.IsZero())
 	assert.True(t, o.stopLoss.IsZero())
@@ -394,7 +398,7 @@ func TestAccount_Size_AddReduceAndNoActionAreUnsupported(t *testing.T) {
 	captureLogs(t)
 	for _, a := range []action{add, reduce, noAction, action(99)} {
 		o := &order{Time: testStart, instrument: "EURUSD", action: a}
-		require.ErrorIs(t, newAccount("a", usd(1000), testMarkets()).size(o, cents(0)), errUnsupportedAction, a.String())
+		require.ErrorIs(t, newAccount("a", usd(1000), testMarkets()).size(o, reserving(cents(0))), errUnsupportedAction, a.String())
 		assert.Equal(t, stateRequested, o.state)
 		assert.Empty(t, o.history, "an unsupported action changes nothing")
 	}
@@ -430,7 +434,7 @@ func TestAccount_Size_Open_CapsUnitsAtTheOrderNotional(t *testing.T) {
 	o.stopLoss = px(99999)
 	a := newAccount("a", usd(1_000_000_000), testMarkets())
 
-	require.NoError(t, a.size(o, cents(0)))
+	require.NoError(t, a.size(o, reserving(cents(0))))
 
 	assert.Equal(t, qty(50_000_000), o.units)
 
@@ -438,7 +442,7 @@ func TestAccount_Size_Open_CapsUnitsAtTheOrderNotional(t *testing.T) {
 	a.maxOrderNotional = usd(1000)
 	o = openOrderAt("EURUSD", long, px(100000))
 	o.stopLoss = px(99999)
-	require.NoError(t, a.size(o, cents(0)))
+	require.NoError(t, a.size(o, reserving(cents(0))))
 	assert.Equal(t, qty(1000), o.units)
 }
 
@@ -449,7 +453,7 @@ func TestAccount_Size_Open_EverySizingLimitOverflowingIsAnErrorNotAWrap(t *testi
 	o := openOrderAt("EURUSD", long, px(2))
 	o.stopLoss = px(1)
 
-	err := a.size(o, cents(0))
+	err := a.size(o, reserving(cents(0)))
 
 	require.ErrorIs(t, err, num.ErrOverflow)
 	assert.False(t, isRejection(err))
@@ -462,7 +466,7 @@ func TestAccount_Size_RejectsAnInstrumentQuotedInAnotherCurrency(t *testing.T) {
 	cat = withMarket(t, cat, inst)
 	o := openOrderAt("TESTEUR", long, eurusd1_10)
 
-	err := newAccount("a", usd(10000), cat).size(o, cents(0))
+	err := newAccount("a", usd(10000), cat).size(o, reserving(cents(0)))
 
 	require.ErrorIs(t, err, num.ErrCurrencyMismatch)
 	assert.False(t, isRejection(err), "a configuration error, not a trading outcome")
@@ -481,7 +485,7 @@ func TestAccount_Size_Open_RiskToleranceIsPinned(t *testing.T) {
 	o := openOrderAt("EURUSD", long, px(100))
 	o.stopLoss = px(99)
 
-	require.NoError(t, a.size(o, cents(0)))
+	require.NoError(t, a.size(o, reserving(cents(0))))
 
 	assert.Equal(t, qty(1), o.units)
 	exact := new(big.Rat).Mul(ratOfText("9.99999"), ratOfText("0.000001"))
@@ -502,11 +506,12 @@ func TestAccount_Size_Open_PerUnitCostIsNotRoundedFirst(t *testing.T) {
 	inst.marginRate = rt(400) // 0.04%
 	cat = withMarket(t, cat, inst)
 	a := newAccount("a", usd(1), cat)
-	a.riskPct = rateOne // only the margin can limit the order
+	a.leverageUncapped = true // about another limit, not the leverage caps (#747)
+	a.riskPct = rateOne       // only the margin can limit the order
 	o := openOrderAt("TESTRATE", long, px(4999))
 	o.stopLoss = px(4998)
 
-	require.NoError(t, a.size(o, cents(0)))
+	require.NoError(t, a.size(o, reserving(cents(0))))
 
 	assert.Equal(t, qty(50010), o.units)
 	assert.LessOrEqual(t, requiredMargin(50010, px(4999), inst.marginRate).Cmp(ratOf(usd(1))), 0)
@@ -516,7 +521,7 @@ func TestAccount_Size_UnknownInstrumentIsAnErrorNotARejection(t *testing.T) {
 	captureLogs(t)
 	o := &order{Time: testStart, instrument: "NOPE", direction: long, action: open}
 
-	err := newAccount("a", usd(1000), testMarkets()).size(o, cents(0))
+	err := newAccount("a", usd(1000), testMarkets()).size(o, reserving(cents(0)))
 
 	require.ErrorIs(t, err, errUnknownInstrument)
 	assert.NotErrorIs(t, err, errInsufficientMargin)
@@ -586,30 +591,31 @@ func TestAccount_Size_Open_UsedMarginReducesTheMarginLimit(t *testing.T) {
 	cat = withMarket(t, cat, testInstrument("TESTUM"))
 	newAcct := func() *account {
 		a := newAccount("a", usd(10000), cat)
+		a.leverageUncapped = true // about another limit, not the leverage caps (#747)
 		a.riskPct = rt(1_000_000) // only the margin can limit the order
 		return a
 	}
 
 	free := openOrderAt("EURUSD", long, eurusd1_10)
-	require.NoError(t, newAcct().size(free, cents(0)))
+	require.NoError(t, newAcct().size(free, reserving(cents(0))))
 	assert.Equal(t, qty(454545), free.units, "floor($10000 / (1.10 * 2%))")
 
 	// 100000 units at 1.00 hold $2000 of margin, leaving $8000.
 	a := newAcct()
 	a.positions["TESTUM"] = &position{instrument: "TESTUM", direction: long, units: qty(100000), entryPrice: px(100000), markPrice: px(100000)}
 	held := openOrderAt("EURUSD", long, eurusd1_10)
-	require.NoError(t, a.size(held, cents(0)))
+	require.NoError(t, a.size(held, reserving(cents(0))))
 	assert.Equal(t, qty(363636), held.units, "floor($8000 / (1.10 * 2%))")
 
 	// Margin the broker reserves for submitted opens that have not filled
 	// counts the same way.
 	reserved := openOrderAt("EURUSD", long, eurusd1_10)
-	require.NoError(t, newAcct().size(reserved, usd(2000)))
+	require.NoError(t, newAcct().size(reserved, reserving(usd(2000))))
 	assert.Equal(t, qty(363636), reserved.units)
 
 	// Reserving all of it leaves nothing.
 	none := openOrderAt("EURUSD", long, eurusd1_10)
-	require.ErrorIs(t, newAcct().size(none, usd(10000)), errInsufficientMargin)
+	require.ErrorIs(t, newAcct().size(none, reserving(usd(10000))), errInsufficientMargin)
 }
 
 func TestAccount_Size_Open_AllMarginInUseRejects(t *testing.T) {
@@ -621,7 +627,7 @@ func TestAccount_Size_Open_AllMarginInUseRejects(t *testing.T) {
 	a.positions["TESTUM"] = &position{instrument: "TESTUM", direction: long, units: qty(500000), entryPrice: px(100000), markPrice: px(100000)}
 	o := openOrderAt("EURUSD", long, eurusd1_10)
 
-	err := a.size(o, cents(0))
+	err := a.size(o, reserving(cents(0)))
 
 	require.ErrorIs(t, err, errInsufficientMargin)
 	assert.Equal(t, stateRejected, o.state)
@@ -673,10 +679,11 @@ func TestAccount_Size_Open_RiskIsMeasuredAgainstEquity(t *testing.T) {
 	// $1000 balance buys floor(1000/1.1)=909 units; another position's
 	// unrealized +$100 lifts equity to $1100 and the size to floor(1100/1.1)=1000.
 	a := newAccount("a", usd(1000), cat)
+	a.leverageUncapped = true // about another limit, not the leverage caps (#747)
 	a.positions["GBPUSD"] = &position{instrument: "GBPUSD", direction: long, units: qty(10000), entryPrice: px(150000), markPrice: px(151000)}
 	o := openOrderAt("EURUSD", long, eurusd1_10)
 
-	require.NoError(t, a.size(o, cents(0)))
+	require.NoError(t, a.size(o, reserving(cents(0))))
 
 	assert.Equal(t, qty(1000), o.units)
 }
@@ -686,10 +693,11 @@ func TestAccount_Size_Open_UnrealizedLossShrinksTheRiskBudget(t *testing.T) {
 	captureLogs(t)
 	cat = withMarket(t, cat, testInstrument("GBPUSD"))
 	a := newAccount("a", usd(1000), cat)
+	a.leverageUncapped = true // about another limit, not the leverage caps (#747)
 	a.positions["GBPUSD"] = &position{instrument: "GBPUSD", direction: long, units: qty(10000), entryPrice: px(150000), markPrice: px(149000)}
 	o := openOrderAt("EURUSD", long, eurusd1_10)
 
-	require.NoError(t, a.size(o, cents(0)))
+	require.NoError(t, a.size(o, reserving(cents(0))))
 
 	assert.Equal(t, qty(818), o.units, "floor(900 / 1.1)")
 }
@@ -843,11 +851,13 @@ func TestAccount_ApplyFill_OpenChecksMarginAtTheFillPrice(t *testing.T) {
 	}
 	t.Run("exactly enough margin fills", func(t *testing.T) {
 		a := newAccount("a", usd(220), testMarkets())
+		a.leverageUncapped = true // about another limit, not the leverage caps (#747)
 		require.NoError(t, fillOn(a, fill()))
 		assert.Contains(t, a.positions, "EURUSD")
 	})
 	t.Run("one cent short is rejected and changes nothing", func(t *testing.T) {
 		a := newAccount("a", msub(usd(220), cents(1)), testMarkets())
+		a.leverageUncapped = true // about another limit, not the leverage caps (#747)
 		err := fillOn(a, fill())
 		require.ErrorIs(t, err, errInsufficientMargin)
 		assert.True(t, isRejection(err))
@@ -856,6 +866,7 @@ func TestAccount_ApplyFill_OpenChecksMarginAtTheFillPrice(t *testing.T) {
 	})
 	t.Run("a higher fill price needs more margin", func(t *testing.T) {
 		a := newAccount("a", usd(220), testMarkets())
+		a.leverageUncapped = true // about another limit, not the leverage caps (#747)
 		o := fill()
 		o.fillPrice = px(111000) // $222.00
 		require.ErrorIs(t, fillOn(a, o), errInsufficientMargin)
@@ -921,11 +932,13 @@ func TestAccount_ApplyFill_OpenChecksTheNotionalLimitAtTheFillPrice(t *testing.T
 
 	t.Run("at the limit fills", func(t *testing.T) {
 		a := newAccount("a", usd(2_000_000), testMarkets())
+		a.leverageUncapped = true                       // about another limit, not the leverage caps (#747)
 		require.NoError(t, fillOn(a, fill(px(100000)))) // 50,000,000 x 1.00000 = $50M
 		assert.Contains(t, a.positions, "EURUSD")
 	})
 	t.Run("a gap above it is rejected and changes nothing", func(t *testing.T) {
 		a := newAccount("a", usd(2_000_000), testMarkets()) // the $1.1M margin at 1.10 is covered
+		a.leverageUncapped = true                           // about another limit, not the leverage caps (#747)
 		o := fill(px(110000))                               // 50,000,000 x 1.10000 = $55M
 
 		err := fillOn(a, o)
@@ -954,7 +967,7 @@ func TestNewAccount_BalanceWithNoCurrencyIsAnErrorNotAPanic(t *testing.T) {
 
 	br := newBroker("t", testMarkets())
 	act := br.addAccount("a", num.Money{})
-	_, err = br.reservedMargin(act)
+	_, err = br.reserved(act, nil)
 	require.ErrorIs(t, err, num.ErrMissingCurrency)
 	o := openOrderAt("EURUSD", long, eurusd1_10)
 	o.accountID = "a"
@@ -975,14 +988,16 @@ func TestAccount_Size_Open_InstrumentMaximumSizesWhenEveryOtherLimitOverflows(t 
 	o := openOrderAt("TESTMAXU", long, px(2))
 	o.stopLoss = px(1)
 
-	require.NoError(t, a.size(o, cents(0)))
+	require.NoError(t, a.size(o, reserving(cents(0))))
 
 	assert.Equal(t, qty(100_000), o.units)
 }
 
-// The #743 boundary table: on 10,000 at 1.10000, a stop from 2% to 0.1% away is
-// sized by the risk limit and plans to lose at most 100 at the stop price. At
-// 0.01% the margin limit binds first, and the plan is smaller.
+// The #743 boundary table: on 10,000 at 1.10000, a stop from 2% to 0.2% away is
+// sized by the risk limit and plans to lose at most 100 at the stop price. From
+// 0.2% the 5x per-order leverage cap (50,000 of notional, 45,454 units) binds
+// instead of the margin's 50x, and the plan is smaller (#747): at 0.2% the two
+// are equal and risk is named first.
 func TestAccount_Size_Open_PlannedLossAcrossStopDistances(t *testing.T) {
 	captureLogs(t)
 	for _, tc := range []struct {
@@ -990,21 +1005,23 @@ func TestAccount_Size_Open_PlannedLossAcrossStopDistances(t *testing.T) {
 		stop         int64 // points below 1.10000
 		units        int64
 		plannedCents int64 // units x distance, rounded down
+		limit        string
 	}{
-		{"2%", 2200, 4545, 9999},
-		{"1%", 1100, 9090, 9999},
-		{"0.5%", 550, 18181, 9999},
-		{"0.2%", 220, 45454, 9999},
-		{"0.1%", 110, 90909, 9999},
-		{"0.01%, margin binds", 11, 454545, 4999},
+		{"2%", 2200, 4545, 9999, "risk"},
+		{"1%", 1100, 9090, 9999, "risk"},
+		{"0.5%", 550, 18181, 9999, "risk"},
+		{"0.2%", 220, 45454, 9999, "risk"},
+		{"0.1%, the leverage cap binds", 110, 45454, 4999, "order_leverage"},
+		{"0.01%", 11, 45454, 499, "order_leverage"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := openOrderAt("EURUSD", long, eurusd1_10)
 			o.stopLoss = px(110000 - tc.stop)
 
-			require.NoError(t, newAccount("a", usd(10000), testMarkets()).size(o, cents(0)))
+			require.NoError(t, newAccount("a", usd(10000), testMarkets()).size(o, reserving(cents(0))))
 
 			assert.Equal(t, qty(tc.units), o.units)
+			assert.Equal(t, tc.limit, o.risk.bindingLimit)
 			planned := tc.units * tc.stop // thousandths of a cent: a point on one unit
 			assert.Equal(t, tc.plannedCents, planned/1000)
 			assert.LessOrEqual(t, planned, int64(100*100_000), "at most 1% of equity")
@@ -1025,13 +1042,20 @@ func TestAccount_Size_Open_RecordsTheBindingLimitAndPlannedRisk(t *testing.T) {
 		stop     int64
 		maxUnits int64 // 0: no instrument maximum
 		notional string
+		pending  string // notional of the account's other pending opens
+		uncapped bool   // no leverage caps, so the margin can bind
 		limit    string
 		units    int64
 		planned  string
 	}{
 		{name: "risk", balance: usd(10000), dir: long, stop: 109450, limit: "risk", units: 18181, planned: "99.9955"},
 		{name: "risk, short", balance: usd(10000), dir: short, stop: 110550, limit: "risk", units: 18181, planned: "99.9955"},
-		{name: "margin", balance: usd(10000), dir: long, stop: 109989, limit: "margin", units: 454545, planned: "49.99995"},
+		{name: "margin", balance: usd(10000), dir: long, stop: 109989, uncapped: true, limit: "margin", units: 454545, planned: "49.99995"},
+		// 5 x 10,000 / 1.1 is 45,454.5 units.
+		{name: "order leverage", balance: usd(10000), dir: long, stop: 109989, limit: "order_leverage", units: 45454, planned: "4.99994"},
+		{name: "order leverage, short", balance: usd(10000), dir: short, stop: 110011, limit: "order_leverage", units: 45454, planned: "4.99994"},
+		// 10 x 10,000 less 80,000 pending leaves 20,000: 18,181.8 units.
+		{name: "gross leverage", balance: usd(10000), dir: long, stop: 109989, pending: "80000", limit: "gross_leverage", units: 18181, planned: "1.99991"},
 		{name: "notional", balance: usd(10000), dir: long, stop: 108900, notional: "5500", limit: "notional", units: 5000, planned: "55"},
 		{name: "instrument", balance: usd(10000), dir: long, stop: 108900, maxUnits: 100, limit: "instrument", units: 100, planned: "1.1"},
 		// 110 / 0.011 is exactly 10,000 units: equal to the instrument maximum.
@@ -1045,13 +1069,18 @@ func TestAccount_Size_Open_RecordsTheBindingLimitAndPlannedRisk(t *testing.T) {
 				m.maxUnits = qty(tc.maxUnits)
 			}
 			a := newAccount("a", tc.balance, withMarket(t, testMarkets(), m))
+			a.leverageUncapped = tc.uncapped
 			if tc.notional != "" {
 				a.maxOrderNotional = usdText(tc.notional)
+			}
+			r := reserving(cents(0))
+			if tc.pending != "" {
+				r.notional = usdText(tc.pending)
 			}
 			o := openOrderAt("EURUSD", tc.dir, eurusd1_10)
 			o.stopLoss = px(tc.stop)
 
-			require.NoError(t, a.size(o, cents(0)))
+			require.NoError(t, a.size(o, r))
 
 			assert.Equal(t, qty(tc.units), o.units)
 			assert.Equal(t, orderRisk{bindingLimit: tc.limit, planned: usdText(tc.planned)}, o.risk,
@@ -1066,7 +1095,7 @@ func TestAccount_Size_RecordsNoPlannedRiskWithoutASize(t *testing.T) {
 		a := newAccount("a", num.MustParseMoney("0.001", usdCurrency), testMarkets())
 		o := openOrderAt("EURUSD", long, eurusd1_10)
 
-		require.ErrorIs(t, a.size(o, cents(0)), errOrderTooSmall)
+		require.ErrorIs(t, a.size(o, reserving(cents(0))), errOrderTooSmall)
 
 		assert.Equal(t, orderRisk{bindingLimit: "risk"}, o.risk)
 	})
@@ -1074,7 +1103,7 @@ func TestAccount_Size_RecordsNoPlannedRiskWithoutASize(t *testing.T) {
 		a := newAccount("a", usd(100), testMarkets())
 		o := openOrderAt("EURUSD", long, eurusd1_10)
 
-		require.ErrorIs(t, a.size(o, usd(100)), errInsufficientMargin)
+		require.ErrorIs(t, a.size(o, reserving(usd(100))), errInsufficientMargin)
 
 		assert.Equal(t, orderRisk{bindingLimit: "margin"}, o.risk)
 	})
@@ -1082,7 +1111,7 @@ func TestAccount_Size_RecordsNoPlannedRiskWithoutASize(t *testing.T) {
 		a := newAccount("a", usd(100), testMarkets())
 		o := &order{Time: testStart, instrument: "EURUSD", action: close, orderType: marketOrder}
 
-		require.NoError(t, a.size(o, cents(0)))
+		require.NoError(t, a.size(o, reserving(cents(0))))
 
 		assert.Equal(t, orderRisk{}, o.risk)
 	})
@@ -1167,12 +1196,12 @@ func TestAccount_ApplyFill_RecordsRiskAndExcessLoss(t *testing.T) {
 	t.Run("the open's risk at fill, and the close's excess against the plan", func(t *testing.T) {
 		a := newAccount("a", usd(10000), testMarkets())
 		o, c := opening(), closing()
-		require.NoError(t, a.applyFill(o, px(110100), testStart))
+		require.NoError(t, a.applyFill(o, px(110100), testStart, cents(0)))
 		assert.Equal(t, usdText("65"), o.risk.atFill)
 		assert.Equal(t, "t-1", a.positions["EURUSD"].openOrder)
 		assert.Equal(t, usdText("55"), a.positions["EURUSD"].plannedRisk)
 
-		require.NoError(t, a.applyFill(c, px(109450), testStart.Add(time.Hour)))
+		require.NoError(t, a.applyFill(c, px(109450), testStart.Add(time.Hour), cents(0)))
 
 		assert.Equal(t, orderRisk{openOrder: "t-1", excess: usdText("10")}, c.risk)
 		assert.Equal(t, usdText("9935"), a.balance, "the loss itself is unchanged")
@@ -1181,8 +1210,8 @@ func TestAccount_ApplyFill_RecordsRiskAndExcessLoss(t *testing.T) {
 		a := newAccount("a", usd(10000), testMarkets())
 		o := &order{id: "t-2", instrument: "EURUSD", action: open, direction: long, units: qty(10000)}
 		c := closing()
-		require.NoError(t, a.applyFill(o, px(110000), testStart))
-		require.NoError(t, a.applyFill(c, px(100000), testStart))
+		require.NoError(t, a.applyFill(o, px(110000), testStart, cents(0)))
+		require.NoError(t, a.applyFill(c, px(100000), testStart, cents(0)))
 
 		assert.Equal(t, orderRisk{}, o.risk)
 		assert.Equal(t, orderRisk{openOrder: "t-2"}, c.risk)
@@ -1191,7 +1220,7 @@ func TestAccount_ApplyFill_RecordsRiskAndExcessLoss(t *testing.T) {
 		a := newAccount("a", usd(1), testMarkets())
 		o := opening()
 
-		require.ErrorIs(t, a.applyFill(o, px(110000), testStart), errInsufficientMargin)
+		require.ErrorIs(t, a.applyFill(o, px(110000), testStart, cents(0)), errInsufficientMargin)
 
 		assert.Equal(t, money{}, o.risk.atFill)
 	})
@@ -1201,17 +1230,17 @@ func TestAccount_ApplyFill_RecordsRiskAndExcessLoss(t *testing.T) {
 		o.stopLoss = num.MustParsePrice("90000000000") // a long's stop above the fill leaves no distance
 		o.direction = short                            // for a short it is an enormous one
 
-		require.ErrorIs(t, a.applyFill(o, px(110000), testStart), num.ErrOverflow)
+		require.ErrorIs(t, a.applyFill(o, px(110000), testStart, cents(0)), num.ErrOverflow)
 
 		assert.Empty(t, a.positions)
 	})
 	t.Run("an excess that cannot be worked out changes nothing", func(t *testing.T) {
 		a := newAccount("a", usd(10000), testMarkets())
-		require.NoError(t, a.applyFill(opening(), px(110000), testStart))
+		require.NoError(t, a.applyFill(opening(), px(110000), testStart, cents(0)))
 		a.positions["EURUSD"].plannedRisk = num.MustParseMoney("1", num.MustParseCurrency("EUR"))
 		c := closing()
 
-		require.ErrorIs(t, a.applyFill(c, px(109000), testStart), num.ErrCurrencyMismatch)
+		require.ErrorIs(t, a.applyFill(c, px(109000), testStart, cents(0)), num.ErrCurrencyMismatch)
 
 		assert.Contains(t, a.positions, "EURUSD")
 		assert.Equal(t, usd(10000), a.balance)
@@ -1234,7 +1263,7 @@ func TestAccount_Size_AnUnsetEntryBufferRefusesMarketAndStopEntries(t *testing.T
 		o := openOrderAt("GBPUSD", long, eurusd1_10)
 		o.orderType = typ
 
-		err := act.size(o, cents(0))
+		err := act.size(o, reserving(cents(0)))
 
 		require.ErrorIs(t, err, errNoEntryBuffer, typ.String())
 		assert.True(t, isRejection(err))
@@ -1246,7 +1275,7 @@ func TestAccount_Size_AnUnsetEntryBufferRefusesMarketAndStopEntries(t *testing.T
 	o := openOrderAt("GBPUSD", long, eurusd1_10)
 	o.orderType = limitOrder
 
-	require.NoError(t, act.size(o, cents(0)))
+	require.NoError(t, act.size(o, reserving(cents(0))))
 	assert.Equal(t, o.price, o.priceBound)
 }
 
@@ -1261,7 +1290,7 @@ func TestAccount_Size_AnExplicitZeroBufferAllowsNoAdverseMove(t *testing.T) {
 	o := &order{Time: testStart, instrument: "ZERO", direction: long, action: open, orderType: marketOrder,
 		price: px(110000), stopLoss: px(109450)}
 
-	require.NoError(t, act.size(o, cents(0)))
+	require.NoError(t, act.size(o, reserving(cents(0))))
 
 	assert.Equal(t, qty(18181), o.units)
 	assert.Equal(t, px(110000), o.priceBound)
@@ -1273,10 +1302,11 @@ func TestAccount_Size_AnExplicitZeroBufferAllowsNoAdverseMove(t *testing.T) {
 func TestAccount_Size_AStopCloserThanTheBuffer(t *testing.T) {
 	captureLogs(t)
 	act := newAccount("a", usd(10000), boundedMarkets())
+	act.leverageUncapped = true // about another limit, not the leverage caps (#747)
 	o := &order{Time: testStart, instrument: "EURUSD", direction: long, action: open, orderType: marketOrder,
 		price: px(110000), stopLoss: px(109995)}
 
-	require.NoError(t, act.size(o, cents(0)))
+	require.NoError(t, act.size(o, reserving(cents(0))))
 
 	assert.Equal(t, qty(400000), o.units, "100 over 0.00005 + 0.00020")
 	assert.Equal(t, num.MustParseMoney("20", usdCurrency), o.risk.planned)
@@ -1308,4 +1338,228 @@ func TestEntryBound(t *testing.T) {
 	_, _, bounded, err = entryBound(at(long, px(110000)), testMarkets().byKey["EURUSD"])
 	require.NoError(t, err)
 	assert.False(t, bounded)
+}
+
+// held is a position on instrument, marked at its entry so it adds nothing to
+// equity.
+func held(instrument string, units int64, at num.Price) *position {
+	return &position{instrument: instrument, direction: long, units: qty(units), entryPrice: at, markPrice: at, entryTime: testStart}
+}
+
+// Every account starts with the owner's caps (#747): 5x an order, 10x gross.
+func TestNewAccount_StartsWithTheLeverageCaps(t *testing.T) {
+	a := newAccount("a", usd(10000), testMarkets())
+
+	require.NotNil(t, a.maxOrderLeverage)
+	require.NotNil(t, a.maxGrossLeverage)
+	assert.Equal(t, rt(5_000_000), *a.maxOrderLeverage)
+	assert.Equal(t, rt(10_000_000), *a.maxGrossLeverage)
+	assert.False(t, a.leverageUncapped)
+}
+
+func TestAccount_SetLeverageCaps(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		order, gross num.Rate
+		ok           bool
+	}{
+		{"order below gross", rt(2_000_000), rt(3_000_000), true},
+		{"equal", rt(4_000_000), rt(4_000_000), true},
+		{"a fraction of equity", rt(500_000), rt(500_000), true},
+		{"zero order", num.Rate{}, rt(3_000_000), false},
+		{"zero gross", rt(1_000_000), num.Rate{}, false},
+		{"negative", rt(-1_000_000), rt(3_000_000), false},
+		{"order above gross", rt(3_000_000), rt(2_000_000), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAccount("a", usd(10000), testMarkets())
+
+			err := a.setLeverageCaps(tc.order, tc.gross)
+
+			if !tc.ok {
+				require.Error(t, err)
+				assert.Equal(t, rt(5_000_000), *a.maxOrderLeverage, "an invalid pair changes nothing")
+				assert.Equal(t, rt(10_000_000), *a.maxGrossLeverage)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.order, *a.maxOrderLeverage)
+			assert.Equal(t, tc.gross, *a.maxGrossLeverage)
+		})
+	}
+}
+
+// ADR-093: an unset required control blocks new exposure. A close needs no cap.
+func TestAccount_Size_UnsetLeverageCapsRefuseOpensButNotCloses(t *testing.T) {
+	captureLogs(t)
+	a := newAccount("a", usd(10000), testMarkets())
+	a.maxOrderLeverage, a.maxGrossLeverage = nil, nil
+	o := openOrderAt("EURUSD", long, eurusd1_10)
+
+	err := a.size(o, reserving(cents(0)))
+
+	require.ErrorIs(t, err, errNoLeverageCap)
+	assert.True(t, isRejection(err))
+	assert.Equal(t, stateRejected, o.state)
+	assert.True(t, o.units.IsZero())
+
+	a.positions["EURUSD"] = held("EURUSD", 10000, eurusd1_10)
+	c := &order{Time: testStart, instrument: "EURUSD", action: close, orderType: marketOrder}
+	require.NoError(t, a.size(c, reserving(cents(0))))
+	require.NoError(t, a.applyFill(c, eurusd1_10, testStart, cents(0)), "a close fills with the caps unset")
+	assert.Empty(t, a.positions)
+}
+
+// At 11,000 and 1.10000 the 5x cap is 55,000 of notional: exactly 50,000 units.
+// One more unit is over it.
+func TestAccount_Size_TheOrderLeverageCapIsExact(t *testing.T) {
+	captureLogs(t)
+	a := newAccount("a", usd(11000), testMarkets())
+	o := openOrderAt("EURUSD", long, eurusd1_10)
+	o.stopLoss = px(109989) // a risk limit far above the cap
+
+	require.NoError(t, a.size(o, reserving(cents(0))))
+
+	assert.Equal(t, qty(50000), o.units)
+	assert.Equal(t, "order_leverage", o.risk.bindingLimit)
+	room, err := a.leverageRoom(usd(11000), cents(0))
+	require.NoError(t, err)
+	for units, want := range map[int64]bool{50000: false, 50001: true} {
+		over, err := a.overBudget(o, a.markets.byKey["EURUSD"], qty(units), px(11), usd(1_000_000), usd(1_000_000), room, eurusd1_10)
+		require.NoError(t, err)
+		assert.Equal(t, want, over, "%d units", units)
+	}
+}
+
+// The gross room is what is left of 10x equity after the positions at their marks
+// and the pending opens at their prices. None left refuses the open; a room below
+// the minimum size refuses it as a leverage rejection.
+func TestAccount_Size_TheGrossRoomCountsPositionsAndPendingOpens(t *testing.T) {
+	captureLogs(t)
+	for _, tc := range []struct {
+		name    string
+		held    int64  // GBPUSD units held at 2.00000
+		pending string // notional of other pending opens
+		units   int64  // 0: refused
+		limit   string
+	}{
+		{"nothing held", 0, "0", 45454, "order_leverage"},
+		// 100,000 - 30,000 - 50,000 = 20,000: 18,181.8 units.
+		{"held and pending", 15000, "50000", 18181, "gross_leverage"},
+		{"exactly used up", 25000, "50000", 0, "gross_leverage"},
+		{"over the cap", 40000, "50000", 0, "gross_leverage"},
+		// 100,000 - 99,999.5 leaves 0.5: no whole unit at 1.1.
+		{"below the minimum", 25000, "49999.5", 0, "gross_leverage"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAccount("a", usd(10000), testMarkets())
+			if tc.held != 0 {
+				a.positions["GBPUSD"] = held("GBPUSD", tc.held, px(200000))
+			}
+			r := reservation{margin: cents(0), notional: usdText(tc.pending)}
+			o := openOrderAt("EURUSD", long, eurusd1_10)
+			o.stopLoss = px(109989)
+
+			err := a.size(o, r)
+
+			assert.Equal(t, tc.limit, o.risk.bindingLimit)
+			if tc.units == 0 {
+				require.ErrorIs(t, err, errLeverageCap)
+				assert.True(t, isRejection(err))
+				assert.Equal(t, stateRejected, o.state)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, qty(tc.units), o.units)
+		})
+	}
+}
+
+func TestAccount_LeverageRoom(t *testing.T) {
+	a := newAccount("a", usd(10000), testMarkets())
+	a.positions["GBPUSD"] = held("GBPUSD", 10000, px(200000)) // 20,000 held
+
+	room, err := a.leverageRoom(usd(10000), usd(30000))
+	require.NoError(t, err)
+	assert.Equal(t, leverageRoom{capped: true, order: usd(50000), gross: usd(50000)}, room)
+
+	_, err = a.leverageRoom(usd(0), cents(0))
+	require.ErrorIs(t, err, errLeverageCap, "no equity, no room")
+	assert.True(t, isRejection(err))
+	_, err = a.leverageRoom(usd(-1), cents(0))
+	require.ErrorIs(t, err, errLeverageCap)
+
+	a.leverageUncapped = true
+	room, err = a.leverageRoom(usd(10000), cents(0))
+	require.NoError(t, err)
+	assert.False(t, room.capped)
+	which, err := room.over(usd(1_000_000_000))
+	require.NoError(t, err)
+	assert.Empty(t, which, "bypassed caps are never over")
+
+	a.leverageUncapped, a.maxOrderLeverage = false, nil
+	_, err = a.leverageRoom(usd(10000), cents(0))
+	require.ErrorIs(t, err, errNoLeverageCap)
+}
+
+// The caps are checked again at the fill, on the fill's notional, and an open
+// over either is rejected, never resized; the account is left as it was.
+func TestAccount_ApplyFill_OpenChecksTheLeverageCapsAtTheFillPrice(t *testing.T) {
+	open := func(units int64) *order {
+		return &order{Time: testStart, instrument: "EURUSD", action: open, direction: long, orderType: marketOrder,
+			price: eurusd1_10, stopLoss: px(108900), units: qty(units)}
+	}
+	t.Run("within the per-order cap fills", func(t *testing.T) {
+		a := newAccount("a", usd(10000), testMarkets())
+		require.NoError(t, a.applyFill(open(45454), eurusd1_10, testStart, cents(0)))
+		assert.Contains(t, a.positions, "EURUSD")
+	})
+	t.Run("a fill that takes it over the per-order cap is rejected", func(t *testing.T) {
+		a := newAccount("a", usd(10000), testMarkets())
+		err := a.applyFill(open(45454), px(110002), testStart, cents(0)) // 50,000.3
+		require.ErrorIs(t, err, errLeverageCap)
+		assert.ErrorContains(t, err, "order_leverage")
+		assert.True(t, isRejection(err))
+		assert.Empty(t, a.positions)
+		assert.Equal(t, usd(10000), a.balance)
+	})
+	t.Run("other pending opens count against the gross cap", func(t *testing.T) {
+		a := newAccount("a", usd(10000), testMarkets())
+		require.NoError(t, a.applyFill(open(36000), eurusd1_10, testStart, usd(60000)), "39,600 of 40,000")
+		b := newAccount("b", usd(10000), testMarkets())
+		err := b.applyFill(open(36000), eurusd1_10, testStart, usd(61000))
+		require.ErrorIs(t, err, errLeverageCap)
+		assert.ErrorContains(t, err, "gross_leverage")
+		assert.Empty(t, b.positions)
+	})
+	t.Run("positions count at their marks", func(t *testing.T) {
+		a := newAccount("a", usd(10000), testMarkets())
+		a.positions["GBPUSD"] = held("GBPUSD", 30000, px(200000)) // 60,000
+		err := a.applyFill(open(36400), eurusd1_10, testStart, cents(0))
+		require.ErrorIs(t, err, errLeverageCap, "40,040 over the 40,000 left")
+	})
+	t.Run("uncapped fills", func(t *testing.T) {
+		a := newAccount("a", usd(10000), testMarkets())
+		a.leverageUncapped = true
+		require.NoError(t, a.applyFill(open(100000), eurusd1_10, testStart, cents(0)))
+	})
+}
+
+// The caps govern new exposure only: an account over its gross cap, here after
+// the price of its position rose, can still close it.
+func TestAccount_ApplyFill_ACloseFillsWhileOverTheGrossCap(t *testing.T) {
+	captureLogs(t)
+	a := newAccount("a", usd(10000), testMarkets())
+	a.positions["EURUSD"] = held("EURUSD", 90000, eurusd1_10)
+	a.positions["EURUSD"].markPrice = px(120000) // 108,000 of notional, equity 19,000: under 10x
+
+	a.positions["GBPUSD"] = held("GBPUSD", 60000, px(200000)) // 120,000 more: 228,000 > 190,000
+	room, err := a.leverageRoom(must1(a.equity()), cents(0))
+	require.NoError(t, err)
+	require.Equal(t, -1, must1(room.gross.Cmp(usd(0))), "over the cap")
+
+	c := &order{Time: testStart, instrument: "GBPUSD", action: close, orderType: marketOrder}
+	require.NoError(t, a.size(c, reserving(cents(0))))
+	require.NoError(t, a.applyFill(c, px(200000), testStart, cents(0)))
+	assert.NotContains(t, a.positions, "GBPUSD")
 }

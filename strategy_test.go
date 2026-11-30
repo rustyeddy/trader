@@ -391,7 +391,7 @@ func TestEmax_StopsPassAccountSizing(t *testing.T) {
 			continue
 		}
 		o.instrument = "EURUSD" // the test bars are "TEST"; size needs a known instrument
-		require.NoError(t, acct.size(o, cents(0)), "bar %d", i)
+		require.NoError(t, acct.size(o, reserving(cents(0))), "bar %d", i)
 		assert.False(t, o.units.IsZero())
 	}
 }

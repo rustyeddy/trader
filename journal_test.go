@@ -478,6 +478,7 @@ func TestJournal_RiskRecordOfARefusedOpen(t *testing.T) {
 	})
 	t.Run("at the fill", func(t *testing.T) {
 		tr, buf := riskRun(t)
+		tr.account.leverageUncapped = true // a margin-capped open, about 50x
 		ctx := context.Background()
 		require.NoError(t, tr.handleOrder(ctx, riskEntry(long, 109989))) // margin capped
 		require.NoError(t, tr.broker.onBar(ctx, riskBar(1, 110001, 110001, 110001, 110001)))

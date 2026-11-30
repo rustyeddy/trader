@@ -23,6 +23,9 @@ func TestRunSeries_SummaryReportsTheSettingsTheRunUsed(t *testing.T) {
 	assert.JSONEq(t, `{
 		"risk_per_trade": "0.01",
 		"max_order_notional": {"amount": "50000000", "currency": "USD"},
+		"leverage_policy": "caps",
+		"max_order_leverage": "5",
+		"max_gross_leverage": "10",
 		"margin_policy": "default",
 		"margin_closeout_level": "0.5",
 		"entry_policy": "price_bound",
@@ -118,4 +121,29 @@ func TestSettingsOf_ReportsTheEntryPolicy(t *testing.T) {
 
 	*got.Instruments[0].EntryBuffer = num.Price{}
 	assert.Equal(t, px(20), *br.markets.byKey["EURUSD"].rules.entryBuffer, "the settings are a copy")
+}
+
+// The leverage caps are reported as set, absent when unset, and the policy says
+// when a run bypasses them; the settings are a copy.
+func TestSettingsOf_ReportsTheLeverageCaps(t *testing.T) {
+	br := newBroker("sim", boundedMarkets())
+	act := br.addAccount("a", usd(10000))
+
+	got := settingsOf(br, act)
+	assert.Equal(t, LeveragePolicyCaps, got.LeveragePolicy)
+	require.NotNil(t, got.MaxOrderLeverage)
+	require.NotNil(t, got.MaxGrossLeverage)
+	assert.Equal(t, rt(5_000_000), *got.MaxOrderLeverage, "5x")
+	assert.Equal(t, rt(10_000_000), *got.MaxGrossLeverage, "10x")
+	*got.MaxOrderLeverage = rateOne
+	assert.Equal(t, rt(5_000_000), *act.maxOrderLeverage, "the settings are a copy")
+
+	act.maxOrderLeverage, act.maxGrossLeverage = nil, nil
+	unset := settingsOf(br, act)
+	assert.Equal(t, LeveragePolicyCaps, unset.LeveragePolicy)
+	assert.Nil(t, unset.MaxOrderLeverage, "unset: opens are refused")
+	assert.Nil(t, unset.MaxGrossLeverage)
+
+	act.leverageUncapped = true
+	assert.Equal(t, LeveragePolicyUncapped, settingsOf(br, act).LeveragePolicy)
 }
