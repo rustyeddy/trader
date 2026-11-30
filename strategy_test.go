@@ -537,16 +537,68 @@ func TestEmax_Feedback_TheNextOpenEndsTheExitedState(t *testing.T) {
 	assert.Equal(t, flipBase, flipActions(t, stopBeforeFirstOpen), "the open on bar 3 clears it")
 }
 
-// An open that is skipped (its stop cannot be placed) is not sent, so it leaves a
-// reported exit in place.
-func TestEmax_Opened_ASkippedOpenKeepsTheExitedState(t *testing.T) {
-	e := newTestEmax(t, 2, 4)
-	e.exited = true
+// EMAX opens only when it holds nothing, so a skipped open (its stop cannot be
+// placed) leaves it flat, whatever it knew before, and an open that goes out
+// starts a position the trader will report on.
+func TestEmax_Opened_ASkippedOpenIsFlatAndASentOneIsNot(t *testing.T) {
+	ceiling := marketdata.Bar{Instrument: "TEST", Mid: marketdata.OHLC{Close: maxPrice}}
+	for _, before := range []bool{false, true} {
+		e := newTestEmax(t, 2, 4)
+		e.exited = before
 
-	assert.Nil(t, e.opened(marketdata.Bar{Instrument: "TEST", Mid: marketdata.OHLC{Close: maxPrice}}, short), "a short's stop above the largest price")
-	assert.True(t, e.exited)
-	require.NotNil(t, e.opened(closes(1)[0], long))
-	assert.False(t, e.exited)
+		assert.Nil(t, e.opened(ceiling, short), "a short's stop above the largest price")
+		assert.True(t, e.exited, "skipped, exited before: %v", before)
+		require.NotNil(t, e.opened(closes(1)[0], long))
+		assert.False(t, e.exited, "sent, exited before: %v", before)
+	}
+}
+
+// emaxActions runs a fresh EMAX over the closes and returns what it asked on each
+// bar: "-" for nothing, else the action and direction.
+func emaxActions(t *testing.T, vals ...float64) []string {
+	t.Helper()
+	e := newTestEmax(t, 2, 4)
+	var got []string
+	for _, b := range closes(vals...) {
+		o := e.onBar(context.Background(), b)
+		if o == nil {
+			got = append(got, "-")
+			continue
+		}
+		got = append(got, o.action.String()+" "+o.direction.String())
+	}
+	return got
+}
+
+// A skipped open leaves nothing to close, with no event to say so: the next
+// crossover sends no close, and the opposite open still follows one bar later.
+// The skipped open is not retried.
+func TestEmax_ASkippedOpenIsNotClosedAtTheNextCrossover(t *testing.T) {
+	t.Run("the first signal", func(t *testing.T) {
+		// Bar 3 signals short at 9950: its stop, 1% above, is over 10000. The
+		// trend turns up on bar 5.
+		got := emaxActions(t, 9990, 9990, 9990, 9950, 9940, 9990, 9999, 9999, 9999)
+
+		assert.Equal(t, []string{"-", "-", "-", "-", "-", "-", "open long", "-", "-"}, got)
+	})
+	t.Run("the open after a reversal", func(t *testing.T) {
+		// Long on bar 3, closed on the turn down on bar 6; the short on bar 7, at
+		// 9990, is skipped. The trend turns up again on bar 8.
+		got := emaxActions(t, 9900, 9910, 9920, 9930, 9960, 9920, 9910, 9990, 9999, 9999)
+
+		assert.Equal(t, []string{"-", "-", "-", "open long", "-", "-", "close none", "-", "-", "open long"}, got)
+	})
+}
+
+// An open and its protective stop can both fill on one bar: the trader reports
+// them in that order, in one call, and EMAX ends up knowing it is flat.
+func TestEmax_Feedback_AnOpenAndItsStopFilledOnTheSameFrame(t *testing.T) {
+	got := flipActions(t, map[int][]feedbackEvent{5: {
+		fb(open, reasonStrategy, stateFilled),
+		fb(close, reasonStopLoss, stateFilled),
+	}})
+
+	assert.Equal(t, flipWithoutFirstClose, got)
 }
 
 // Each instrument learns only from its own events; events of instruments it was

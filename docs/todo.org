@@ -25,6 +25,9 @@ account sizes (or rejects), the broker fills (or rejects), and the trader
 records the result. See =order-tests.org= for the scenarios.
 - [X] Decide what an order expresses: a small action (open/add/reduce/close)
   plus direction for opens, not a broker order and not a position target.
+- [X] A strategy learns that its position is gone from the trader's order
+  events (=feedbacker=), not from a position query: EMAX sends no close for
+  a position stopped out or never opened (#756).
 - [ ] Decide whether a strategy can query *read-only* current positions;
   separate signal generation from portfolio/account sizing and execution.
   (Optional snapshot function at construction; not built yet.)

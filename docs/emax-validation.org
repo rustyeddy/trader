@@ -79,9 +79,9 @@ including an open position's stop.
 The prototype accepts positive prices up to 10,000.00000. If an entry's
 configured stop falls outside that range, EMAX skips the entry without clamping
 the stop. It consumes the signal as it does for a refused entry: no retry until
-the next crossover, which emits a close before the opposite open (the skipped
-open produced no event, so EMAX does not know it is flat). This
-boundary case does not occur in the six scenarios below.
+the next crossover. A skipped entry leaves EMAX flat, so that crossover emits no
+close, and the opposite open follows on the next bar (rule 11). This boundary
+case does not occur in the six scenarios below.
 
 ** Timing, for each bar in order
 12. *The open:* market orders from earlier bars fill at this bar's open. An open

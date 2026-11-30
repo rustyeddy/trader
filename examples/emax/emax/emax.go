@@ -12,9 +12,10 @@
 // an instrument is already flat, so that at the next crossover it sends no close
 // Trader would reject (no position to close). The instrument is flat once Trader
 // reports a close it made itself filled (stop loss, take profit or margin
-// closeout), or EMAX's own open rejected or cancelled. The opposite open still
-// waits for the bar after the crossover, as after a close, and the next open EMAX
-// sends ends the flat state.
+// closeout), or EMAX's own open rejected or cancelled, or when EMAX skips an
+// open because its stop cannot be placed. The opposite open still waits for the
+// bar after the crossover, as after a close, and the next open EMAX sends ends
+// the flat state.
 //
 // This is the same rule as the EMAX built into Trader (strategy.go in the root
 // package), written again here because a worker cannot import it; both use the one
@@ -208,14 +209,15 @@ func (s *Strategy) onBar(st *instrument, b marketdata.Bar) (strategy.Order, bool
 	}
 }
 
-// opened is open, and the end of the flat state Trader reported once the open goes
-// out: what Trader says next is about this position. An open that is skipped
-// changes nothing.
+// opened is open, and what EMAX then knows about the position. EMAX only opens
+// when it holds nothing on the instrument: on its first signal, or the bar after
+// a flipping close, which Trader has filled (or rejected, for want of a position)
+// before EMAX decides on that bar. So an open that goes out starts a new position
+// Trader will report on, and a skipped open leaves the instrument flat, with
+// nothing for the next crossover to close.
 func (s *Strategy) opened(st *instrument, b marketdata.Bar, d side) (strategy.Order, bool) {
 	o, ok := s.open(b, d)
-	if ok {
-		st.exited = false
-	}
+	st.exited = !ok
 	return o, ok
 }
 

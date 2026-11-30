@@ -25,7 +25,8 @@ After a stop-out EMAX stays flat until the trend turns; it does not re-enter the
 trend. It reads Trader's order events for one thing: to know that an instrument is
 already flat (a stop loss, take profit or margin closeout filled, or its own open
 rejected or cancelled), so that at the next crossover it sends no close Trader would
-reject. The opposite open still waits for the next bar.
+reject. An open it skips because the stop cannot be placed leaves it flat too. The
+opposite open still waits for the next bar.
 
 ## Run it
 

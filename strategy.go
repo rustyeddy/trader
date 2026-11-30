@@ -128,7 +128,8 @@ func (e *emax) init() error {
 // the opposite open on the next bar: an onBar returns one order, and there is
 // no atomic reverse. An open that is rejected is not retried; the next order
 // comes only from the next crossover. An entry whose stop falls outside the
-// supported price range is skipped, with the same no-retry behavior.
+// supported price range is skipped, with the same no-retry behavior; EMAX is
+// then flat, so the next crossover sends no close.
 //
 // The signal state is the last entry signal consumed, not the position. A
 // broker stop-out does not change it, so after one the strategy stays flat
@@ -211,14 +212,15 @@ func (e *emax) apply(ev feedbackEvent) {
 	}
 }
 
-// opened is openOrder, and the end of the exited state once the open goes out:
-// what the trader says next is about this position. A skipped open changes
-// nothing.
+// opened is openOrder, and what EMAX then knows about the position. EMAX only
+// opens when it holds nothing on the instrument: on its first signal, or the bar
+// after a flipping close, which the broker has filled (or rejected, for want of
+// a position) before EMAX decides on that bar. So an open that goes out starts a
+// new position the trader will report on, and a skipped open leaves the
+// instrument flat, with nothing for the next crossover to close.
 func (e *emax) opened(b marketdata.Bar, d direction) *order {
 	o := e.openOrder(b, d)
-	if o != nil {
-		e.exited = false
-	}
+	e.exited = o == nil
 	return o
 }
 
