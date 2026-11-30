@@ -596,3 +596,28 @@ func TestDefaultCatalog_EntryBuffers(t *testing.T) {
 		assert.False(t, c.byKey[key].rules.unbounded, key)
 	}
 }
+
+// At the edges of the representable prices the outward rounding stays exact: a
+// bid just above zero rounds down to zero, never below, and an ask that cannot
+// round up to a whole tick is an error naming the ask, not a wrapped price.
+func TestCatalog_RoundToTicks_QuotesAtTheLimits(t *testing.T) {
+	c := testMarkets()
+	p := num.MustParsePrice
+	bar := func(bid, ask marketdata.OHLC) marketdata.Series {
+		return marketdata.Series{Source: "t", Instrument: "EURUSD", Interval: "h1", Bars: []marketdata.Bar{{
+			Instrument: "EURUSD", Time: testStart, AvailableAt: testStart.Add(time.Hour), Bid: bid, Ask: ask,
+			Mid: marketdata.OHLC{Open: p("0.00001"), High: p("0.00001"), Low: p("0.00001"), Close: p("0.00001")}}}}
+	}
+	flat := func(v string) marketdata.OHLC { return marketdata.OHLC{Open: p(v), High: p(v), Low: p(v), Close: p(v)} }
+
+	low := bar(marketdata.OHLC{Open: p("0.000004"), High: p("0.00001"), Low: p("0.000004"), Close: p("0.000004")}, flat("0.00002"))
+	prices, err := c.roundToTicks(&low)
+	require.NoError(t, err)
+	assert.Equal(t, num.Price{}, prices[0].bid.Low, "rounded down to zero, not below")
+	assert.True(t, prices[0].quoted(), "a bid of zero is a price, not a missing side")
+
+	high := bar(flat("0.00001"), flat("92233720368.54775807"))
+	_, err = c.roundToTicks(&high)
+	require.ErrorIs(t, err, num.ErrOverflow)
+	assert.ErrorContains(t, err, "ask")
+}

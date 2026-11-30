@@ -1253,3 +1253,32 @@ func (r *eventRecorder) onBars(context.Context, []marketdata.Bar) ([]*order, err
 	r.orders = nil
 	return orders, nil
 }
+
+// A quoted run shows a strategy only the bars it was always shown (#750): the
+// tick-rounded mid, with no bid or ask, in warm-up and in every decided group, so
+// the strategy protocol does not change. The bid and ask stay with the broker.
+func TestRunSeriesWith_AStrategyIsShownNoQuotes(t *testing.T) {
+	captureLogs(t)
+	walk := quote(randomWalk("EURUSD", 110000, 120, 5), 7) // an odd spread: the mid is half a tick
+	from := walk.Bars[40].Time
+	w := startWorker(t, workerOpts{})
+
+	res, err := RunSeriesWith(context.Background(), RunOptions{Remote: w.client()}, "x", from, walk)
+
+	require.NoError(t, err)
+	groups := w.finish()
+	require.Len(t, groups, 80)
+	require.Len(t, w.warmups, 40)
+	tick := num.MustParsePrice("0.00001")
+	for _, bars := range append(w.warmups, groups...) {
+		for _, b := range bars {
+			assert.True(t, b.Bid.IsZero() && b.Ask.IsZero() && b.Trade.IsZero(), "%s: only the mid", b.Time)
+			for _, p := range []num.Price{b.Mid.Open, b.Mid.High, b.Mid.Low, b.Mid.Close} {
+				r, err := p.RoundDown(tick)
+				require.NoError(t, err)
+				assert.Equal(t, r, p, "%s: the mid is on a whole tick", b.Time)
+			}
+		}
+	}
+	assert.Equal(t, []PriceSeries{{Instrument: "EURUSD", Bars: 80, QuotedBars: 80}}, res.Summary().PriceSeries)
+}
