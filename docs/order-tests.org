@@ -50,6 +50,9 @@ scenarios. Items marked DONE are implemented and tested.
   is not on the winning side. The reference price decides none of this. A limit
   or stop entry keeps its price: it is the trigger, and a stop or target on the
   wrong side of it is an invalid order.
+- An open is sized over its stop distance plus the instrument's entry buffer and
+  bound to a worst fill price; a limit entry's buffer is zero. A worse fill, or a
+  market or stop entry with no buffer set, is a recorded rejection (#746).
 - Position direction is separate from order side Buy/Sell.
 - Open requires direction; Add, Reduce, Close do NOT require direction.
   They act on the existing position for the specified instrument.

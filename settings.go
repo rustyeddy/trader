@@ -12,6 +12,16 @@ const (
 	MarginPolicyCustom = "custom"
 )
 
+// The values of Settings.EntryPolicy.
+const (
+	// EntryPolicyPriceBound sizes an open with its instrument's entry buffer and
+	// rejects a fill past the price bound.
+	EntryPolicyPriceBound = "price_bound"
+	// EntryPolicyCustom is a run with a market that bypasses the bound. No run
+	// option does that; only code inside the engine, such as its tests, can.
+	EntryPolicyCustom = "custom"
+)
+
 // Settings are the risk and account settings a run is sized and admitted under,
 // read from the account, broker and markets the engine uses. They are facts about
 // the run: no client sets them.
@@ -29,6 +39,9 @@ type Settings struct {
 	// frame). It is absent when the broker decides that by a policy of its own, which
 	// no single level describes.
 	MarginCloseoutLevel *num.Rate `json:"margin_closeout_level,omitempty"`
+	// EntryPolicy says how entry prices are bounded. It is empty in the record of
+	// a run made before there was a bound.
+	EntryPolicy string `json:"entry_policy"`
 	// Instruments are the limits of every market the run's engine could size an
 	// order for, in instrument order; it can hold more than the run's instruments.
 	Instruments []InstrumentLimits `json:"instruments"`
@@ -45,6 +58,10 @@ type InstrumentLimits struct {
 	UnitStep num.Quantity `json:"unit_step"`
 	// MaxUnits is the largest size of one order, absent when there is no limit.
 	MaxUnits num.Quantity `json:"max_units,omitzero"`
+	// EntryBuffer is the price distance a market or stop entry may fill past its
+	// sizing price. "0" allows none. Absent under EntryPolicyPriceBound means
+	// unset: such entries are refused. A limit entry's buffer is always zero.
+	EntryBuffer *num.Price `json:"entry_buffer,omitempty"`
 }
 
 // RunSettings returns the settings of a RunSeries run, read from a broker and
@@ -64,6 +81,7 @@ func settingsOf(br *broker, act *account) Settings {
 		RiskPerTrade:     act.riskPct,
 		MaxOrderNotional: act.maxOrderNotional,
 		MarginPolicy:     MarginPolicyDefault,
+		EntryPolicy:      EntryPolicyPriceBound,
 		Instruments:      []InstrumentLimits{},
 	}
 	if br.margin != nil || br.closeout != nil || br.completeCloseout {
@@ -75,12 +93,22 @@ func settingsOf(br *broker, act *account) Settings {
 	}
 	for _, key := range act.markets.keys() {
 		m := act.markets.byKey[key]
+		if m.rules.unbounded {
+			s.EntryPolicy = EntryPolicyCustom
+		}
+		var buffer *num.Price
+		if b := m.rules.entryBuffer; b != nil {
+			copied := *b // a caller cannot change the catalog through the settings
+			buffer = &copied
+		}
 		s.Instruments = append(s.Instruments, InstrumentLimits{
 			Instrument: key,
 			MarginRate: m.rules.marginRate,
 			MinUnits:   m.minUnits(),
 			UnitStep:   m.unitStep,
 			MaxUnits:   m.rules.maxUnits,
+
+			EntryBuffer: buffer,
 		})
 	}
 	return s

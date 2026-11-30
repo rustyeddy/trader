@@ -35,7 +35,8 @@ Precedence: the strategy proposes; Trader sizes, admits and executes (ADR-093).
 A research consumer such as Investor reads results and submits no order.
 
 * Findings
-F1 is fixed by #745; its row and scenario below describe the audited code.
+F1 is fixed by #745 and F2 by #746; their rows and scenarios below describe the
+audited code.
 | ID  | Finding                                                                 | Severity |
 |-----+-------------------------------------------------------------------------+----------|
 | F1  | The reference price is the strategy's unchecked claim                   | High     |
@@ -52,7 +53,7 @@ F1 is fixed by #745; its row and scenario below describe the audited code.
 | ID | Existing protection                             | Test (=KnownDefect743= pins unsafe behaviour)                           | Gap and recommended remedy                                          |
 |----+-------------------------------------------------+------------------------------------------------------------------------+---------------------------------------------------------------------|
 | F1 | Stop must be beyond the reference; on tick      | =TestTrader_OnFrame_AClaimedPriceCannotEnlargeAMarketOpen=                  | Fixed (#745): sized from the decision close                         |
-| F2 | Margin and notional rechecked at the fill       | =..._KnownDefect743_AFillAwayFromTheReferenceExceedsOnePercentAtTheStop=              | Owner choice (D2)                                                   |
+| F2 | Entry price bound; margin and notional rechecked at the fill | =TestBroker_Fill_AnEntryFillsOnlyWithinItsPriceBound=                                    | Fixed (#746)                                                        |
 | F3 | Gap fills at the open and is journaled          | =..._KnownDefect743_AGapThroughTheStopScalesWithPositionSize=, =TestBroker_OnBar_GapThroughTheStopFillsAtTheOpen= | Cannot be prevented; limit size (D3) and report it (F7) |
 | F4 | Margin limit; USD 50m per order                 | =TestAccount_Size_Open_PlannedLossAcrossStopDistances=                 | Owner-set exposure cap independent of the stop (D3)                 |
 | F5 | Pending opens reserve margin                    | =..._KnownDefect743_PlannedRiskAddsUpAcrossInstruments=, =TestBroker_Submit_ReservedMarginShrinksTheNextOrder= | Aggregate planned-loss limit, listed as not yet in ADR-093 (D4) |
@@ -146,7 +147,10 @@ No policy numbers are proposed here.
   the stop is not on the losing side of the close or the target not on the
   winning side; the recorded price decides neither. Limit and stop entries keep
   their trigger.
-- D2 (F2) :: Choose one explicit policy: (a) accept and report; (b) size with a
+- D2 (F2) :: *Decided 2026-11-30, implemented in #746.* Size over the stop
+  distance plus a per-instrument buffer and reject a fill past the price bound
+  (limit entries: no buffer); see "Entry price bound" in =docs/UsersGuide.md=.
+  Not a maximum loss. The original question: choose one explicit policy: (a) accept and report; (b) size with a
   realistic owner-set buffer, which lowers but cannot guarantee the loss; (c)
   reject at the fill when risk exceeds the budget. *Suggested: (b) or (c), with
   the same order semantics in simulation and live.* Reducing units at the fill in
@@ -173,7 +177,7 @@ the risk limit for those opens; D3 should be settled first.
 | Finding | Decision | Issue | Known-defect test to replace                     |
 |---------+----------+-------+--------------------------------------------------|
 | F1      | D1       | #745  | replaced (fixed)                                 |
-| F2      | D2       | #746  | =..._AFillAwayFromTheReference...=               |
+| F2      | D2       | #746  | replaced (fixed)                                 |
 | F3, F4  | D3       | #747  | =..._AGapThroughTheStop...= (margin-capped case) |
 | F5      | D4       | #748  | =..._PlannedRiskAddsUpAcrossInstruments=         |
 | F7      | -        | #749  | none; an unmet acceptance item of #743           |

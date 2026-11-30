@@ -185,9 +185,20 @@ func unsetIfZero(m num.Money) num.Money {
 	return m
 }
 
-// testMarkets is a fresh default catalog: EURUSD and GBPUSD. Every call builds
-// its own, so no test can affect another (ADR-088).
+// testMarkets is a fresh default catalog, EURUSD and GBPUSD, that explicitly
+// bypasses the entry price bound: tests of other behaviour size on the stop
+// distance alone and fill at any price. boundedMarkets keeps the bound. Every
+// call builds its own, so no test can affect another (ADR-088).
 func testMarkets() *catalog {
+	c := boundedMarkets()
+	for _, m := range c.byKey {
+		m.rules.entryBuffer, m.rules.unbounded = nil, true
+	}
+	return c
+}
+
+// boundedMarkets is the default catalog as a run trades it.
+func boundedMarkets() *catalog {
 	c, err := defaultCatalog()
 	if err != nil {
 		panic(err)
@@ -205,6 +216,8 @@ type testMarket struct {
 	unitStep   num.Quantity
 	untradable bool
 	tick       string // the price tick; empty means 0.00001
+	bounded    bool   // keep the entry price bound, with buffer; otherwise bypass it
+	buffer     *num.Price
 }
 
 func testInstrument(symbol string) *testMarket {
@@ -242,7 +255,8 @@ func (tm *testMarket) config() (marketConfig, error) {
 		return marketConfig{}, err
 	}
 	return marketConfig{key: tm.symbol, instrument: ins, listing: listing,
-		rules: tradingRules{marginRate: tm.marginRate, minUnits: tm.minUnits, maxUnits: tm.maxUnits}}, nil
+		rules: tradingRules{marginRate: tm.marginRate, minUnits: tm.minUnits, maxUnits: tm.maxUnits,
+			entryBuffer: tm.buffer, unbounded: !tm.bounded}}, nil
 }
 
 // withMarket is a new catalog holding cat's markets and tm. cat is not changed.

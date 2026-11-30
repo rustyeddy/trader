@@ -21,32 +21,32 @@ import (
 const approvedSummary = `a-reversal-exit: 10 bars
   orders: submitted 4, filled 2, rejected 0, cancelled 1, pending 1
   trades: closed 1, wins 1, losses 0, break-even 0
-  money: realized $33.00, unrealized $0.00, balance $10033.00, equity $10033.00
+  money: realized $33.12, unrealized $0.00, balance $10033.12, equity $10033.12
   open: none
 b1-stop-wick: 8 bars
   orders: submitted 2, filled 2, rejected 0, cancelled 0, pending 0
   trades: closed 1, wins 0, losses 1, break-even 0
-  money: realized -$102.09, unrealized $0.00, balance $9897.91, equity $9897.91
+  money: realized -$99.55, unrealized $0.00, balance $9900.45, equity $9900.45
   open: none
 b2-stop-cross: 9 bars
   orders: submitted 5, filled 3, rejected 1, cancelled 0, pending 1
   trades: closed 1, wins 0, losses 1, break-even 0
-  money: realized -$102.09, unrealized $35.57, balance $9897.91, equity $9933.48
-  open: short 9122 EURUSD from 1.08490, marked 1.08100
+  money: realized -$99.55, unrealized $34.94, balance $9900.45, equity $9935.39
+  open: short 8959 EURUSD from 1.08490, marked 1.08100
 b3-stop-gap: 7 bars
   orders: submitted 2, filled 2, rejected 0, cancelled 0, pending 0
   trades: closed 1, wins 0, losses 1, break-even 0
-  money: realized -$129.01, unrealized $0.00, balance $9870.99, equity $9870.99
+  money: realized -$126.00, unrealized $0.00, balance $9874.00, equity $9874.00
   open: none
 c-reversal: 12 bars
   orders: submitted 5, filled 3, rejected 0, cancelled 1, pending 1
   trades: closed 1, wins 1, losses 0, break-even 0
-  money: realized $33.00, unrealized $42.43, balance $10033.00, equity $10075.43
-  open: short 9087 EURUSD from 1.10437, marked 1.09970
+  money: realized $33.12, unrealized $41.68, balance $10033.12, equity $10074.80
+  open: short 8926 EURUSD from 1.10437, marked 1.09970
 d-short-stop: 7 bars
   orders: submitted 2, filled 2, rejected 0, cancelled 0, pending 0
   trades: closed 1, wins 0, losses 1, break-even 0
-  money: realized -$101.82, unrealized $0.00, balance $9898.18, equity $9898.18
+  money: realized -$100.00, unrealized $0.00, balance $9900.00, equity $9900.00
   open: none
 `
 

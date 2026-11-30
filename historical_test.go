@@ -382,9 +382,11 @@ func TestRealData_RunSeriesIsDeterministicWhateverTheSeriesOrder(t *testing.T) {
 	assert.Equal(t, first, write(eur, gbp), "a repeat run")
 	assert.Equal(t, first, write(gbp, eur), "the other order")
 	assert.Contains(t, first, "oanda h1 2024-03: 1010 bars")
-	assert.Contains(t, first, "orders: submitted 636, filled 423, rejected 0, cancelled 211, pending 2", "EMAX traded the real month")
-	assert.Contains(t, first, "trades: closed 211, wins 60, losses 150, break-even 1")
-	assert.Contains(t, first, "money: realized -$97.80, unrealized $9.49, balance $9902.20, equity $9911.69", "the result is reproducible to the cent")
+	// GBPUSD has no entry buffer (#746), so its market entries are refused, and
+	// EMAX's later closes of them with it; EURUSD fills none past its bound.
+	assert.Contains(t, first, "orders: submitted 426, filled 214, rejected 209, cancelled 107, pending 1", "EMAX traded the real month")
+	assert.Contains(t, first, "trades: closed 107, wins 28, losses 78, break-even 1")
+	assert.Contains(t, first, "money: realized -$118.72, unrealized $0.00, balance $9881.28, equity $9881.28", "the result is reproducible to the cent")
 }
 
 func TestRealData_ATRStudyReadsTheSamePublicSeries(t *testing.T) {

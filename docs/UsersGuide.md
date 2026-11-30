@@ -335,8 +335,9 @@ and currency are the summary's `initial_balance`.
   "max_order_notional": {"amount": "50000000", "currency": "USD"},
   "margin_policy": "default",
   "margin_closeout_level": "0.5",
+  "entry_policy": "price_bound",
   "instruments": [
-    {"instrument": "EURUSD", "margin_rate": "0.02", "min_units": "1", "unit_step": "1"},
+    {"instrument": "EURUSD", "margin_rate": "0.02", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0002"},
     {"instrument": "GBPUSD", "margin_rate": "0.05", "min_units": "1", "unit_step": "1"}
   ]
 }
@@ -348,6 +349,8 @@ and currency are the summary's `initial_balance`.
 | `max_order_notional` | largest notional of one opening order |
 | `margin_policy` | `default`: the engine's liquidation rules (below the closeout level, one position at a time, worst loser first); `custom`: any of those replaced. Every run Trader makes is `default`: no option replaces them, only the engine's own code and tests |
 | `margin_closeout_level` | equity as a fraction of margin in use below which positions are liquidated; absent if the broker decides that by a custom policy |
+| `entry_policy` | `price_bound`: entries are sized and limited as in [Entry price bound](#entry-price-bound); `custom`: a market bypasses it, which only the engine's own tests do. Absent from runs made before the bound existed, which had none |
+| `instruments[].entry_buffer` | price distance a market or stop entry may fill past its sizing price (`"0.0002"` is 2 pips of EURUSD); `"0"` allows none. Absent means unset: such entries are refused |
 | `instruments` | every market the engine could size an order for, which can be more than the run asked for |
 | `instruments[].margin_rate` | fraction of notional held as margin |
 | `instruments[].min_units`, `unit_step` | smallest size of an open, and the step a size is rounded down to |
@@ -357,6 +360,40 @@ There is no aggregate (portfolio) limit and no risk policy version or settings h
 Trader has neither. A strategy's own parameters, such as its stop distance, are not
 settings of the run. Runs made before the field existed have none: treat an absent
 `settings` as unknown.
+
+### Entry price bound
+
+An entry that fills at a worse price than it was sized from would risk more than the 1%
+budget at its stop. Every open therefore has a **price bound**:
+
+| Order | Sized over | Worst fill accepted |
+|---|---|---|
+| market | distance from the decision bar's close to the stop, plus the buffer | the close plus the buffer (long) or minus it (short) |
+| stop entry | distance from the trigger to the stop, plus the buffer | the trigger plus or minus the buffer |
+| limit entry | distance from its price to the stop (no buffer: it cannot fill worse) | its price |
+
+- A fill at the bound or better is accepted. A worse one rejects the order, with the fill
+  price and bound in the reason; it is never resized or retried. No position or
+  protective order is made and the reserved margin is released. The strategy gets the
+  usual `rejected` event. The summary counts these in `orders.rejected_outside_bound`
+  (also part of `orders.rejected`).
+- An accepted fill therefore risks no more than 1% of the equity at sizing between the
+  fill price and the original stop. **This is not a maximum loss**: a gap through the
+  stop, spread, commission, financing and slippage can lose more, and the bound says
+  nothing about the price the stop fills at.
+- A fill better than the sizing price is unaffected, including one at or beyond the
+  stop after a gap.
+- The buffer is per instrument: EURUSD has 2 pips, an initial research setting and not a
+  measured optimum. **GBPUSD has none, so its market and stop entries are refused**
+  (`no entry buffer set`); its limit entries trade. No option changes a buffer.
+- Margin and the order notional limit are judged at the sizing price, and checked again
+  at the fill, as before.
+- Price side: backtests size, bound and fill on the **mid**. A live long buys at the ask
+  and a short sells at the bid, so spread would use part of the buffer and a live run
+  could reject more than a backtest. Spread and fees are not modelled; that is not the
+  same as zero. A live broker would hold the bound itself (OANDA `priceBound`) and
+  cancel the order, which Trader would report as this rejection. There is no live
+  trading yet.
 
 ### Results
 
@@ -412,6 +449,8 @@ order is sized, admitted or filled.
 | Field | On | Meaning |
 |---|---|---|
 | `binding_limit` | an open's `sized` line; the `rejected` line of an open refused by sizing for margin or minimum size, or refused at the fill | the limit that allowed the fewest units, before rounding down to the unit step: `instrument` (maximum units), `risk`, `margin` or `notional`; the first of equals in that order. It also names the limit of an order refused as below the minimum size, and is `margin` when no margin was left at all. An order refused before sizing (a pending open, the closeout guard, or a market open with no decision close or a wrong-side stop or target) has none. It records what limited the size, which on a fill-time rejection need not be why the order was refused: see `reason` |
+| `entry_buffer`, `price_bound` | a sized open's `sized` line; `price_bound` also on a rejection for passing it | the [entry price bound](#entry-price-bound) in force; a zero buffer is written |
+| `risk_at_bound` | an open's `sized` line | units x (distance from the sizing price to the stop, plus the buffer): the most an accepted fill can risk to that stop. At most the risk budget |
 | `planned_risk` | an open's `sized` line | units x distance from the price the order was sized from to its `stop_loss`. That price is the `sized` line's `price` if it has one (a market open whose decision close differs from the price asked), else the `requested` line's `price` (equal to the close, or a resting order's trigger) |
 | `risk_at_fill` | an open's `filled` line | units x distance from `fill_price` down to the stop (long) or up to it (short). Zero when the fill is at or beyond the stop, as after a gap: the stop is then due at once. It uses the stop the open carried; it is not recomputed when the stop is amended or trails |
 | `open_order` | every `filled` close | the `id` of the open that made the closed position |
@@ -426,8 +465,9 @@ financing and slippage, which Trader does not model.
   `risk_at_fill`, so an adverse entry fill shows in it, and it does not follow a
   tightened or trailing stop: an exit that loses more than a moved stop implied, but no
   more than first planned, has none.
-- Planned risk can exceed `risk_per_trade` x equity by at most 0.5e-8 (rounding), and
-  is below it when another limit binds.
+- `risk_at_bound` can exceed `risk_per_trade` x equity by at most 0.5e-8 (rounding),
+  and is below it when another limit binds. With a buffer, `planned_risk` is below
+  `risk_at_bound`, so an entry filled inside the bound can still show `excess_loss`.
 - To join an exit to its sizing, within one run directory (named by its RunID): find
   the `sized` line whose `order` is that of the lines with `id` equal to `open_order`
   (a `sized` line has no `id` yet). The limits in force are `settings` in `run.json`.

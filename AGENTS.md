@@ -88,7 +88,7 @@ indicators            public streaming indicators (EMA, SMA, ATR, RSI, RollingSt
   `<package>_test.go`.
 - Before every pull request: `make check`, and the six EMAX backtest summaries
   must be unchanged: `go run ./cmd/trader 2>/dev/null | md5sum` prints
-  `195e457a21def1223e7181c86cb824a4`.
+  `90332b4f7d891d948b31331e8f4e3c9b`.
 - Merge only when the owner says "merge", only after reading the reviews and inline
   comments, and not after a new commit has been pushed since the owner's review.
 - Report outcomes faithfully: a check not run, a failure, a skipped step.

@@ -70,6 +70,25 @@ func monthSpread(t *testing.T, instrument string, m time.Month, base, spreadTick
 	putRaw(t, instrument, 2024, m, rows...)
 }
 
+// continuousMonth is month with every bar after the first opening at the close
+// before it, so a market entry fills within its price bound.
+func continuousMonth(t *testing.T, instrument string, m time.Month, base int64, points ...int64) {
+	t.Helper()
+	var rows []oanda.Record
+	for h, p := range points {
+		v := base + p
+		r := quote(utc(2024, m, 2, h), fmt.Sprintf("%d.%05d", v/100000, v%100000), 2)
+		if h > 0 {
+			prev := rows[h-1]
+			r.BidOpen, r.AskOpen = prev.BidClose, prev.AskClose
+			r.BidHigh, r.AskHigh = num.Max(r.BidHigh, prev.BidHigh), num.Max(r.AskHigh, prev.AskHigh)
+			r.BidLow, r.AskLow = num.Min(r.BidLow, prev.BidLow), num.Min(r.AskLow, prev.AskLow)
+		}
+		rows = append(rows, r)
+	}
+	putRaw(t, instrument, 2024, m, rows...)
+}
+
 var wave = []int64{0, 0, 0, 0, 500, 1000, 1500, 1000, 500, 0, -500, -1000}
 
 // backtestReq is a request for January 2024, journaled under a temporary results root.
@@ -369,7 +388,7 @@ func onlyRun(t *testing.T, root string) string {
 
 func TestRunBacktest_JournalsTheRunInADirectoryNamedByItsRunID(t *testing.T) {
 	storetest.Root(t)
-	month(t, "EURUSD", time.January, 110000, wave...)
+	continuousMonth(t, "EURUSD", time.January, 110000, wave...)
 	buildCanonical(t, janToMar("EURUSD"))
 	req := backtestReq(t, "EURUSD")
 
@@ -834,7 +853,7 @@ func TestRunBacktest_ARefusedRequestReturnsNoRun(t *testing.T) {
 // last line is the account run.json reports.
 func TestRunBacktest_AccountJournalReconcilesWithTheRecord(t *testing.T) {
 	storetest.Root(t)
-	month(t, "EURUSD", time.January, 110000, wave...)
+	continuousMonth(t, "EURUSD", time.January, 110000, wave...)
 	buildCanonical(t, janToMar("EURUSD"))
 	req := backtestReq(t, "EURUSD")
 

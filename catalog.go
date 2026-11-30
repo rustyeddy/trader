@@ -29,6 +29,16 @@ type tradingRules struct {
 	marginRate num.Rate
 	minUnits   num.Quantity // smallest tradable size; zero means one unit
 	maxUnits   num.Quantity // largest order size; zero means no limit
+
+	// entryBuffer is how far past its sizing price a market or stop entry may
+	// fill, as a price distance: the account sizes its risk over the stop distance
+	// plus this, and a worse fill is rejected. Zero is a deliberate setting that
+	// allows no adverse move. Nil is unset, and such entries are refused.
+	entryBuffer *num.Price
+	// unbounded bypasses the price bound: entries are sized on the stop distance
+	// alone and fill at any price. It exists for the engine's own tests; no market
+	// a run trades sets it.
+	unbounded bool
 }
 
 // marketConfig is what a catalog entry is built from: one engine key, the
@@ -123,6 +133,19 @@ func newMarket(e marketConfig) (*market, error) {
 	}
 	if !r.maxUnits.IsZero() && r.minUnits.Cmp(r.maxUnits) > 0 {
 		return nil, fmt.Errorf("%w: %q has a minimum of %s above its maximum of %s", errCatalog, e.key, r.minUnits, r.maxUnits)
+	}
+	if b := r.entryBuffer; b != nil {
+		if r.unbounded {
+			return nil, fmt.Errorf("%w: %q has an entry buffer and bypasses the price bound", errCatalog, e.key)
+		}
+		if b.Cmp(maxPrice) > 0 {
+			return nil, fmt.Errorf("%w: %q has an entry buffer of %s, above %s", errCatalog, e.key, b, maxPrice)
+		}
+		if !b.IsZero() {
+			if ok, err := b.DivisibleBy(spec.TickSize()); err != nil || !ok {
+				return nil, fmt.Errorf("%w: %q has an entry buffer of %s, not a multiple of its tick %s", errCatalog, e.key, b, spec.TickSize())
+			}
+		}
 	}
 	return &market{
 		key: e.key, instrument: e.instrument, listing: e.listing, rules: r,
@@ -317,7 +340,7 @@ func (c *catalog) marginFor(key string, units num.Quantity, p num.Price, currenc
 // were worked out for: EURUSD at 50:1 and GBPUSD at 20:1, one unit step, USD.
 func defaultCatalog() (*catalog, error) {
 	usd := usdCurrency
-	pair := func(base, quote string, margin num.Rate) (marketConfig, error) {
+	pair := func(base, quote string, margin num.Rate, entryBuffer *num.Price) (marketConfig, error) {
 		ins, err := instr.NewCurrencyPair(num.MustParseCurrency(base), num.MustParseCurrency(quote))
 		if err != nil {
 			return marketConfig{}, err
@@ -334,13 +357,17 @@ func defaultCatalog() (*catalog, error) {
 			return marketConfig{}, err
 		}
 		return marketConfig{key: key, instrument: ins, listing: listing,
-			rules: tradingRules{marginRate: margin, minUnits: oneUnit}}, nil
+			rules: tradingRules{marginRate: margin, minUnits: oneUnit, entryBuffer: entryBuffer}}, nil
 	}
-	eur, err := pair("EUR", "USD", rateTwoPercent)
+	// 2 pips: the owner's initial research setting (#746), not a measured optimum.
+	// GBPUSD has none until the owner sets one, so its market and stop entries are
+	// refused.
+	eurBuffer := num.MustParsePrice("0.0002")
+	eur, err := pair("EUR", "USD", rateTwoPercent, &eurBuffer)
 	if err != nil {
 		return nil, err
 	}
-	gbp, err := pair("GBP", "USD", rateFivePercent)
+	gbp, err := pair("GBP", "USD", rateFivePercent, nil)
 	if err != nil {
 		return nil, err
 	}

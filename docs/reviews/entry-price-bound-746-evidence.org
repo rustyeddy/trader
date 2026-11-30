@@ -1,0 +1,52 @@
+#+TITLE: Entry price bound (#746): before and after evidence
+#+STARTUP: showall
+
+A manifest of the walk-forward runs made to compare Trader before and after the
+entry price bound. The results and run files are private: they are in the owner's
+Portfolio repository (=rustyeddy/portfolio=), so only identities are listed here.
+Each package holds its =report.md= (settings, trade counts, rejections by reason,
+sizes, realized P&L and the comparison), =experiment.json= (specification, data
+fingerprints, selection and provenance) and the three Trader files of every run.
+=checksums.sha256= covers the manifest, the archive record and the Trader files.
+The earlier WFA evidence is unchanged.
+
+* Packages
+|        | before (run2)                                      | after (run3)                                       |
+|--------+----------------------------------------------------+----------------------------------------------------|
+| id     | wfa02-emax-eurusd-h1-run2                          | wfa02-emax-eurusd-h1-run3                          |
+| path   | =backtests/emax/EURUSD/H1/wfa02/run2=              | =backtests/emax/EURUSD/H1/wfa02/run3=              |
+| PR     | rustyeddy/portfolio#7                              | rustyeddy/portfolio#8                              |
+| Trader | =921bfab351aadf12111d9ff38f5f002bd854db4f=         | =b1a5fa3cfa95d3631ac6068ec01d826e96695ab0=         |
+| commit | =1259f12=                                          | =acddc2b=                                          |
+
+Both: Strategies =895adb1730698584aeae352162ff50b8d58770ec= (one EMAX binary for
+both), Investor =68556bf71d3b0a5dfd7a94037300ae421586a9a0=, OANDA EURUSD h1,
+training [2010-01-01, 2015-01-01), out of sample [2015-01-01, 2016-01-01), the same
+data fingerprints, grid short 5/10, long 20/50, stop 0.005/0.01.
+
+Run3 used the code of the pull request's head at the time. Commits after it that
+only add documentation do not change what ran.
+
+* SHA-256
+| file             | run2                                                             |
+|------------------+------------------------------------------------------------------|
+| experiment.json  | 037ec7fca7353cf7c5c585917f1f90aec33e62f1cff558eb7d1f480b52cac334 |
+| checksums.sha256 | 05f946f9cec3dd1f25e83095a9522a5ae8a26f548a518e1b2d515dd7ce01d9d2 |
+
+| file             | run3                                                             |
+|------------------+------------------------------------------------------------------|
+| experiment.json  | 1f2381a464c1c0de20a1978452800a8df80945550db26228387324f7ff047516 |
+| checksums.sha256 | 5c13b3833dab757f95c7c0163d77325609dcc792387002472064e1098518f0e0 |
+
+* Runs
+| phase | short | long |  stop | run2                           | run3                           |
+|-------+-------+------+-------+--------------------------------+--------------------------------|
+| train |     5 |   20 | 0.005 | run_01M8PVTGRTA0HZ2WFBJ4DKDWZR | run_01M8PVTY8HE67QSGF0300YH9PD |
+| train |     5 |   20 |  0.01 | run_01M8PVTJDAMP2J4X9K8TTZYYHY | run_01M8PVTZVKZ8EYM9V04W91N199 |
+| train |     5 |   50 | 0.005 | run_01M8PVTM1JPXAG75RBEYD6PWF6 | run_01M8PVV1FA7RXNZ0PPHVEDBCZR |
+| train |     5 |   50 |  0.01 | run_01M8PVTNJ4CKBSEPZWQHM2NCEH | run_01M8PVV2ZKJ751EQJ2GR2S8KW7 |
+| train |    10 |   20 | 0.005 | run_01M8PVTQ2J4T852D9MM58124NB | run_01M8PVV4GPDBX9PAA6S0C44130 |
+| train |    10 |   20 |  0.01 | run_01M8PVTRM4E8ZF91GA9RSEZ484 | run_01M8PVV61T0Q19MF7PN1VZRXFE |
+| train |    10 |   50 | 0.005 | run_01M8PVTT5B8J9CZ4YTEZ0G31VC | run_01M8PVV7KE13QMGSY3C679B8FW |
+| train |    10 |   50 |  0.01 | run_01M8PVTVN1ZCMM6FHYS6XVTG1C | run_01M8PVV9333ARXK67P4WP2093T |
+| oos   |     5 |   50 |  0.01 | run_01M8PVTX5JQ0RKHHDVHCQT8F4J | run_01M8PVVAJMJWKQGT42T283FBK6 |

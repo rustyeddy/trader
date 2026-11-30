@@ -25,8 +25,9 @@ func TestRunSeries_SummaryReportsTheSettingsTheRunUsed(t *testing.T) {
 		"max_order_notional": {"amount": "50000000", "currency": "USD"},
 		"margin_policy": "default",
 		"margin_closeout_level": "0.5",
+		"entry_policy": "price_bound",
 		"instruments": [
-			{"instrument": "EURUSD", "margin_rate": "0.02", "min_units": "1", "unit_step": "1"},
+			{"instrument": "EURUSD", "margin_rate": "0.02", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0002"},
 			{"instrument": "GBPUSD", "margin_rate": "0.05", "min_units": "1", "unit_step": "1"}
 		]
 	}`, string(got))
@@ -98,4 +99,23 @@ func TestSettingsOf_NamesTheMarginPolicy(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A bypassed bound is reported as such, and a zero buffer as set, not absent.
+func TestSettingsOf_ReportsTheEntryPolicy(t *testing.T) {
+	br := newBroker("sim", testMarkets())
+	got := settingsOf(br, br.addAccount("a", usd(10000)))
+	assert.Equal(t, EntryPolicyCustom, got.EntryPolicy)
+
+	br = newBroker("sim", boundedMarkets())
+	zero := num.Price{}
+	br.markets.byKey["GBPUSD"].rules.entryBuffer = &zero
+	got = settingsOf(br, br.addAccount("a", usd(10000)))
+	assert.Equal(t, EntryPolicyPriceBound, got.EntryPolicy)
+	encoded, err := json.Marshal(got.Instruments[1])
+	require.NoError(t, err)
+	assert.Contains(t, string(encoded), `"entry_buffer":"0"`)
+
+	*got.Instruments[0].EntryBuffer = num.Price{}
+	assert.Equal(t, px(20), *br.markets.byKey["EURUSD"].rules.entryBuffer, "the settings are a copy")
 }

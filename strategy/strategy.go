@@ -178,6 +178,11 @@ type Order struct {
 	// of the instrument, or its stop is not on the losing side of that close or its
 	// target not on the winning side. A limit or stop order's stop and target are
 	// checked against its trigger, and a wrong side there stops the run.
+	//
+	// An open is bound to a worst fill price: that sizing price moved by the
+	// instrument's entry buffer for a market or stop order, or the price itself for
+	// a limit order. A worse fill is Rejected, and so is a market or stop order of
+	// an instrument that has no buffer set.
 	Price      num.Price `json:"price,omitzero"`
 	StopLoss   num.Price `json:"stop_loss,omitzero"` // StopLoss is where the protective stop goes; an open requires it.
 	TakeProfit num.Price `json:"take_profit,omitzero"`
