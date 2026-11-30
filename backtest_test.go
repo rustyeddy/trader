@@ -92,8 +92,12 @@ func TestBacktestRun_AcceptedRequests(t *testing.T) {
 	o1 := openOrder()
 	o3 := &order{Time: testStart, instrument: "EURUSD", action: close, orderType: marketOrder}
 	strat := &scriptStrategy{orders: []*order{o1, nil, o3}}
+	tr := newTestTrader()
+	// Bars 10% apart: the open fills far from where it was sized, which the
+	// aggregate risk limit would reject at the fill; this test is about the run.
+	aboutAnotherLimit(tr.account)
 
-	err := runTrader(context.Background(), newTestTrader(), strat, seq(bars, -1, nil))
+	err := runTrader(context.Background(), tr, strat, seq(bars, -1, nil))
 
 	require.NoError(t, err)
 	assert.Equal(t, bars, strat.seen, "every bar reaches the strategy")
@@ -364,6 +368,10 @@ func TestMissedEntry_RejectedOpenIsNotRetried(t *testing.T) {
 func TestMissedEntry_FreshSignalAfterRejectionIsAllowed(t *testing.T) {
 	captureLogs(t)
 	tr, s := newRejectFirstOpen(t)
+	// Bars that move 20% or more: the short fills far from where it was sized,
+	// which the aggregate risk limit would reject at the fill; this test is about
+	// re-entry after a rejection.
+	aboutAnotherLimit(tr.account)
 
 	// Rising (open long at 3, rejected), a drop (close at 8, open short at 9),
 	// then a rise again (close at 12, open long at 13).

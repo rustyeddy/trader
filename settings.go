@@ -32,6 +32,16 @@ const (
 	LeveragePolicyUncapped = "uncapped"
 )
 
+// How a run limits aggregate risk (Settings.AggregateRiskPolicy).
+const (
+	// AggregateRiskPolicyLimit limits what the account's positions risk to their
+	// stops and its pending opens reserve, together, to a fraction of equity (#748).
+	AggregateRiskPolicyLimit = "limit"
+	// AggregateRiskPolicyUnlimited is a run that bypasses the limit. No run option
+	// does that; only code inside the engine, such as its tests, can.
+	AggregateRiskPolicyUnlimited = "unlimited"
+)
+
 // Settings are the risk and account settings a run is sized and admitted under,
 // read from the account, broker and markets the engine uses. They are facts about
 // the run: no client sets them.
@@ -50,6 +60,14 @@ type Settings struct {
 	// LeveragePolicyCaps means unset: opens are refused.
 	MaxOrderLeverage *num.Rate `json:"max_order_leverage,omitempty"`
 	MaxGrossLeverage *num.Rate `json:"max_gross_leverage,omitempty"`
+	// AggregateRiskPolicy says whether the aggregate risk limit applies. It is
+	// empty in the record of a run made before there was a limit.
+	AggregateRiskPolicy string `json:"aggregate_risk_policy"`
+	// MaxAggregateRisk is the most the account's positions may risk from their
+	// marks to their stops, with its pending opens at their price bounds and the
+	// open, as a fraction of equity ("0.03" is 3%). Absent under
+	// AggregateRiskPolicyLimit means unset: opens are refused.
+	MaxAggregateRisk *num.Rate `json:"max_aggregate_risk,omitempty"`
 	// MarginPolicy says whether the broker liquidates by the engine's default rules
 	// (MarginPolicyDefault) or not (MarginPolicyCustom).
 	MarginPolicy string `json:"margin_policy"`
@@ -97,12 +115,13 @@ func RunSettings() (Settings, error) {
 // settingsOf reads the settings in effect for the account on the broker.
 func settingsOf(br *broker, act *account) Settings {
 	s := Settings{
-		RiskPerTrade:     act.riskPct,
-		MaxOrderNotional: act.maxOrderNotional,
-		LeveragePolicy:   LeveragePolicyCaps,
-		MarginPolicy:     MarginPolicyDefault,
-		EntryPolicy:      EntryPolicyPriceBound,
-		Instruments:      []InstrumentLimits{},
+		RiskPerTrade:        act.riskPct,
+		MaxOrderNotional:    act.maxOrderNotional,
+		LeveragePolicy:      LeveragePolicyCaps,
+		AggregateRiskPolicy: AggregateRiskPolicyLimit,
+		MarginPolicy:        MarginPolicyDefault,
+		EntryPolicy:         EntryPolicyPriceBound,
+		Instruments:         []InstrumentLimits{},
 	}
 	if act.leverageUncapped {
 		s.LeveragePolicy = LeveragePolicyUncapped
@@ -115,6 +134,12 @@ func settingsOf(br *broker, act *account) Settings {
 			copied := *r
 			s.MaxGrossLeverage = &copied
 		}
+	}
+	if act.aggregateRiskUnlimited {
+		s.AggregateRiskPolicy = AggregateRiskPolicyUnlimited
+	} else if r := act.maxAggregateRisk; r != nil {
+		copied := *r
+		s.MaxAggregateRisk = &copied
 	}
 	if br.margin != nil || br.closeout != nil || br.completeCloseout {
 		s.MarginPolicy = MarginPolicyCustom

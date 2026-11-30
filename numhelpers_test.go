@@ -281,5 +281,24 @@ func withMarket(t *testing.T, cat *catalog, tm *testMarket) *catalog {
 // reserving is what the broker holds for no pending open but margin: the
 // reservation a test sizes against when it is about something else.
 func reserving(margin money) reservation {
-	return reservation{margin: margin, notional: cents(0)}
+	return reservation{margin: margin, notional: cents(0), risk: cents(0), heldRisk: cents(0)}
+}
+
+// pendingNotional is the rest of the account's exposure, at a fill, when other
+// pending opens hold notional and nothing else is held or at risk.
+func pendingNotional(notional money) reservation {
+	r := reserving(cents(0))
+	r.notional = notional
+	return r
+}
+
+// noOthers is the rest of the account's exposure, at a fill, when there is none.
+func noOthers() reservation { return reserving(cents(0)) }
+
+// aboutAnotherLimit bypasses the leverage caps (#747) and the aggregate risk
+// limit (#748) for a test of another limit, which they would otherwise bind first
+// or refuse (a fill with no stop, say).
+func aboutAnotherLimit(a *account) {
+	a.leverageUncapped = true
+	a.aggregateRiskUnlimited = true
 }

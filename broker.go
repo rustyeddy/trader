@@ -294,15 +294,26 @@ func (br *broker) nextID() string {
 	return fmt.Sprintf("%s-%d", br.id, br.seq)
 }
 
-// reserved is what the account's submitted opens that have not filled yet hold:
-// their margin and their notional, at each order's reference price, leaving out
-// except (nil for none), the order being filled. Closes reserve nothing.
+// reserved is what the broker knows of the account's exposure, leaving out except
+// (nil for none), the order being filled:
+//
+//   - margin, notional and risk: what its submitted opens that have not filled yet
+//     hold, each at its reference price. An open's risk is its risk at the price
+//     bound, or its planned risk when it has no bound. Closes reserve nothing.
+//   - heldRisk: what its open positions lose if each is closed at its live stop
+//     (the stop order the broker holds, as amends and trails left it) from its
+//     latest mark: units times the losing-side distance from the mark to the stop,
+//     zero when the mark is at or beyond it. A stop that locks in profit still
+//     counts the distance from the mark, which current equity includes.
+//   - unknown: the first open or position whose risk it cannot tell, an open that
+//     was never sized or a position with no stop or more than one; "" when none.
+//     The account refuses new exposure on it rather than count it as zero.
 func (br *broker) reserved(act *account, except *order) (reservation, error) {
-	margin, err := zeroMoneyOf(act.currency)
+	zero, err := zeroMoneyOf(act.currency)
 	if err != nil {
 		return reservation{}, err
 	}
-	notional := margin
+	r := reservation{margin: zero, notional: zero, risk: zero, heldRisk: zero}
 	for _, instrument := range slices.Sorted(maps.Keys(br.orders)) {
 		for _, o := range br.orders[instrument] {
 			if o.accountID != act.id || o.action != open || o == except {
@@ -312,19 +323,54 @@ func (br *broker) reserved(act *account, except *order) (reservation, error) {
 			if err != nil {
 				return reservation{}, err
 			}
-			if margin, err = margin.Add(m); err != nil {
+			if r.margin, err = r.margin.Add(m); err != nil {
 				return reservation{}, err
 			}
 			n, err := o.price.MulQuantity(o.units, act.currency)
 			if err != nil {
 				return reservation{}, err
 			}
-			if notional, err = notional.Add(n); err != nil {
+			if r.notional, err = r.notional.Add(n); err != nil {
+				return reservation{}, err
+			}
+			risk := o.risk.atBound
+			if !risk.IsValid() {
+				risk = o.risk.planned
+			}
+			if !risk.IsValid() {
+				if r.unknown == "" {
+					r.unknown = "pending open " + o.id + " on " + o.instrument + " has no planned risk"
+				}
+				continue
+			}
+			if r.risk, err = r.risk.Add(risk); err != nil {
 				return reservation{}, err
 			}
 		}
 	}
-	return reservation{margin: margin, notional: notional}, nil
+	for _, sym := range act.positionSymbols() {
+		pos := act.positions[sym]
+		var stops []*order
+		for _, o := range br.orders[sym] {
+			if o.accountID == act.id && o.action == close && o.reason == reasonStopLoss {
+				stops = append(stops, o)
+			}
+		}
+		if len(stops) != 1 {
+			if r.unknown == "" {
+				r.unknown = fmt.Sprintf("position on %s has %d stops", sym, len(stops))
+			}
+			continue
+		}
+		risk, err := riskToStop(pos.direction, pos.units, pos.markPrice, stops[0].price, act.currency)
+		if err != nil {
+			return reservation{}, fmt.Errorf("risk of the position on %s: %w", sym, err)
+		}
+		if r.heldRisk, err = r.heldRisk.Add(risk); err != nil {
+			return reservation{}, err
+		}
+	}
+	return r, nil
 }
 
 // phases is how many passes onBar makes over an instrument's queue; see phase.
@@ -740,15 +786,14 @@ func (br *broker) fill(o *order, p num.Price, at time.Time) error {
 	if !ok {
 		return fmt.Errorf("fill order %s: %w: %s", o.id, errUnknownAccount, o.accountID)
 	}
-	var pending num.Money
+	var others reservation
 	if o.action == open {
-		r, err := br.reserved(act, o)
-		if err != nil {
+		var err error
+		if others, err = br.reserved(act, o); err != nil {
 			return fmt.Errorf("fill order %s: %w", o.id, err)
 		}
-		pending = r.notional
 	}
-	if err := act.applyFill(o, p, at, pending); err != nil {
+	if err := act.applyFill(o, p, at, others); err != nil {
 		if isRejection(err) {
 			return reject(o, at, "%w", err)
 		}

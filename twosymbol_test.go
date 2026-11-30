@@ -223,6 +223,7 @@ func TestTrader_OnFrame_SizesAnOpenAgainstTheWholeFrame(t *testing.T) {
 	captureLogs(t)
 	strat := openOn("EURUSD", "EURUSD", 100000, 99000)
 	tr, act := pairTrader(usd(10000), strat)
+	aboutAnotherLimit(act) // a position made with no stop
 	act.positions["GBPUSD"] = longAt("GBPUSD", 20000, 100000, 100000)
 
 	f := pairFrame(hbar("EURUSD", hour(1), 100000, 100000), hbar("GBPUSD", hour(1), 95000, 95000))
@@ -241,6 +242,7 @@ func TestBroker_OnFrame_RefusesAFrameOverlappingThePreviousOne(t *testing.T) {
 	captureLogs(t)
 	br := newBroker("t", testMarkets())
 	act := br.addAccount("a", usd(10000))
+	aboutAnotherLimit(act) // a position made with no stop
 	act.positions["EURUSD"] = longAt("EURUSD", 10000, 110000, 110000)
 	o := &order{accountID: "a", instrument: "GBPUSD", direction: long, action: open, orderType: marketOrder,
 		price: px(130000), stopLoss: px(128700), Time: hour(-1), decidedAt: hour(0)}
@@ -367,8 +369,8 @@ func runPair(t *testing.T, eur, gbp marketdata.Series) (*trader, *account) {
 	require.NoError(t, strat.init())
 	tr, act := pairTrader(usd(10000), strat)
 	// The pair is sized to share the margin, at about 25x: these tests are about
-	// that, not the leverage caps (#747).
-	act.leverageUncapped = true
+	// that, not the leverage caps (#747) or the aggregate risk limit (#748).
+	aboutAnotherLimit(act)
 	require.NoError(t, (&backtest{}).runSeries(context.Background(), tr, eur, gbp))
 	return tr, act
 }

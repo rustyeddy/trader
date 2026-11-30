@@ -49,6 +49,11 @@ var (
 	defaultMaxGrossLeverage = num.MustParseRate("10")
 )
 
+// defaultMaxAggregateRisk is the aggregate risk limit every account starts with,
+// as a fraction of equity: the owner's provisional research setting (#748), not
+// a validated optimum.
+var defaultMaxAggregateRisk = num.MustParseRate("0.03")
+
 // zeroMoney is a zero amount in currency c, which must be valid: for constants
 // and fixtures. Engine code uses zeroMoneyOf.
 func zeroMoney(c num.Currency) num.Money { return num.MustParseMoney("0", c) }

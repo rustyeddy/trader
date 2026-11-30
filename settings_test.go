@@ -26,6 +26,8 @@ func TestRunSeries_SummaryReportsTheSettingsTheRunUsed(t *testing.T) {
 		"leverage_policy": "caps",
 		"max_order_leverage": "5",
 		"max_gross_leverage": "10",
+		"aggregate_risk_policy": "limit",
+		"max_aggregate_risk": "0.03",
 		"margin_policy": "default",
 		"margin_closeout_level": "0.5",
 		"entry_policy": "price_bound",
@@ -146,4 +148,26 @@ func TestSettingsOf_ReportsTheLeverageCaps(t *testing.T) {
 
 	act.leverageUncapped = true
 	assert.Equal(t, LeveragePolicyUncapped, settingsOf(br, act).LeveragePolicy)
+}
+
+// The aggregate risk limit is reported as set, absent when unset, and the policy
+// says when a run bypasses it; the settings are a copy.
+func TestSettingsOf_ReportsTheAggregateRiskLimit(t *testing.T) {
+	br := newBroker("sim", boundedMarkets())
+	act := br.addAccount("a", usd(10000))
+
+	got := settingsOf(br, act)
+	assert.Equal(t, AggregateRiskPolicyLimit, got.AggregateRiskPolicy)
+	require.NotNil(t, got.MaxAggregateRisk)
+	assert.Equal(t, rt(30_000), *got.MaxAggregateRisk, "3%")
+	*got.MaxAggregateRisk = rateOne
+	assert.Equal(t, rt(30_000), *act.maxAggregateRisk, "the settings are a copy")
+
+	act.maxAggregateRisk = nil
+	unset := settingsOf(br, act)
+	assert.Equal(t, AggregateRiskPolicyLimit, unset.AggregateRiskPolicy)
+	assert.Nil(t, unset.MaxAggregateRisk, "unset: opens are refused")
+
+	act.aggregateRiskUnlimited = true
+	assert.Equal(t, AggregateRiskPolicyUnlimited, settingsOf(br, act).AggregateRiskPolicy)
 }

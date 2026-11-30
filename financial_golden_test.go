@@ -35,9 +35,10 @@ func TestFinancialGolden_FillsMarksAndAccountBalance(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newAccount("golden", money("10000"), testMarkets())
+			aboutAnotherLimit(a) // the account arithmetic, on orders with no stop
 			start := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
 			openOrder := &order{instrument: "EURUSD", action: open, direction: tc.side, units: qty(10000)}
-			require.NoError(t, a.applyFill(openOrder, price(tc.entry), start, cents(0)))
+			require.NoError(t, a.applyFill(openOrder, price(tc.entry), start, noOthers()))
 			require.Equal(t, money("10000"), a.balance)
 			require.Equal(t, money("10000"), must1(a.equity()))
 
@@ -47,7 +48,7 @@ func TestFinancialGolden_FillsMarksAndAccountBalance(t *testing.T) {
 			require.Equal(t, expectedMarkedEquity, must1(a.equity()))
 
 			closeOrder := &order{instrument: "EURUSD", action: close}
-			require.NoError(t, a.applyFill(closeOrder, price(tc.exit), start.Add(time.Hour), cents(0)))
+			require.NoError(t, a.applyFill(closeOrder, price(tc.exit), start.Add(time.Hour), noOthers()))
 			require.Equal(t, money(tc.realized), a.trades[0].pnl)
 			require.Equal(t, money(tc.finalBalance), a.balance)
 			require.Equal(t, money(tc.finalBalance), must1(a.equity()))
@@ -61,8 +62,9 @@ func TestFinancialGolden_FillsMarksAndAccountBalance(t *testing.T) {
 // assertion about a specific reporter's drawdown metric definition.
 func TestFinancialGolden_EquityPathForDrawdownResearch(t *testing.T) {
 	a := newAccount("golden", usd(10000), testMarkets())
+	aboutAnotherLimit(a) // the account arithmetic, on an order with no stop
 	entry := &order{instrument: "EURUSD", action: open, direction: long, units: qty(10000)}
-	require.NoError(t, a.applyFill(entry, num.MustParsePrice("1.10000"), testStart, cents(0)))
+	require.NoError(t, a.applyFill(entry, num.MustParsePrice("1.10000"), testStart, noOthers()))
 
 	for _, point := range []struct {
 		mark   string

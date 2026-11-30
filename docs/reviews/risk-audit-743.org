@@ -56,7 +56,7 @@ audited code.
 | F2 | Entry price bound; margin and notional rechecked at the fill | =TestBroker_Fill_AnEntryFillsOnlyWithinItsPriceBound=                                    | Fixed (#746)                                                        |
 | F3 | Gap fills at the open and is journaled          | =TestBroker_TheLeverageCapShrinksTheLossOfAOnePercentGapThroughATightStop=, =TestBroker_OnBar_GapThroughTheStopFillsAtTheOpen= | Cannot be prevented; size limited (#747), reported (F7) |
 | F4 | Margin limit; USD 50m per order; leverage caps  | =TestAccount_Size_Open_PlannedLossAcrossStopDistances=                 | Fixed (#747): 5x per order, 10x gross                               |
-| F5 | Pending opens reserve margin                    | =..._KnownDefect743_PlannedRiskAddsUpAcrossInstruments=, =TestBroker_Submit_ReservedMarginShrinksTheNextOrder= | Aggregate planned-loss limit, listed as not yet in ADR-093 (D4) |
+| F5 | Pending opens reserve margin and risk           | =TestBroker_Submit_TheAggregateRiskLimitShrinksTheNextOpen=, =TestBroker_Submit_ReservedMarginShrinksTheNextOrder= | Aggregate risk limit, 3% of equity (#748) |
 | F6 | None                                            | None                                                                   | State it in results; model costs in its own issue                   |
 | F7 | Run settings; rejection reasons in =events.jsonl= | None                                                                 | Record binding limit, planned risk and risk at fill per order       |
 | F8 | Closeout cancels opens and blocks same-frame ones | =margin_test.go=; the F1 test shows a closeout at 80% of the account | Document; consider the adverse extreme                              |
@@ -168,8 +168,17 @@ No policy numbers are proposed here.
   about 5% for a 1% gap at the cap. The original question: add a cap on position or
   gross notional as a multiple of equity, per order and account-wide, with no
   default until the owner sets one.
-- D4 (F5) :: Add an aggregate planned-loss limit across positions and pending
-  opens. Needed before trading several instruments or paper trading.
+- D4 (F5) :: *Decided 2026-11-30, implemented in #748.* An aggregate risk limit
+  of 3% of equity, a provisional research setting: each position counts its
+  units times the losing-side distance from its mark to its live stop (a stop
+  past the entry still counts the distance from the mark), each pending open its
+  risk at the price bound. A binding limit shrinks the order; a fill over it at
+  current equity and marks is rejected; exits and stop-tightening amends are
+  never refused; exposure of unknown risk and an unset limit refuse every open
+  (ADR-093). See "Aggregate risk limit" in =docs/UsersGuide.md=. Correlated
+  exposure is not covered. The original question: add an aggregate planned-loss
+  limit across positions and pending opens, needed before trading several
+  instruments or paper trading.
 
 - D5 (F10) :: Trigger and fill protective stops on the exit side where bars have
   bid and ask. *Suggested: yes.* Decide whether entries, strategy closes, take
@@ -185,7 +194,7 @@ the risk limit for those opens; D3 should be settled first.
 | F1      | D1       | #745  | replaced (fixed)                                 |
 | F2      | D2       | #746  | replaced (fixed)                                 |
 | F3, F4  | D3       | #747  | replaced (fixed)                                 |
-| F5      | D4       | #748  | =..._PlannedRiskAddsUpAcrossInstruments=         |
+| F5      | D4       | #748  | replaced (fixed)                                 |
 | F7      | -        | #749  | none; an unmet acceptance item of #743           |
 | F10     | D5       | #750  | =..._AStopIgnoresTheBidAndAsk...=                |
 

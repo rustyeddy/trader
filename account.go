@@ -30,6 +30,16 @@ type account struct {
 	// the other limits; no run sets it.
 	leverageUncapped bool
 
+	// maxAggregateRisk limits the account's aggregate risk as a fraction of equity
+	// (#748): what its positions lose at their stops from their marks, its pending
+	// opens at their price bounds and the open, together. Like the caps it governs
+	// new exposure only. Nil is unset, and opens are refused. Set it with
+	// setAggregateRiskLimit.
+	maxAggregateRisk *num.Rate
+	// aggregateRiskUnlimited bypasses that limit, for the engine's own tests of
+	// the other limits; no run sets it.
+	aggregateRiskUnlimited bool
+
 	positions map[string]*position
 	trades    []trade // closed positions, in the order they closed
 
@@ -58,6 +68,7 @@ func newAccount(id string, balance num.Money, markets *catalog) *account {
 	// The defaults are valid, so this cannot fail; if it did, the caps would stay
 	// unset and the account would refuse opens.
 	_ = act.setLeverageCaps(defaultMaxOrderLeverage, defaultMaxGrossLeverage)
+	_ = act.setAggregateRiskLimit(defaultMaxAggregateRisk)
 	return act
 }
 
@@ -73,6 +84,63 @@ func (act *account) setLeverageCaps(order, gross num.Rate) error {
 	}
 	act.maxOrderLeverage, act.maxGrossLeverage = &order, &gross
 	return nil
+}
+
+// setAggregateRiskLimit sets the aggregate risk limit, a fraction of equity. It
+// must be positive; an invalid limit changes nothing.
+func (act *account) setAggregateRiskLimit(limit num.Rate) error {
+	if limit.Sign() <= 0 {
+		return fmt.Errorf("aggregate risk limit must be positive: %s", limit)
+	}
+	act.maxAggregateRisk = &limit
+	return nil
+}
+
+// riskRoom is how much risk an open may add under the aggregate risk limit.
+type riskRoom struct {
+	limited bool      // false when the limit is bypassed: room is unset
+	room    num.Money // maxAggregateRisk x equity, less what is held and reserved; can be zero or negative
+}
+
+// riskRoom works out the room at equity, given what the broker reports of the
+// account's other exposure (see broker.reserved). It is a rejection for the limit
+// to be unset (errNoRiskLimit), for equity not to be positive or for any of that
+// exposure to have no known risk (errRiskLimit).
+func (act *account) riskRoom(equity num.Money, others reservation) (riskRoom, error) {
+	if act.aggregateRiskUnlimited {
+		return riskRoom{}, nil
+	}
+	if act.maxAggregateRisk == nil {
+		return riskRoom{}, rejected("%w", errNoRiskLimit)
+	}
+	if others.unknown != "" {
+		return riskRoom{}, rejected("%w: %s", errRiskLimit, others.unknown)
+	}
+	if sign, err := moneySign(equity); err != nil {
+		return riskRoom{}, err
+	} else if sign <= 0 {
+		return riskRoom{}, rejected("%w: equity %s is not positive", errRiskLimit, equity)
+	}
+	room, err := equity.MulRate(*act.maxAggregateRisk)
+	if err != nil {
+		return riskRoom{}, err
+	}
+	if room, err = room.Sub(others.heldRisk); err != nil {
+		return riskRoom{}, err
+	}
+	if room, err = room.Sub(others.risk); err != nil {
+		return riskRoom{}, err
+	}
+	return riskRoom{limited: true, room: room}, nil
+}
+
+// over reports whether risk is more than the room.
+func (r riskRoom) over(risk num.Money) (bool, error) {
+	if !r.limited {
+		return false, nil
+	}
+	c, err := risk.Cmp(r.room)
+	return c > 0, err
 }
 
 // grossNotional is the notional of every open position at its latest mark, in
@@ -161,11 +229,14 @@ func (r leverageRoom) over(notional num.Money) (string, error) {
 	return "", nil
 }
 
-// reservation is what the broker holds for an account's submitted opens that
-// have not filled: their margin, and their notional at their reference prices.
-// Both are estimates made at those prices, not the worst case.
+// reservation is what the broker knows of an account's exposure (see
+// broker.reserved): what its submitted opens that have not filled hold (margin,
+// notional and risk, estimates at their reference prices, not the worst case),
+// what its positions risk to their live stops (heldRisk), and what it cannot
+// tell the risk of (unknown, "" for nothing).
 type reservation struct {
-	margin, notional num.Money
+	margin, notional, risk, heldRisk num.Money
+	unknown                          string
 }
 
 // equity is what the risk budget is a fraction of: the balance plus the
@@ -244,9 +315,10 @@ var errUnsupportedAction = errors.New("action not supported yet")
 // says what it wants; the account decides how much.
 //
 //   - open: sized to the smallest of the risk limit (a stop-out at the stop loses
-//     about riskPct of equity; it is planned risk, not a cap), the margin limit
-//     and the leverage caps (see sizeOpen), or rejected with errInsufficientMargin,
-//     errLeverageCap or errOrderTooSmall if that is below the instrument's minimum.
+//     about riskPct of equity; it is planned risk, not a cap), the margin limit,
+//     the leverage caps and the aggregate risk limit (see sizeOpen), or rejected
+//     with errInsufficientMargin, errLeverageCap, errRiskLimit or errOrderTooSmall
+//     if that is below the instrument's minimum.
 //   - close: units stay 0 until the fill, which closes the whole position.
 //   - add, reduce and anything else: errUnsupportedAction until their size
 //     rules are defined.
@@ -320,12 +392,17 @@ func entryBound(o *order, m *market) (buffer, bound num.Price, bounded bool, err
 //	notional    = maxOrderNotional / price
 //	order_leverage = (equity * maxOrderLeverage) / (price + entryBuffer)
 //	gross_leverage = (equity * maxGrossLeverage - held - pending) / (price + entryBuffer)
+//	aggregate_risk = (equity * maxAggregateRisk - heldRisk - pendingRisk) / (stopDistance + entryBuffer)
 //	marginAvailable = equity - usedMargin - reserved.margin
 //
 // held is the notional of the open positions at their marks and pending that of
 // the account's pending opens at their reference prices (reserved.notional). An
 // account with no gross room left refuses the open with errLeverageCap, and one
-// with its caps unset with errNoLeverageCap.
+// with its caps unset with errNoLeverageCap. heldRisk is what the positions lose
+// from their marks to their live stops and pendingRisk what the pending opens
+// risk at their bounds (reserved.heldRisk and reserved.risk); no risk room left,
+// exposure of unknown risk or equity not positive refuses the open with
+// errRiskLimit, and an unset limit with errNoRiskLimit.
 //
 // The entry buffer (entryBound) makes room for the fill to be worse than the
 // sizing price: the sizing also sets the order's price bound, and applyFill
@@ -352,7 +429,8 @@ func entryBound(o *order, m *market) (buffer, bound num.Price, bounded bool, err
 //
 // Only if the result is below the instrument's minimum is the order rejected:
 // with errInsufficientMargin when margin was the limit, errLeverageCap when a
-// leverage cap was, and errOrderTooSmall otherwise.
+// leverage cap was, errRiskLimit when the aggregate risk limit was, and
+// errOrderTooSmall otherwise.
 func (act *account) sizeOpen(o *order, m *market, reserved reservation) error {
 	buffer, bound, bounded, err := entryBound(o, m)
 	if err != nil {
@@ -389,6 +467,21 @@ func (act *account) sizeOpen(o *order, m *market, reserved reservation) error {
 		} else if sign <= 0 {
 			o.risk.bindingLimit = "gross_leverage"
 			return reject(o, o.Time, "%w: no gross room left, %s", errLeverageCap, room.gross)
+		}
+	}
+	risky, err := act.riskRoom(equity, reserved)
+	if err != nil {
+		if isRejection(err) {
+			return reject(o, o.Time, "%w", err)
+		}
+		return fmt.Errorf("size open: %w", err)
+	}
+	if risky.limited {
+		if sign, err := moneySign(risky.room); err != nil {
+			return fmt.Errorf("size open: %w", err)
+		} else if sign <= 0 {
+			o.risk.bindingLimit = "aggregate_risk"
+			return reject(o, o.Time, "%w: no risk room left, %s", errRiskLimit, risky.room)
 		}
 	}
 
@@ -429,8 +522,10 @@ func (act *account) sizeOpen(o *order, m *market, reserved reservation) error {
 		{"notional", func() (num.Money, error) { return act.maxOrderNotional, nil }, o.price},
 		{"order_leverage", func() (num.Money, error) { return room.order, nil }, capPrice},
 		{"gross_leverage", func() (num.Money, error) { return room.gross, nil }, capPrice},
+		{"aggregate_risk", func() (num.Money, error) { return risky.room, nil }, riskDist},
 	} {
-		if !room.capped && (l.name == "order_leverage" || l.name == "gross_leverage") {
+		if !room.capped && (l.name == "order_leverage" || l.name == "gross_leverage") ||
+			!risky.limited && l.name == "aggregate_risk" {
 			continue
 		}
 		budget, err := l.budget()
@@ -461,7 +556,7 @@ func (act *account) sizeOpen(o *order, m *market, reserved reservation) error {
 		return fmt.Errorf("size open: %w", err)
 	}
 	for !units.IsZero() {
-		over, err := act.overBudget(o, m, units, riskDist, riskBudget, margin, room, capPrice)
+		over, err := act.overBudget(o, m, units, riskDist, riskBudget, margin, room, risky, capPrice)
 		if err != nil {
 			return fmt.Errorf("size open: %w", err)
 		}
@@ -482,6 +577,9 @@ func (act *account) sizeOpen(o *order, m *market, reserved reservation) error {
 		case "order_leverage", "gross_leverage":
 			return reject(o, o.Time, "%w: %s allows %s units, minimum %s",
 				errLeverageCap, binding, units, least)
+		case "aggregate_risk":
+			return reject(o, o.Time, "%w: the risk room allows %s units, minimum %s",
+				errRiskLimit, units, least)
 		}
 		return reject(o, o.Time, "%w: %s units, minimum %s", errOrderTooSmall, units, least)
 	}
@@ -508,9 +606,10 @@ type sizeLimit struct {
 }
 
 // overBudget reports whether units, sized for o, risk more than the risk budget
-// over riskDist (the stop distance plus any entry buffer), need more margin than
-// is available, or exceed the order notional limit or a leverage cap.
-func (act *account) overBudget(o *order, m *market, units num.Quantity, riskDist num.Price, riskBudget, margin num.Money, room leverageRoom, capPrice num.Price) (bool, error) {
+// or the aggregate risk room over riskDist (the stop distance plus any entry
+// buffer), need more margin than is available, or exceed the order notional limit
+// or a leverage cap.
+func (act *account) overBudget(o *order, m *market, units num.Quantity, riskDist num.Price, riskBudget, margin num.Money, room leverageRoom, risky riskRoom, capPrice num.Price) (bool, error) {
 	risk, err := riskDist.MulQuantity(units, act.currency)
 	if err != nil {
 		return false, err
@@ -543,7 +642,11 @@ func (act *account) overBudget(o *order, m *market, units num.Quantity, riskDist
 	if err != nil {
 		return false, err
 	}
-	return overRisk > 0 || overMargin > 0 || overNotional > 0 || overLeverage != "", nil
+	overAggregate, err := risky.over(risk)
+	if err != nil {
+		return false, err
+	}
+	return overRisk > 0 || overMargin > 0 || overNotional > 0 || overLeverage != "" || overAggregate, nil
 }
 
 // mark values the open position in b's instrument at the bar's close. The
@@ -561,12 +664,14 @@ func (a *account) mark(b marketdata.Bar) {
 // instrument (netting): an open creates it, a close removes it and the order takes
 // the closed size. Add and reduce wait on the size type.
 //
-// pending is the notional of the account's other pending opens at their reference
-// prices: an open is rechecked against the leverage caps at the fill, with its
-// own reservation replaced by its notional at p. Closes ignore it.
+// others is what the broker knows of the account's other exposure, the filling
+// order's own reservation left out (see broker.reserved): an open is rechecked
+// against the leverage caps with its notional at p, and against the aggregate risk
+// limit with its risk from p to its stop, at current equity and marks. A fill over
+// either is rejected, never resized. Closes ignore it.
 //
 // The broker only reports the execution; it never touches the balance.
-func (a *account) applyFill(o *order, p num.Price, at time.Time, pending num.Money) error {
+func (a *account) applyFill(o *order, p num.Price, at time.Time, others reservation) error {
 	pos := a.positions[o.instrument]
 	switch o.action {
 	case open:
@@ -614,7 +719,7 @@ func (a *account) applyFill(o *order, p num.Price, at time.Time, pending num.Mon
 		if err != nil {
 			return err
 		}
-		room, err := a.leverageRoom(equity, pending)
+		room, err := a.leverageRoom(equity, others.notional)
 		if err != nil {
 			return err
 		}
@@ -624,11 +729,27 @@ func (a *account) applyFill(o *order, p num.Price, at time.Time, pending num.Mon
 			return rejected("%w: %s over %s at the fill: notional %s, per-order room %s, gross room %s",
 				errLeverageCap, o.instrument, which, notional, room.order, room.gross)
 		}
-		// Recorded, not admitted on: the price bound above is what limits it.
+		// Recorded, and admitted on only against the aggregate limit: the price
+		// bound above is what limits the order's own risk.
 		var atFill num.Money // unset without a stop; order.validate requires one
 		if !o.stopLoss.IsZero() {
 			if atFill, err = riskToStop(o.direction, o.units, p, o.stopLoss, a.currency); err != nil {
 				return fmt.Errorf("risk at fill of %s: %w", o.instrument, err)
+			}
+		}
+		risky, err := a.riskRoom(equity, others)
+		if err != nil {
+			return err
+		}
+		if risky.limited {
+			if !atFill.IsValid() {
+				return rejected("%w: %s has no stop to measure its risk", errRiskLimit, o.instrument)
+			}
+			if over, err := risky.over(atFill); err != nil {
+				return err
+			} else if over {
+				return rejected("%w: %s risks %s at the fill, the room is %s",
+					errRiskLimit, o.instrument, atFill, risky.room)
 			}
 		}
 		o.risk.atFill = atFill
