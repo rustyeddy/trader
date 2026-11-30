@@ -453,3 +453,115 @@ func TestEmaOnBar_ReportsTheEMAOfTheCloseOnceSeeded(t *testing.T) {
 	}
 	assert.Equal(t, []float64{2, 3, 2.5}, got)
 }
+
+// fb is one feedback event about an order of the given action and reason.
+func fb(act action, reason orderReason, state orderState) feedbackEvent {
+	return feedbackEvent{order: &order{instrument: "TEST", action: act, reason: reason}, orderEvent: orderEvent{state: state}}
+}
+
+// flipActions runs EMAX over flipSeries, handing it events[i] as feedback before
+// bar i, and returns the action it asked for on each bar.
+func flipActions(t *testing.T, events map[int][]feedbackEvent) []action {
+	t.Helper()
+	e := newTestEmax(t, 2, 4)
+	var acts []action
+	for i, b := range closes(flipSeries...) {
+		e.feedback(events[i])
+		acts = append(acts, actionOf(e.onBar(context.Background(), b)))
+	}
+	return acts
+}
+
+// flipBase is flipSeries with no events: open short on 3, close on 5, open long
+// on 6, close on 8, open short on 9 (TestEmax_Crossovers).
+var flipBase = []action{noAction, noAction, noAction, open, noAction, close, open, noAction, close, open, noAction}
+
+// flipWithoutFirstClose is flipBase with no close on bar 5: the short is already
+// gone, and the long still opens on bar 6, one bar after the crossover. The next
+// flip, after an open EMAX sent, closes as usual.
+var flipWithoutFirstClose = []action{noAction, noAction, noAction, open, noAction, noAction, open, noAction, close, open, noAction}
+
+// Once the trader reports the position gone, the crossover sends no close (#756).
+// The report can come on the crossover bar itself or earlier, and EMAX does not
+// re-enter the trend that stopped it out.
+func TestEmax_Feedback_AReportedExitSkipsTheCloseAndKeepsTheOneBarWait(t *testing.T) {
+	require.Equal(t, flipBase, flipActions(t, nil))
+	for _, tc := range []struct {
+		name string
+		bar  int
+		ev   feedbackEvent
+	}{
+		{"stop loss on the crossover bar", 5, fb(close, reasonStopLoss, stateFilled)},
+		{"stop loss before the crossover", 4, fb(close, reasonStopLoss, stateFilled)},
+		{"take profit", 5, fb(close, reasonTakeProfit, stateFilled)},
+		{"margin closeout", 5, fb(close, reasonMarginCloseout, stateFilled)},
+		{"its open rejected", 4, fb(open, reasonStrategy, stateRejected)},
+		{"its open cancelled", 4, fb(open, reasonStrategy, stateCancelled)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := flipActions(t, map[int][]feedbackEvent{tc.bar: {tc.ev}})
+
+			assert.Equal(t, flipWithoutFirstClose, got)
+		})
+	}
+}
+
+// Events that do not mean the position is gone change nothing: EMAX's own close
+// filling or refused, any order submitted, and a broker exit that did not fill
+// (a protective stop is cancelled when the position closes).
+func TestEmax_Feedback_EventsThatDoNotMeanFlatChangeNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ev   feedbackEvent
+	}{
+		{"its own close filled", fb(close, reasonStrategy, stateFilled)},
+		{"its own close rejected", fb(close, reasonStrategy, stateRejected)},
+		{"its open submitted", fb(open, reasonStrategy, stateSubmitted)},
+		{"its open filled", fb(open, reasonStrategy, stateFilled)},
+		{"a stop submitted", fb(close, reasonStopLoss, stateSubmitted)},
+		{"a stop cancelled", fb(close, reasonStopLoss, stateCancelled)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := flipActions(t, map[int][]feedbackEvent{4: {tc.ev}})
+
+			assert.Equal(t, flipBase, got)
+		})
+	}
+}
+
+// The exit is about the position EMAX last opened: an open it sends afterwards
+// starts afresh, so a stop reported before that open does not skip a later close.
+func TestEmax_Feedback_TheNextOpenEndsTheExitedState(t *testing.T) {
+	stopBeforeFirstOpen := map[int][]feedbackEvent{2: {fb(close, reasonStopLoss, stateFilled)}}
+
+	assert.Equal(t, flipBase, flipActions(t, stopBeforeFirstOpen), "the open on bar 3 clears it")
+}
+
+// An open that is skipped (its stop cannot be placed) is not sent, so it leaves a
+// reported exit in place.
+func TestEmax_Opened_ASkippedOpenKeepsTheExitedState(t *testing.T) {
+	e := newTestEmax(t, 2, 4)
+	e.exited = true
+
+	assert.Nil(t, e.opened(marketdata.Bar{Instrument: "TEST", Mid: marketdata.OHLC{Close: maxPrice}}, short), "a short's stop above the largest price")
+	assert.True(t, e.exited)
+	require.NotNil(t, e.opened(closes(1)[0], long))
+	assert.False(t, e.exited)
+}
+
+// Each instrument learns only from its own events; events of instruments it was
+// not given are ignored.
+func TestEmaxEach_Feedback_RoutesEventsToTheirInstrument(t *testing.T) {
+	s := &emaxEach{id: "e", instruments: []string{"EURUSD", "GBPUSD"}, short: 2, long: 4, stopPct: rateOnePercent, markets: testMarkets()}
+	require.NoError(t, s.init())
+	stop := func(instrument string) feedbackEvent {
+		ev := fb(close, reasonStopLoss, stateFilled)
+		ev.order.instrument = instrument
+		return ev
+	}
+
+	s.feedback([]feedbackEvent{stop("EURUSD"), stop("USDJPY")})
+
+	assert.True(t, s.byInstrument["EURUSD"].exited)
+	assert.False(t, s.byInstrument["GBPUSD"].exited)
+}

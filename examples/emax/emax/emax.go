@@ -7,6 +7,15 @@
 // opposite open on the next. Every open carries a stop a fixed fraction of the
 // price away. The strategy asks only: Trader sizes, admits and fills.
 //
+// After a stop-out EMAX stays flat until the trend turns; it does not re-enter
+// the same trend. It reads Trader's order events for one thing only: to know that
+// an instrument is already flat, so that at the next crossover it sends no close
+// Trader would reject (no position to close). The instrument is flat once Trader
+// reports a close it made itself filled (stop loss, take profit or margin
+// closeout), or EMAX's own open rejected or cancelled. The opposite open still
+// waits for the bar after the crossover, as after a close, and the next open EMAX
+// sends ends the flat state.
+//
 // This is the same rule as the EMAX built into Trader (strategy.go in the root
 // package), written again here because a worker cannot import it; both use the one
 // EMA in package indicators. The two are kept honest by a parity test in the root package: the same series, the
@@ -78,17 +87,27 @@ const (
 // instrument is EMAX's state on one instrument. pos is the last entry signal
 // consumed, not the position: a stop-out does not change it, so after one the
 // strategy stays flat until the trend turns. pending is the side to open on the
-// next bar, after a flipping close.
+// next bar, after a flipping close. exited is what Trader has reported about the
+// position since EMAX's last open: true once it is known to hold nothing (an exit
+// Trader made, or the open refused), so there is nothing to close. It is
+// execution knowledge only, kept apart from the signal: it never changes pos or
+// pending.
 type instrument struct {
 	short, long *indicators.EMA
 	pos         side
 	pending     side
+	exited      bool
 }
 
 // OnBars is the rule for one group of bars, each handed to its instrument alone, so
 // it asks for at most one order per bar, in the group's order. The events Trader
-// reports are not used: EMAX decides from the bars.
-func (s *Strategy) OnBars(bars []marketdata.Bar, _ []strategy.Event) ([]strategy.Order, error) {
+// reports are applied first, in order, then the bars: Trader fills a bar before
+// it asks about it, so a stop that triggered on a bar is already known when EMAX
+// decides on that bar.
+func (s *Strategy) OnBars(bars []marketdata.Bar, events []strategy.Event) ([]strategy.Order, error) {
+	for _, e := range events {
+		s.apply(e)
+	}
 	var orders []strategy.Order
 	for _, b := range bars {
 		if o, ok := s.onBar(s.state(b.Instrument), b); ok {
@@ -120,6 +139,29 @@ func (s *Strategy) state(name string) *instrument {
 	return st
 }
 
+// apply learns from one event whether the instrument is now flat. Only two kinds
+// say so: a close Trader made itself, filled (a stop loss, a take profit or a
+// margin closeout), and EMAX's own open, refused or withdrawn. EMAX's own close,
+// an accepted order, an exit Trader cancelled (the protective stop goes when a
+// position closes) and an event for an instrument EMAX has not seen say nothing
+// it needs.
+func (s *Strategy) apply(e strategy.Event) {
+	st := s.by[e.Instrument]
+	if st == nil {
+		return
+	}
+	switch e.Kind {
+	case strategy.Filled:
+		if e.Action == "close" && e.Cause != "strategy" {
+			st.exited = true
+		}
+	case strategy.Rejected, strategy.Cancelled:
+		if e.Action == "open" && e.Cause == "strategy" {
+			st.exited = true
+		}
+	}
+}
+
 func (s *Strategy) onBar(st *instrument, b marketdata.Bar) (strategy.Order, bool) {
 	// Feed both EMAs every bar so the long one warms up on the same data.
 	sv, sok := onBar(st.short, b)
@@ -133,7 +175,7 @@ func (s *Strategy) onBar(st *instrument, b marketdata.Bar) (strategy.Order, bool
 		d := st.pending
 		st.pending = flat
 		st.pos = d
-		return s.open(b, d)
+		return s.opened(st, b, d)
 	}
 
 	var trend side
@@ -151,14 +193,30 @@ func (s *Strategy) onBar(st *instrument, b marketdata.Bar) (strategy.Order, bool
 		return strategy.Order{}, false
 	case st.pos == flat:
 		st.pos = trend
-		return s.open(b, trend)
+		return s.opened(st, b, trend)
 	default:
 		// In the opposite side: close now, open the new side next bar. A close takes
 		// no direction: it acts on the existing position.
 		st.pos = flat
 		st.pending = trend
+		if st.exited {
+			// Trader already reported the position gone: nothing to close. The
+			// open still waits for the next bar, as after a close.
+			return strategy.Order{}, false
+		}
 		return strategy.Order{Instrument: b.Instrument, Action: "close", Price: b.OHLC().Close}, true
 	}
+}
+
+// opened is open, and the end of the flat state Trader reported once the open goes
+// out: what Trader says next is about this position. An open that is skipped
+// changes nothing.
+func (s *Strategy) opened(st *instrument, b marketdata.Bar, d side) (strategy.Order, bool) {
+	o, ok := s.open(b, d)
+	if ok {
+		st.exited = false
+	}
+	return o, ok
 }
 
 // open asks to open d at the bar's close, with the stop. An entry whose stop cannot

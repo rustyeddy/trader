@@ -148,7 +148,7 @@ regressions, not merely increase a coverage number.
   any check not run or failures observed.
 - Run =make check= after every change, and check that the EMAX backtest summaries
   are unchanged (=go run ./cmd/trader 2>/dev/null | md5sum= prints
-  =90332b4f7d891d948b31331e8f4e3c9b=).
+  =94b6850539868a8b8a0edc9618cce9e6=).
 - Inspect coverage with =go test -cover ./...= or focused =-coverprofile= when
   useful; explain meaningful untested paths instead of concealing them.
 - Keep scope tight: tests should support the approved API and TODO, not motivate

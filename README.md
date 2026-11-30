@@ -115,7 +115,7 @@ The dependency rules and their tests are in
 
 Every pull request keeps the EMAX summaries unchanged:
 `go run ./cmd/trader 2>/dev/null | md5sum` must print
-`90332b4f7d891d948b31331e8f4e3c9b`.
+`94b6850539868a8b8a0edc9618cce9e6`.
 
 ## License
 

@@ -70,13 +70,17 @@ including an open position's stop.
     the new side as pending. On the next bar it emits the open for that side,
     *without re-checking the trend*.
 11. *EMAX's signal state is what it last asked for, not the position.* A stop-out
-    does not change it. EMAX stays flat until the EMAs cross again, then emits a
-    close with nothing to close, then its open. (Decided: keep this for now.)
+    does not change it, so EMAX stays flat until the EMAs cross again and does not
+    re-enter the same trend. It does learn from the trader's order events that the
+    position is gone (a stop that filled, or its own open rejected), and at that
+    crossover it emits no close, since there is nothing to close. It still opens
+    the new side on the next bar, as after a close (#756).
 
 The prototype accepts positive prices up to 10,000.00000. If an entry's
 configured stop falls outside that range, EMAX skips the entry without clamping
 the stop. It consumes the signal as it does for a refused entry: no retry until
-the next crossover, which still emits a close before the opposite open. This
+the next crossover, which emits a close before the opposite open (the skipped
+open produced no event, so EMAX does not know it is flat). This
 boundary case does not occur in the six scenarios below.
 
 ** Timing, for each bar in order
@@ -113,8 +117,7 @@ boundary case does not occur in the six scenarios below.
     fill past the signal close can lose more than planned. Tables show the exact
     planned risk, not rounded, beside the actual P/L.
 18. A close that fills cancels the position's stop. A stop that fills ends the
-    position, and a later strategy close is rejected: no position to close.
-    That rejection is expected and the run continues.
+    position; EMAX is told, so it sends no close for it (rule 11).
 19. Order ids are =sim-N= in the order the broker issues them, stops included, so
     completion order can differ from id order.
 
@@ -186,7 +189,8 @@ What these results do not model. None of this is hidden in the numbers:
   price unless the bar gaps past it, so results are better than a real account's.
 - *1% bounds the risk at entry, not the loss* (rule 17).
 - *EMAX's signal state is not the account's exposure* (rule 11). After a stop-out
-  EMAX still believes it holds the position.
+  it stays flat until the trend turns; it learns the position is gone only from the
+  trader's events.
 
 * Not covered
 Deliberately left out; none of these is exercised by this validation:
@@ -356,7 +360,7 @@ Completed orders, in the order they ended:
 Orders still waiting at the end of the data: none.
 
 ** b2-stop-cross: Stop bar also closes through the crossover
-The stop fills first, EMAX then crosses on the same bar and emits a close with nothing to close: an expected rejection. The short open follows, sized from the balance after the loss, and stays open.
+The stop fills first, EMAX then crosses on the same bar; it has been told the position is gone, so it emits no close. The short open follows on the next bar, sized from the balance after the loss, and stays open.
 
 Bars: =testdata/emax/b2-stop-cross/data/synthetic/canonical/EURUSD/2010/01/EURUSD-2010-01-D1.csv=
 
@@ -380,11 +384,10 @@ Event timeline:
 |   4 | Open     | sim-1 | Long fills at 1.10315: 8904 units                                             |
 |   4 | Open     | sim-2 | Long stop placed at 1.09197                                                   |
 |   5 | Range    | sim-2 | Long stop fills at 1.09197; P/L -$99.55                                       |
-|   5 | Strategy | sim-3 | EMA(2) below EMA(4): close submitted                                          |
-|   6 | Open     | sim-3 | Close rejected: no position to close                                          |
-|   6 | Strategy | sim-4 | Pending side, trend not re-checked: short submitted, 8959 units, stop 1.09585 |
-|   7 | Open     | sim-4 | Short fills at 1.08490: 8959 units                                            |
-|   7 | Open     | sim-5 | Short stop placed at 1.09585                                                  |
+|   5 | Strategy |       | EMA(2) below EMA(4); the position is already gone: no close, short next bar   |
+|   6 | Strategy | sim-3 | Pending side, trend not re-checked: short submitted, 8959 units, stop 1.09585 |
+|   7 | Open     | sim-3 | Short fills at 1.08490: 8959 units                                            |
+|   7 | Open     | sim-4 | Short stop placed at 1.09585                                                  |
 
 Closed trades:
 
@@ -407,18 +410,17 @@ Closed trades:
 
 Completed orders, in the order they ended:
 
-| order | request                 | made on bar | price when made                    | units filled | ended on bar | outcome                        | fill price |
-|-------+-------------------------+-------------+------------------------------------+--------------+--------------+--------------------------------+------------|
-| sim-1 | Open long, market       |           3 | signal close 1.10300; stop 1.09197 |         8904 |            4 | filled                         |    1.10315 |
-| sim-2 | Stop loss on long, stop |           4 | trigger 1.09197                    |         8904 |            5 | filled                         |    1.09197 |
-| sim-3 | Close position, market  |           5 | signal close 1.08700               |   not filled |            6 | rejected: no position to close | not filled |
-| sim-4 | Open short, market      |           6 | signal close 1.08500; stop 1.09585 |         8959 |            7 | filled                         |    1.08490 |
+| order | request                 | made on bar | price when made                    | units filled | ended on bar | outcome | fill price |
+|-------+-------------------------+-------------+------------------------------------+--------------+--------------+---------+------------|
+| sim-1 | Open long, market       |           3 | signal close 1.10300; stop 1.09197 |         8904 |            4 | filled  |    1.10315 |
+| sim-2 | Stop loss on long, stop |           4 | trigger 1.09197                    |         8904 |            5 | filled  |    1.09197 |
+| sim-3 | Open short, market      |           6 | signal close 1.08500; stop 1.09585 |         8959 |            7 | filled  |    1.08490 |
 
 Orders still waiting at the end of the data:
 
 | order | request                  | made on bar | price when made | units          |
 |-------+--------------------------+-------------+-----------------+----------------|
-| sim-5 | Stop loss on short, stop |           7 | trigger 1.09585 | whole position |
+| sim-4 | Stop loss on short, stop |           7 | trigger 1.09585 | whole position |
 
 ** b3-stop-gap: Bar gaps through the stop
 The open is already through the stop, so the stop fills at the open,

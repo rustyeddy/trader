@@ -29,7 +29,7 @@ b1-stop-wick: 8 bars
   money: realized -$99.55, unrealized $0.00, balance $9900.45, equity $9900.45
   open: none
 b2-stop-cross: 9 bars
-  orders: submitted 5, filled 3, rejected 1, cancelled 0, pending 1
+  orders: submitted 4, filled 3, rejected 0, cancelled 0, pending 1
   trades: closed 1, wins 0, losses 1, break-even 0
   money: realized -$99.55, unrealized $34.94, balance $9900.45, equity $9935.39
   open: short 8959 EURUSD from 1.08490, marked 1.08100
@@ -60,7 +60,7 @@ func TestRun_PrintsTheApprovedSummaryOfEveryScenario(t *testing.T) {
 	for _, scenario := range scenarios {
 		assert.Contains(t, logs.String(), "scenario="+scenario)
 	}
-	assert.Contains(t, logs.String(), "order rejected", "B2's close is an expected rejection")
+	assert.NotContains(t, logs.String(), "order rejected", "EMAX sends no close for B2's stopped-out long (#756)")
 	assert.NotContains(t, logs.String(), "level=ERROR")
 }
 
@@ -111,9 +111,12 @@ func TestResult_ZeroPnLIsABreakEven(t *testing.T) {
 
 // The one-cent run's two opens are refused at sizing and never reach the broker;
 // its close is queued and then rejected. All three count as rejected, and only the
-// close as submitted.
+// close as submitted. EMAX runs blind here (no feedback), as a strategy that ignores
+// the trader's events does, so that a refusal lands in each of the two places.
 func TestResult_CountsRefusalsWithoutDuplication(t *testing.T) {
-	refused := runEMAXWithBalance(t, "a-reversal-exit", cents(1))
+	refused := newEMAXRun(t, cents(1))
+	refused.trader.strategy = struct{ strategy }{refused.emax}
+	refused.run(t, scenarioBars(t, "a-reversal-exit"))
 
 	r, err := newResult("s", 10, refused.trader)
 	require.NoError(t, err)
