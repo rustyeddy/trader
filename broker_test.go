@@ -1141,7 +1141,7 @@ func TestBroker_Fill_ALimitEntryHasNoBuffer(t *testing.T) {
 // 2-pip buffer) and the same 1% gap lost half the account; now it loses about 5%.
 // The gap itself cannot be prevented, and 5% is not a maximum: a larger gap loses
 // more.
-func TestBroker_AGapThroughTheStopLosesNoMoreThanTheLeverageCapAllows(t *testing.T) {
+func TestBroker_TheLeverageCapShrinksTheLossOfAOnePercentGapThroughATightStop(t *testing.T) {
 	captureLogs(t)
 	for _, tc := range []struct {
 		name    string
@@ -1233,6 +1233,31 @@ func TestBroker_ACloseNeedsNoMargin(t *testing.T) {
 	assert.Empty(t, act.positions)
 }
 
+// A close is admitted with the leverage caps unset, the account over them, and
+// the pending opens' reservations impossible to add up: submit sums them only
+// for an open, so none of these can stop an exit.
+func TestBroker_Submit_ACloseIgnoresTheCapsAndThePendingReservations(t *testing.T) {
+	captureLogs(t)
+	br, act := newFillBroker()
+	ctx := context.Background()
+	act.maxOrderLeverage, act.maxGrossLeverage = nil, nil
+	act.positions["EURUSD"] = &position{instrument: "EURUSD", direction: long, units: qty(150_000),
+		entryPrice: eurusd1_10, markPrice: eurusd1_10} // 165,000 notional: 16.5x on 10,000
+	// A pending open too large to price: its notional overflows.
+	br.orders["GBPUSD"] = []*order{{accountID: "a", instrument: "GBPUSD", action: open,
+		units: qty(90_000_000_000), price: eurusd1_10, state: stateSubmitted}}
+	_, err := br.reserved(act, nil)
+	require.Error(t, err, "an open would fail here")
+
+	cl := &order{Time: testStart, accountID: "a", instrument: "EURUSD", action: close, orderType: marketOrder}
+	require.NoError(t, br.submit(ctx, cl))
+	assert.Equal(t, stateSubmitted, cl.state)
+	require.NoError(t, br.onBar(ctx, riskBar(1, 110000, 110000, 110000, 110000)))
+
+	assert.Equal(t, stateFilled, cl.state)
+	assert.Empty(t, act.positions)
+}
+
 // A protective stop is tested against the bar's mid even when the bar has bid
 // and ask: a long's stop that the bid reached, or a short's that the ask
 // reached, stays open.
@@ -1304,6 +1329,54 @@ func TestBroker_Submit_PendingOpensShareTheGrossRoom(t *testing.T) {
 	again := capOpen("EURUSD")
 	require.NoError(t, br.submit(ctx, again))
 	assert.Equal(t, qty(45454), again.units, "the cancelled open's room is free again")
+}
+
+// Each way an open leaves the queue unfilled gives its gross room back: cancelled,
+// expired, or rejected at the fill. Caps here: 5x an order, 7x gross, on 10,000,
+// so while the first open waits a second would get only 18,182 units.
+func TestBroker_AnOpenThatLeavesTheQueueUnfilledReleasesItsRoom(t *testing.T) {
+	captureLogs(t)
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name  string
+		setup func(*order)
+		leave func(*testing.T, *broker, *order)
+		state orderState
+	}{
+		{"cancelled", func(*order) {}, func(t *testing.T, br *broker, o *order) {
+			require.NoError(t, br.cancel(ctx, "a", o.id, testStart))
+		}, stateCancelled},
+		{"expired", func(o *order) {
+			o.orderType, o.expires = limitOrder, testStart.AddDate(0, 0, 1)
+		}, func(t *testing.T, br *broker, _ *order) {
+			require.NoError(t, br.onBar(ctx, riskBar(1, 112000, 112000, 112000, 112000)))
+		}, stateCancelled},
+		{"rejected at the fill", func(*order) {}, func(t *testing.T, br *broker, _ *order) {
+			// 45,454 x 1.10002 = 50,000.3, over the 5x cap of 50,000.
+			require.NoError(t, br.onBar(ctx, riskBar(1, 110002, 110002, 110002, 110002)))
+		}, stateRejected},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			br, act := newFillBroker()
+			require.NoError(t, act.setLeverageCaps(rt(5_000_000), rt(7_000_000)))
+			first := capOpen("EURUSD")
+			tc.setup(first)
+			require.NoError(t, br.submit(ctx, first))
+			require.Equal(t, qty(45454), first.units)
+			held, err := br.reserved(act, nil)
+			require.NoError(t, err)
+			require.Equal(t, num.MustParseMoney("49999.4", usdCurrency), held.notional, "the first open holds its room")
+
+			tc.leave(t, br, first)
+
+			require.Equal(t, tc.state, first.state)
+			assert.Empty(t, act.positions)
+			second := capOpen("GBPUSD")
+			require.NoError(t, br.submit(ctx, second))
+			assert.Equal(t, qty(45454), second.units, "not 18,182: the room is free again")
+			assert.Equal(t, "order_leverage", second.risk.bindingLimit)
+		})
+	}
 }
 
 // Two opens that fill on one frame are each checked against the other's

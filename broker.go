@@ -101,9 +101,14 @@ func (br *broker) submit(ctx context.Context, o *order) error {
 		}
 	}
 
-	reserved, err := br.reserved(act, nil)
-	if err != nil {
-		return fmt.Errorf("submit to broker %s: %w", br.id, err)
+	// Only an open is sized against what pending opens hold; a close never
+	// depends on adding them up, so that arithmetic cannot stop an exit.
+	var reserved reservation
+	if o.action == open {
+		var err error
+		if reserved, err = br.reserved(act, nil); err != nil {
+			return fmt.Errorf("submit to broker %s: %w", br.id, err)
+		}
 	}
 	if err := act.size(o, reserved); err != nil {
 		return err

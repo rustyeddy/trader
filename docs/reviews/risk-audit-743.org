@@ -54,7 +54,7 @@ audited code.
 |----+-------------------------------------------------+------------------------------------------------------------------------+---------------------------------------------------------------------|
 | F1 | Stop must be beyond the reference; on tick      | =TestTrader_OnFrame_AClaimedPriceCannotEnlargeAMarketOpen=                  | Fixed (#745): sized from the decision close                         |
 | F2 | Entry price bound; margin and notional rechecked at the fill | =TestBroker_Fill_AnEntryFillsOnlyWithinItsPriceBound=                                    | Fixed (#746)                                                        |
-| F3 | Gap fills at the open and is journaled          | =TestBroker_AGapThroughTheStopLosesNoMoreThanTheLeverageCapAllows=, =TestBroker_OnBar_GapThroughTheStopFillsAtTheOpen= | Cannot be prevented; size limited (#747), reported (F7) |
+| F3 | Gap fills at the open and is journaled          | =TestBroker_TheLeverageCapShrinksTheLossOfAOnePercentGapThroughATightStop=, =TestBroker_OnBar_GapThroughTheStopFillsAtTheOpen= | Cannot be prevented; size limited (#747), reported (F7) |
 | F4 | Margin limit; USD 50m per order; leverage caps  | =TestAccount_Size_Open_PlannedLossAcrossStopDistances=                 | Fixed (#747): 5x per order, 10x gross                               |
 | F5 | Pending opens reserve margin                    | =..._KnownDefect743_PlannedRiskAddsUpAcrossInstruments=, =TestBroker_Submit_ReservedMarginShrinksTheNextOrder= | Aggregate planned-loss limit, listed as not yet in ADR-093 (D4) |
 | F6 | None                                            | None                                                                   | State it in results; model costs in its own issue                   |
