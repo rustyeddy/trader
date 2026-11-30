@@ -45,19 +45,19 @@ trader backtest --data-root /srv/data --instrument EURUSD,GBPUSD --interval h1 \
 ```
 
 Results (2026-11-30, with the entry buffers of #754: EURUSD 2 pips, GBPUSD 3 pips). The
-two rejections are a GBPUSD entry that gapped 1.8 pips past its bound on 2024-03-05 15:00
-and EMAX's later close of it:
+one rejection is a GBPUSD entry that gapped 1.8 pips past its bound on 2024-03-05 15:00.
+EMAX is told of it and sends no close for it later (#756):
 
 ```text
 fixture (no February, so no warm-up):  --data-root testdata/data
 oanda EURUSD,GBPUSD h1 [2024-03-01, 2024-04-01): 1010 bars
-  orders: submitted 635, filled 421, rejected 2, cancelled 210, pending 2
+  orders: submitted 634, filled 421, rejected 1, cancelled 210, pending 2
   trades: closed 210, wins 59, losses 150, break-even 1
   money: realized -$98.57, unrealized $9.27, balance $9901.43, equity $9910.70
   open: long 7663 GBPUSD from 1.26255, marked 1.26376
 
 archive (February 2024 loads and prefills the indicators, untraded):
-  orders: submitted 635, filled 421, rejected 2, cancelled 210, pending 2
+  orders: submitted 634, filled 421, rejected 1, cancelled 210, pending 2
   trades: closed 210, wins 61, losses 148, break-even 1
   money: realized -$88.94, unrealized $9.28, balance $9911.06, equity $9920.34
   open: long 7671 GBPUSD from 1.26255, marked 1.26376

@@ -76,9 +76,9 @@ SCENARIOS = {
     },
     "b2-stop-cross": {
         "title": "Stop bar also closes through the crossover",
-        "shows": "The stop fills first, EMAX then crosses on the same bar and emits a close "
-        "with nothing to close: an expected rejection. The short open follows, "
-        "sized from the balance after the loss, and stays open.",
+        "shows": "The stop fills first, EMAX then crosses on the same bar; it has been told "
+        "the position is gone, so it emits no close. The short open follows on the next "
+        "bar, sized from the balance after the loss, and stays open.",
         "bars": RISE + [
             row(110315, 110650, 110300, 110600),
             row(110615, 110640, 108600, 108700),
@@ -240,6 +240,7 @@ def run(name, bars):
     ema_s, ema_l = None, None
     closes = []
     want, pending = "none", "none"  # EMAX's signal state, not the position
+    exited = False  # the broker has reported the position EMAX last opened gone
     ema_rows = []
 
     def event(i, order_id, text):
@@ -269,7 +270,9 @@ def run(name, bars):
         completed.append(o)
 
     def fill_close(o, i, p):
-        nonlocal balance, pos
+        nonlocal balance, pos, exited
+        if o.why != "strategy":
+            exited = True
         exact = pnl_exact(pos["side"], pos["units"], pos["entry"], p)
         cents = floor_div(exact.numerator, exact.denominator)
         balance += cents
@@ -303,6 +306,7 @@ def run(name, bars):
                 elif o.kind == "close":
                     fill_close(o, i, o_)
                 elif (o_ - o.ref if o.side == "long" else o.ref - o_) > ENTRY_BUFFER:
+                    exited = True
                     finish(o, i, "rejected", why="fill price outside the entry bound")
                     event(i, o.id, f"{o.side.capitalize()} rejected: {fmt_price(o_)} is outside the entry bound")
                 else:
@@ -378,10 +382,16 @@ def run(name, bars):
                     want = trend
                     order = make_open(trend)
                     why = f"EMAs warm, EMA(2) {'above' if s > l_ else 'below'} EMA(4): "
+                elif exited:
+                    want, pending = "none", trend
+                    event(i, "", f"EMA(2) {'above' if s > l_ else 'below'} EMA(4); "
+                                 f"the position is already gone: no close, {trend} next bar")
                 else:
                     want, pending = "none", trend
                     order = Order("close", "none", i, c, "strategy")
                     why = f"EMA(2) {'above' if s > l_ else 'below'} EMA(4): "
+        if order is not None and order.kind == "open":
+            exited = False
         if order is not None:
             order.id = next_id()
             waiting.append(order)

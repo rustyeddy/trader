@@ -10,6 +10,7 @@ import (
 
 	"github.com/rustyeddy/trader/marketdata"
 	"github.com/rustyeddy/trader/num"
+	"github.com/rustyeddy/trader/strategy"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -174,4 +175,122 @@ func TestWarm_SeedsTheEMAsAndTakesNoPosition(t *testing.T) {
 	require.Len(t, warmOrders, 1, "a warmed one trades the trend it was shown")
 	assert.Equal(t, "open", warmOrders[0].Action)
 	assert.Equal(t, "long", warmOrders[0].Direction)
+}
+
+// flip runs the closes of TestOnBars_FlipsByAClosingThenAnOpeningBar, handing the
+// events of each bar with it, and returns what was asked on each traded bar: open
+// long on 1.2, nothing on 1.3, the close on 1.0 and the short open on 0.9.
+func flip(t *testing.T, events map[string][]strategy.Event) []string {
+	t.Helper()
+	s, err := New(cfg())
+	require.NoError(t, err)
+	var asked []string
+	for _, c := range []string{"1.1", "1.1", "1.1", "1.2", "1.3", "1.0", "0.9"} {
+		orders, err := s.OnBars([]marketdata.Bar{bar("EURUSD", c)}, events[c])
+		require.NoError(t, err)
+		var a string
+		for _, o := range orders {
+			a = o.Action + " " + o.Direction
+		}
+		asked = append(asked, a)
+	}
+	return asked[3:]
+}
+
+func ev(kind, action, cause string) strategy.Event {
+	return strategy.Event{Kind: kind, Instrument: "EURUSD", Action: action, Cause: cause}
+}
+
+// Once Trader reports the position gone, the crossover asks for no close; the
+// opposite open still waits for the next bar.
+func TestOnBars_AReportedExitSkipsTheCloseAndKeepsTheOneBarWait(t *testing.T) {
+	require.Equal(t, []string{"open long", "", "close ", "open short"}, flip(t, nil))
+	for _, e := range []strategy.Event{
+		ev(strategy.Filled, "close", "stop loss"),
+		ev(strategy.Filled, "close", "take profit"),
+		ev(strategy.Filled, "close", "margin closeout"),
+		ev(strategy.Rejected, "open", "strategy"),
+		ev(strategy.Cancelled, "open", "strategy"),
+	} {
+		t.Run(e.Kind+" "+e.Action+" "+e.Cause, func(t *testing.T) {
+			for _, at := range []string{"1.3", "1.0"} {
+				got := flip(t, map[string][]strategy.Event{at: {e}})
+
+				assert.Equal(t, []string{"open long", "", "", "open short"}, got, "reported with the %s bar", at)
+			}
+		})
+	}
+}
+
+// Events that do not mean the position is gone change nothing, nor does an event
+// for an instrument EMAX has not seen.
+func TestOnBars_EventsThatDoNotMeanFlatChangeNothing(t *testing.T) {
+	other := ev(strategy.Filled, "close", "stop loss")
+	other.Instrument = "GBPUSD"
+	for _, e := range []strategy.Event{
+		ev(strategy.Filled, "close", "strategy"),
+		ev(strategy.Rejected, "close", "strategy"),
+		ev(strategy.Accepted, "open", "strategy"),
+		ev(strategy.Filled, "open", "strategy"),
+		ev(strategy.Cancelled, "close", "stop loss"),
+		other,
+	} {
+		got := flip(t, map[string][]strategy.Event{"1.3": {e}})
+
+		assert.Equal(t, []string{"open long", "", "close ", "open short"}, got, "%+v", e)
+	}
+}
+
+// The exit is about the position EMAX last opened: a stop reported before the open
+// does not skip the later close.
+func TestOnBars_TheNextOpenEndsTheExitedState(t *testing.T) {
+	got := flip(t, map[string][]strategy.Event{"1.2": {ev(strategy.Filled, "close", "stop loss")}})
+
+	assert.Equal(t, []string{"open long", "", "close ", "open short"}, got)
+}
+
+// asked runs a fresh strategy over the closes and returns what it asked on each
+// bar: "-" for nothing, else the action and direction.
+func asked(t *testing.T, closes ...string) []string {
+	t.Helper()
+	s, err := New(cfg())
+	require.NoError(t, err)
+	var got []string
+	for _, c := range closes {
+		orders, err := s.OnBars([]marketdata.Bar{bar("X", c)}, nil)
+		require.NoError(t, err)
+		a := "-"
+		for _, o := range orders {
+			a = o.Action + " " + o.Direction
+		}
+		got = append(got, a)
+	}
+	return got
+}
+
+// A skipped open leaves nothing to close, with no event to say so: the next
+// crossover asks for no close, and the opposite open still follows one bar later.
+// The skipped open is not retried. The same series as the built-in EMAX's test.
+func TestOnBars_ASkippedOpenIsNotClosedAtTheNextCrossover(t *testing.T) {
+	t.Run("the first signal", func(t *testing.T) {
+		got := asked(t, "9990", "9990", "9990", "9950", "9940", "9990", "9999", "9999", "9999")
+
+		assert.Equal(t, []string{"-", "-", "-", "-", "-", "-", "open long", "-", "-"}, got)
+	})
+	t.Run("the open after a reversal", func(t *testing.T) {
+		got := asked(t, "9900", "9910", "9920", "9930", "9960", "9920", "9910", "9990", "9999", "9999")
+
+		assert.Equal(t, []string{"-", "-", "-", "open long", "-", "-", "close ", "-", "-", "open long"}, got)
+	})
+}
+
+// An open and its protective stop can fill on one bar: Trader reports both, in
+// that order, and EMAX ends up knowing it is flat.
+func TestOnBars_AnOpenAndItsStopFilledOnTheSameBar(t *testing.T) {
+	got := flip(t, map[string][]strategy.Event{"1.3": {
+		ev(strategy.Filled, "open", "strategy"),
+		ev(strategy.Filled, "close", "stop loss"),
+	}})
+
+	assert.Equal(t, []string{"open long", "", "", "open short"}, got)
 }

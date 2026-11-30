@@ -266,12 +266,10 @@ var emaxScenarios = []struct {
 		completed: []orderResult{
 			longEntry,
 			withEnd(longStop, stateFilled, qty(8904), 109197, jan(11), ""),
-			{id: "sim-3", action: close, orderType: marketOrder, state: stateRejected, price: px(108700), at: jan(12),
-				why: "no position to close: EURUSD"},
-			{id: "sim-4", action: open, direction: short, orderType: marketOrder, state: stateFilled,
+			{id: "sim-3", action: open, direction: short, orderType: marketOrder, state: stateFilled,
 				price: px(108500), stopLoss: px(109585), units: qty(8959), fillPrice: px(108490), at: jan(13)},
 		},
-		waiting: []orderResult{waiting(orderResult{id: "sim-5", action: close, direction: short, orderType: stopOrder,
+		waiting: []orderResult{waiting(orderResult{id: "sim-4", action: close, direction: short, orderType: stopOrder,
 			reason: reasonStopLoss, price: px(109585)}, jan(13))},
 		final: emaxState{balance: cents(990045), unrealized: cents(3494), equity: cents(993539), used: cents(19370), signal: short,
 			position: &position{instrument: "EURUSD", direction: short, units: qty(8959), entryPrice: px(108490), entryTime: jan(13), markPrice: px(108100)}},
@@ -350,9 +348,10 @@ func TestEMAXBacktest_RepeatsExactlyFromFreshInstances(t *testing.T) {
 }
 
 // With one cent the risk budget sizes every open to zero units, so EMAX's opens
-// never reach the broker's queue. Its close does, and is rejected at the fill,
-// so each refusal is kept in exactly one place. Worked by hand: the budget is
-// $0.0001 against a stop 1103 or 1104 points away, plus the 20 of the buffer.
+// never reach the broker's queue. EMAX is told its open was refused, so at the
+// crossover it sends no close (#756) and the broker sees no order at all. Worked
+// by hand: the budget is $0.0001 against a stop 1103 or 1104 points away, plus
+// the 20 of the buffer.
 func TestEMAXBacktest_OpensRefusedAtSizingStayWithTheTrader(t *testing.T) {
 	r := runEMAXWithBalance(t, "a-reversal-exit", cents(1))
 
@@ -365,10 +364,7 @@ func TestEMAXBacktest_OpensRefusedAtSizingStayWithTheTrader(t *testing.T) {
 		refused(long, 110300, 109197, jan(7)),
 		refused(short, 110450, 111554, jan(15)),
 	}, orderResults(r.trader.rejected))
-	assert.Equal(t, []orderResult{
-		{id: "sim-1", action: close, orderType: marketOrder, state: stateRejected, price: px(110700), at: jan(15),
-			why: "no position to close: EURUSD"},
-	}, orderResults(r.broker.completed))
+	assert.Empty(t, r.broker.completed)
 	assert.Empty(t, r.broker.orders["EURUSD"])
 	assert.Empty(t, r.account.trades)
 	assert.Equal(t, emaxState{balance: cents(1), equity: cents(1), signal: short}, snapshotState(t, r), "the signal state moves on regardless")
@@ -605,14 +601,13 @@ func TestEMAXBacktest_StopOutWithoutACrossoverStaysFlatBarByBar(t *testing.T) {
 	}
 }
 
-// The stop fills in the bar's range, then EMAX sees the same bar's crossover and
-// asks to close a position that is already gone. The rejection is expected and the
-// run continues: the short follows, sized from the balance after the loss. Worked by
-// hand: $99.0045 / (0.01085 + 0.0002) is 8959 units; the reserve is 8959 * 1.085 * 2%
+// The stop fills in the bar's range, then EMAX sees the same bar's crossover. It
+// has been told the stop filled, so it sends no close (#756); the short follows on
+// the next bar, sized from the balance after the loss. Worked by hand: $99.0045 / (0.01085 + 0.0002) is 8959 units; the reserve is 8959 * 1.085 * 2%
 // = $194.4103; on the 13th unrealized is 190 points * 8959 = $17.0221 and margin
 // 8959 * 1.083 * 2% = $194.05194; on the 14th they are 390 points = $34.9401 and
 // $193.69358.
-func TestEMAXBacktest_ScenarioB2StopThenRejectedCloseThenShortBarByBar(t *testing.T) {
+func TestEMAXBacktest_ScenarioB2StopThenNoCloseThenShortBarByBar(t *testing.T) {
 	r := newEMAXRun(t, usd(10000))
 	states := watchEMAX(t, r, scenarioBars(t, "b2-stop-cross"))
 
@@ -622,20 +617,18 @@ func TestEMAXBacktest_ScenarioB2StopThenRejectedCloseThenShortBarByBar(t *testin
 			position: &position{instrument: "EURUSD", direction: short, units: qty(8959), entryPrice: px(108490), entryTime: jan(13), markPrice: mark}}
 	}
 	assert.Equal(t, slices.Concat(entryBarStates(), []barState{
-		{at: jan(11), waiting: []string{"sim-3"}, completed: []string{"sim-1", "sim-2"},
+		{at: jan(11), completed: []string{"sim-1", "sim-2"},
 			state: emaxState{balance: cents(990045), equity: cents(990045), pending: short}},
-		{at: jan(12), waiting: []string{"sim-4"}, completed: []string{"sim-1", "sim-2", "sim-3"},
+		{at: jan(12), waiting: []string{"sim-3"}, completed: []string{"sim-1", "sim-2"},
 			state: emaxState{balance: cents(990045), equity: cents(990045), reserved: cents(19442), signal: short}},
-		{at: jan(13), waiting: []string{"sim-5"}, completed: []string{"sim-1", "sim-2", "sim-3", "sim-4"}, state: holdingShort(108300, 1702, 19406)},
-		{at: jan(14), waiting: []string{"sim-5"}, completed: []string{"sim-1", "sim-2", "sim-3", "sim-4"}, state: holdingShort(108100, 3494, 19370)},
+		{at: jan(13), waiting: []string{"sim-4"}, completed: []string{"sim-1", "sim-2", "sim-3"}, state: holdingShort(108300, 1702, 19406)},
+		{at: jan(14), waiting: []string{"sim-4"}, completed: []string{"sim-1", "sim-2", "sim-3"}, state: holdingShort(108100, 3494, 19370)},
 	}), states)
 
-	assert.Empty(t, r.trader.rejected, "the close was refused at the fill, so the broker keeps it")
-	require.Len(t, r.broker.completed, 4)
-	rejectedClose := r.broker.completed[2]
-	assert.Equal(t, stateRejected, rejectedClose.state)
-	assert.Zero(t, rejectedClose.fillPrice)
-	assert.Zero(t, rejectedClose.units)
+	assert.Empty(t, r.trader.rejected)
+	for _, o := range r.broker.completed {
+		assert.NotEqual(t, stateRejected, o.state, "no close was sent for the stopped-out long: %s", o.id)
+	}
 }
 
 // positionWatcher wraps the real strategy and records the position on the account at
@@ -661,7 +654,7 @@ func (w *positionWatcher) onBars(ctx context.Context, bars []marketdata.Bar) ([]
 
 // Snapshots taken after a bar cannot show the order within it. Here the broker's stop
 // has already closed the long when EMAX sees the crossover on the 11th, which is why
-// its close finds nothing to close.
+// EMAX must be told of the stop before it decides on that bar.
 func TestEMAXBacktest_ScenarioB2BrokerStopsOutBeforeEMAXSeesTheBar(t *testing.T) {
 	r := newEMAXRun(t, usd(10000))
 	watcher := &positionWatcher{strategy: r.emax, account: r.account}
@@ -698,18 +691,12 @@ func TestEMAXBacktest_StopOutOrderHistories(t *testing.T) {
 			"sim-1": entry,
 			"sim-2": stop,
 			"sim-3": {
-				{state: stateRequested, time: jan(11)},
-				{state: stateSized, time: jan(11)},
-				{state: stateSubmitted, time: jan(11)},
-				{state: stateRejected, time: jan(12), reason: "no position to close: EURUSD"},
-			},
-			"sim-4": {
 				{state: stateRequested, time: jan(12)},
 				{state: stateSized, time: jan(12)},
 				{state: stateSubmitted, time: jan(12)},
 				{state: stateFilled, time: jan(13)},
 			},
-			"sim-5": {
+			"sim-4": {
 				{state: stateRequested, time: jan(13)},
 				{state: stateSubmitted, time: jan(13)},
 			},

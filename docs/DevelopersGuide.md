@@ -204,7 +204,7 @@ account and broker (`replay.go`, `backtest.go`):
   `testdata/` ([testing architecture](arch/testing.md)).
 - `make check` before every pull request, and the EMAX summaries unchanged
   (`go run ./cmd/trader 2>/dev/null | md5sum` prints
-  `90332b4f7d891d948b31331e8f4e3c9b`).
+  `94b6850539868a8b8a0edc9618cce9e6`).
 
 ## Adding things
 

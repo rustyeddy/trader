@@ -21,6 +21,13 @@ next. Every open carries a stop a fixed fraction of the entry price away, rounde
 down to the price tick (at least one tick). Each instrument has its own EMAs and
 signal state. The strategy asks only; it never says how many units.
 
+After a stop-out EMAX stays flat until the trend turns; it does not re-enter the same
+trend. It reads Trader's order events for one thing: to know that an instrument is
+already flat (a stop loss, take profit or margin closeout filled, or its own open
+rejected or cancelled), so that at the next crossover it sends no close Trader would
+reject. An open it skips because the stop cannot be placed leaves it flat too. The
+opposite open still waits for the next bar.
+
 ## Run it
 
 Start Trader. It accepts strategy clients on `127.0.0.1:9100` by default (loopback

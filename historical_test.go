@@ -382,8 +382,10 @@ func TestRealData_RunSeriesIsDeterministicWhateverTheSeriesOrder(t *testing.T) {
 	assert.Equal(t, first, write(eur, gbp), "a repeat run")
 	assert.Equal(t, first, write(gbp, eur), "the other order")
 	assert.Contains(t, first, "oanda h1 2024-03: 1010 bars")
-	// Both markets have an entry buffer (#754), so EMAX trades both.
-	assert.Contains(t, first, "orders: submitted 635, filled 421, rejected 2, cancelled 210, pending 2", "EMAX traded the real month")
+	// Both markets have an entry buffer (#754), so EMAX trades both. The one
+	// rejection is a GBPUSD entry past its bound; EMAX, told of it, sends no close
+	// for it later (#756).
+	assert.Contains(t, first, "orders: submitted 634, filled 421, rejected 1, cancelled 210, pending 2", "EMAX traded the real month")
 	assert.Contains(t, first, "trades: closed 210, wins 59, losses 150, break-even 1")
 	assert.Contains(t, first, "money: realized -$98.57, unrealized $9.27, balance $9901.43, equity $9910.70", "the result is reproducible to the cent")
 }

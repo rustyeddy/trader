@@ -45,6 +45,11 @@ func eachBar(ctx context.Context, bars []marketdata.Bar, decide func(context.Con
 	return orders, nil
 }
 
+var (
+	_ feedbacker = (*emax)(nil)
+	_ feedbacker = (*emaxEach)(nil)
+)
+
 // emax is the EMA crossover strategy: long while the short EMA is above the long
 // one, short while it is below.
 type emax struct {
@@ -60,6 +65,12 @@ type emax struct {
 	// signal state, not the actual position: the last entry signal consumed
 	pos     direction // side it is in (noDirection: flat)
 	pending direction // side to open on the next bar, after a flipping close
+
+	// exited is execution knowledge, kept apart from the signal: true once the
+	// trader has reported that the position EMAX last opened is gone (an exit the
+	// broker made, or the open refused), so there is nothing to close. It never
+	// changes pos or pending, and the next open EMAX sends clears it.
+	exited bool
 
 	emaShort *indicators.EMA
 	emaLong  *indicators.EMA
@@ -117,13 +128,15 @@ func (e *emax) init() error {
 // the opposite open on the next bar: an onBar returns one order, and there is
 // no atomic reverse. An open that is rejected is not retried; the next order
 // comes only from the next crossover. An entry whose stop falls outside the
-// supported price range is skipped, with the same no-retry behavior.
+// supported price range is skipped, with the same no-retry behavior; EMAX is
+// then flat, so the next crossover sends no close.
 //
 // The signal state is the last entry signal consumed, not the position. A
 // broker stop-out does not change it, so after one the strategy stays flat
-// until the trend turns, then emits a close the broker rejects with
-// errNoPosition, then the opposite open. This is the current contract, not an
-// oversight; see rule 11 in emax-validation.org and TODO 1 in todo.org.
+// until the trend turns, and does not re-enter the same trend. When the trader
+// has reported the position gone (see feedback), the crossover sends no close,
+// since there is nothing to close; the opposite open still waits for the next
+// bar, as after a close (#756; rule 11 in emax-validation.org).
 func (e *emax) onBar(ctx context.Context, b marketdata.Bar) *order {
 	// Feed both EMAs every bar so the long one warms up on the same data.
 	s, sok := emaOnBar(e.emaShort, b)
@@ -137,7 +150,7 @@ func (e *emax) onBar(ctx context.Context, b marketdata.Bar) *order {
 		d := e.pending
 		e.pending = noDirection
 		e.pos = d
-		return e.openOrder(b, d)
+		return e.opened(b, d)
 	}
 
 	var trend direction
@@ -155,11 +168,15 @@ func (e *emax) onBar(ctx context.Context, b marketdata.Bar) *order {
 		return nil
 	case e.pos == noDirection:
 		e.pos = trend
-		return e.openOrder(b, trend)
+		return e.opened(b, trend)
 	default:
 		// in the opposite side: close now, open the new side next bar
 		e.pos = noDirection
 		e.pending = trend
+		if e.exited {
+			// The trader already reported the position gone: nothing to close.
+			return nil
+		}
 		// close takes no direction: it acts on the existing position
 		return &order{
 			instrument: b.Instrument,
@@ -169,6 +186,42 @@ func (e *emax) onBar(ctx context.Context, b marketdata.Bar) *order {
 			Time:       b.Time,
 		}
 	}
+}
+
+// feedback learns from the trader's events whether the position is gone. Only
+// two kinds say so: an exit the broker made (stop loss, take profit, margin
+// closeout) that filled, and EMAX's own open rejected or cancelled. EMAX's own
+// close, a submitted order and anything else say nothing it needs.
+func (e *emax) feedback(events []feedbackEvent) {
+	for _, ev := range events {
+		e.apply(ev)
+	}
+}
+
+func (e *emax) apply(ev feedbackEvent) {
+	o := ev.order
+	switch ev.state {
+	case stateFilled:
+		if o.action == close && o.reason != reasonStrategy {
+			e.exited = true
+		}
+	case stateRejected, stateCancelled:
+		if o.action == open && o.reason == reasonStrategy {
+			e.exited = true
+		}
+	}
+}
+
+// opened is openOrder, and what EMAX then knows about the position. EMAX only
+// opens when it holds nothing on the instrument: on its first signal, or the bar
+// after a flipping close, which the broker has filled (or rejected, for want of
+// a position) before EMAX decides on that bar. So an open that goes out starts a
+// new position the trader will report on, and a skipped open leaves the
+// instrument flat, with nothing for the next crossover to close.
+func (e *emax) opened(b marketdata.Bar, d direction) *order {
+	o := e.openOrder(b, d)
+	e.exited = o == nil
+	return o
 }
 
 func (e *emax) openOrder(b marketdata.Bar, d direction) *order {
@@ -281,6 +334,16 @@ func (s *emaxEach) warm(ctx context.Context, bars []marketdata.Bar) error {
 // the group's instrument order.
 func (s *emaxEach) onBars(ctx context.Context, bars []marketdata.Bar) ([]*order, error) {
 	return eachBar(ctx, bars, s.onBar)
+}
+
+// feedback hands each event to its instrument's emax; events of instruments it
+// was not given are ignored.
+func (s *emaxEach) feedback(events []feedbackEvent) {
+	for _, ev := range events {
+		if e, ok := s.byInstrument[ev.order.instrument]; ok {
+			e.apply(ev)
+		}
+	}
 }
 
 func (s *emaxEach) onBar(ctx context.Context, b marketdata.Bar) *order {
