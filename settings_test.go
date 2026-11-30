@@ -28,7 +28,7 @@ func TestRunSeries_SummaryReportsTheSettingsTheRunUsed(t *testing.T) {
 		"entry_policy": "price_bound",
 		"instruments": [
 			{"instrument": "EURUSD", "margin_rate": "0.02", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0002"},
-			{"instrument": "GBPUSD", "margin_rate": "0.05", "min_units": "1", "unit_step": "1"}
+			{"instrument": "GBPUSD", "margin_rate": "0.05", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0003"}
 		]
 	}`, string(got))
 }

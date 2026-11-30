@@ -338,7 +338,7 @@ and currency are the summary's `initial_balance`.
   "entry_policy": "price_bound",
   "instruments": [
     {"instrument": "EURUSD", "margin_rate": "0.02", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0002"},
-    {"instrument": "GBPUSD", "margin_rate": "0.05", "min_units": "1", "unit_step": "1"}
+    {"instrument": "GBPUSD", "margin_rate": "0.05", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0003"}
   ]
 }
 ```
@@ -383,9 +383,12 @@ budget at its stop. Every open therefore has a **price bound**:
   nothing about the price the stop fills at.
 - A fill better than the sizing price is unaffected, including one at or beyond the
   stop after a gap.
-- The buffer is per instrument: EURUSD has 2 pips, an initial research setting and not a
-  measured optimum. **GBPUSD has none, so its market and stop entries are refused**
-  (`no entry buffer set`); its limit entries trade. No option changes a buffer.
+- The buffer is per instrument: EURUSD 2 pips and GBPUSD 3 pips (#754). Each covers about
+  99% of hourly bar-to-bar moves, but not weekend gaps (half of weekly opens move more than
+  5 pips), so **an entry that fills across a weekend gap is usually rejected** as a missed
+  trade. That is a deliberate choice: a buffer wide enough for weekends would shrink every
+  position by about a third. An instrument with no buffer refuses its market and stop
+  entries (`no entry buffer set`); its limit entries trade. No option changes a buffer.
 - Margin and the order notional limit are judged at the sizing price, and checked again
   at the fill, as before.
 - Price side: backtests size, bound and fill on the **mid**. A live long buys at the ask

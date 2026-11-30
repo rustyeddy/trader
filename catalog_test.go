@@ -551,14 +551,15 @@ func TestNewCatalog_ChecksTheEntryBuffer(t *testing.T) {
 	}
 }
 
-// The simulated markets a run trades: EURUSD allows 2 pips, GBPUSD has no
-// buffer yet, and neither bypasses the bound.
+// The simulated markets a run trades: EURUSD allows 2 pips and GBPUSD 3
+// (#754), and neither bypasses the bound.
 func TestDefaultCatalog_EntryBuffers(t *testing.T) {
 	c := boundedMarkets()
 
 	require.NotNil(t, c.byKey["EURUSD"].rules.entryBuffer)
 	assert.Equal(t, px(20), *c.byKey["EURUSD"].rules.entryBuffer)
-	assert.Nil(t, c.byKey["GBPUSD"].rules.entryBuffer)
+	require.NotNil(t, c.byKey["GBPUSD"].rules.entryBuffer)
+	assert.Equal(t, px(30), *c.byKey["GBPUSD"].rules.entryBuffer)
 	for _, key := range c.keys() {
 		assert.False(t, c.byKey[key].rules.unbounded, key)
 	}
