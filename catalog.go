@@ -259,27 +259,54 @@ func (c *catalog) normalize(md *marketdata.Series) error {
 // series from a reader, whose mid price can sit between two ticks, enters an engine
 // that trades whole ticks. The other series (bid, ask, trade) are dropped from the
 // bar: a mid rounded on its own is no longer the midpoint of an unrounded bid and
-// ask, and the engine does not use them. It changes the bars it is given, so the
-// caller passes a copy; an instrument with no market is an error.
-func (c *catalog) roundToTicks(s *marketdata.Series) error {
+// ask, so the bar would no longer be valid with them. It changes the bars it is
+// given, so the caller passes a copy; an instrument with no market is an error.
+//
+// What the bar loses is returned, one barPrices per bar (#750): the name of the
+// series it kept, and, when it had both a bid and an ask, those rounded outward
+// to whole ticks (the bid down, the ask up, so neither is better than the data
+// said; OANDA's are already whole ticks). Only the broker's resting exits read
+// them; nothing else sees them.
+func (c *catalog) roundToTicks(s *marketdata.Series) ([]barPrices, error) {
 	key, err := c.keyFor(s.Instrument)
 	if err != nil {
-		return fmt.Errorf("bars: %w", err)
+		return nil, fmt.Errorf("bars: %w", err)
 	}
 	tick := c.byKey[key].tick
+	prices := make([]barPrices, len(s.Bars))
 	for i := range s.Bars {
 		b := &s.Bars[i]
-		o := b.OHLC()
-		for _, p := range []*num.Price{&o.Open, &o.High, &o.Low, &o.Close} {
-			r, err := nearestTick(*p, tick)
+		prices[i].basis = seriesName(*b)
+		if !b.Bid.IsZero() && !b.Ask.IsZero() {
+			bid, err := roundSeries(b.Bid, func(p num.Price) (num.Price, error) { return p.RoundDown(tick) })
 			if err != nil {
-				return fmt.Errorf("bars: %s price %s: %w", key, *p, err)
+				return nil, fmt.Errorf("bars: %s bid: %w", key, err)
 			}
-			*p = r
+			ask, err := roundSeries(b.Ask, func(p num.Price) (num.Price, error) { return p.RoundUp(tick) })
+			if err != nil {
+				return nil, fmt.Errorf("bars: %s ask: %w", key, err)
+			}
+			prices[i].bid, prices[i].ask = bid, ask
+		}
+		o, err := roundSeries(b.OHLC(), func(p num.Price) (num.Price, error) { return nearestTick(p, tick) })
+		if err != nil {
+			return nil, fmt.Errorf("bars: %s: %w", key, err)
 		}
 		b.Bid, b.Ask, b.Trade, b.Mid = marketdata.OHLC{}, marketdata.OHLC{}, marketdata.OHLC{}, o
 	}
-	return nil
+	return prices, nil
+}
+
+// roundSeries applies round to each of s's prices.
+func roundSeries(s marketdata.OHLC, round func(num.Price) (num.Price, error)) (marketdata.OHLC, error) {
+	for _, p := range []*num.Price{&s.Open, &s.High, &s.Low, &s.Close} {
+		r, err := round(*p)
+		if err != nil {
+			return marketdata.OHLC{}, fmt.Errorf("price %s: %w", *p, err)
+		}
+		*p = r
+	}
+	return s, nil
 }
 
 // nearestTick returns the multiple of tick nearest p; a tie rounds up.

@@ -49,7 +49,9 @@ one rejection is a GBPUSD entry that gapped 1.8 pips past its bound on 2024-03-0
 EMAX is told of it and sends no close for it later (#756):
 
 The aggregate risk limit of #748 leaves both unchanged: every open there was bound by its
-own 1% risk.
+own 1% risk. So do exit prices on the bid and ask (#750): every bar of both months is
+quoted, but EMAX's 1% stops were never reached, so every fill is a market order on the mid
+(`price_basis` `mid` on all 421).
 
 ```text
 fixture (no February, so no warm-up):  --data-root testdata/data
@@ -69,6 +71,8 @@ archive (February 2024 loads and prefills the indicators, untraded):
 The two differ only because the command prefills the indicators from the month before
 `--from` when it is in the data root (`warmupBars`), and the fixture holds March alone. The
 test run has no warm-up, so it matches the fixture line. The January 2007 window gives
-1063 bars, 383 submitted orders, balance $10129.64 on the fixture.
+1063 bars, 593 submitted orders, balance $10346.72 on the fixture (2026-11-30; the 383
+submitted and $10129.64 recorded earlier predate GBPUSD's entry buffer, #754, when its
+entries were refused).
 
 Credential-dependent steps (downloading from OANDA) are not part of any of this.

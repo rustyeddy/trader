@@ -31,6 +31,11 @@ type broker struct {
 	// policy chooses, until the margin policy no longer demands more.
 	completeCloseout bool
 
+	// prices is what the run's bars carried beside the series they trade (see
+	// barPrices), by instrument and bar time; RunSeriesWith fills it. Nil, or a
+	// bar it lacks, means the bar itself is all there is.
+	prices map[barKey]barPrices
+
 	// clock is the availability of the latest frame the broker advanced
 	// through; zero before the first. Every account is valued as of then.
 	clock time.Time
@@ -165,6 +170,12 @@ func (br *broker) cancel(ctx context.Context, accountID, orderID string, at time
 // rejection, recorded on o. The change is in force from the next bar: bars the
 // broker has already processed are not replayed, so an amended stop cannot
 // trigger on a bar that opened before the order was decided.
+//
+// The latest price is the position's mark, on the bar's own series (the mid),
+// while the exit trades on its exit side on a quoted bar (#750). So a long's new
+// stop just under the mark can already be at or above the latest bid: it is
+// accepted, and triggers no earlier than the next eligible bar, at its level or
+// at that bar's open on the bid if the bid opens past it.
 //
 // For an amend, stateFilled means applied: the order's single lifecycle
 // (ADR-093) ends there, but it is not an execution, so it is kept in amended and
@@ -453,14 +464,14 @@ func (br *broker) onFrame(ctx context.Context, f frame) error {
 		atOpen[i] = openOnly(b)
 		br.mark(atOpen[i])
 	}
-	for _, seen := range [][]marketdata.Bar{atOpen, f.bars} {
+	for pass, seen := range [][]marketdata.Bar{atOpen, f.bars} {
 		for _, b := range seen {
 			for phase := 0; phase < phases; phase++ {
 				for _, o := range slices.Clone(br.orders[b.Instrument]) {
 					if o.phase() != phase {
 						continue
 					}
-					if err := br.processOrder(ctx, b, o); err != nil {
+					if err := br.processOrder(ctx, b, o, pass == 0); err != nil {
 						return err
 					}
 				}
@@ -648,22 +659,25 @@ func (br *broker) placeExit(o *order, typ orderType, why orderReason, p, trail n
 // plus it, never back. It runs after the bar's executions, so a stop is always
 // checked at its level from before the bar and a bar can never both raise a
 // stop and hit the raised level: the path within the bar is unknown, and this
-// takes no view on it. Each move is an event in the order's history.
+// takes no view on it. Each move is an event in the order's history. A stop
+// trails from the series it would trade on (seriesFor): on a quoted bar a long's
+// from the bid's high and a short's from the ask's low.
 func (br *broker) trailStops(b marketdata.Bar) {
 	for _, o := range br.orders[b.Instrument] {
 		if o.reason != reasonStopLoss || o.trail.IsZero() {
 			continue
 		}
+		px, _ := br.seriesFor(b, o, false)
 		moved := o.price
 		if o.direction == long {
 			// The high less the trail, when that is above the stop (it can also
 			// be below zero, which is below any stop).
-			if h := b.OHLC().High; h.Cmp(o.trail) > 0 {
+			if h := px.High; h.Cmp(o.trail) > 0 {
 				if level, err := h.Sub(o.trail); err == nil {
 					moved = num.Max(o.price, level)
 				}
 			}
-		} else if level, err := b.OHLC().Low.Add(o.trail); err == nil {
+		} else if level, err := px.Low.Add(o.trail); err == nil {
 			moved = num.Min(o.price, level)
 		}
 		if !moved.Equal(o.price) {
@@ -690,6 +704,7 @@ func (br *broker) closePosition(b marketdata.Bar, act *account, pos *position, w
 	}
 	o.record(stateRequested, b.Time, "")
 	o.record(stateSubmitted, b.Time, "")
+	o.priceBasis = br.pricesOf(b).basis // a closeout trades at the mark, on the bar's own series
 	err := br.fill(o, p, b.Time)
 	if err == nil || isRejection(err) {
 		br.complete(o) // a rejected closeout is terminal too, and kept
@@ -727,15 +742,18 @@ func (br *broker) complete(o *order) {
 	}
 }
 
-// processOrder gives a submitted order its chance to execute on bar b.
-func (br *broker) processOrder(ctx context.Context, b marketdata.Bar, o *order) error {
+// processOrder gives a submitted order its chance to execute on bar b, against
+// the series seriesFor chooses; open says b is the bar as known at its open.
+func (br *broker) processOrder(ctx context.Context, b marketdata.Bar, o *order, open bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	p, ok := o.execution(b)
+	px, basis := br.seriesFor(b, o, open)
+	p, ok := o.executionOn(b, px)
 	if !ok {
 		return nil
 	}
+	o.priceBasis = basis // before the fill, whose journal line records it
 	if err := br.fill(o, p, b.Time); err != nil && !isRejection(err) {
 		return err
 	}
@@ -756,13 +774,18 @@ func (br *broker) processOrder(ctx context.Context, b marketdata.Bar, o *order) 
 // buy limit and a sell stop wait for the price to fall, a sell limit and a buy
 // stop for it to rise. Opening a long buys, closing one sells.
 func (o *order) execution(b marketdata.Bar) (num.Price, bool) {
+	return o.executionOn(b, b.OHLC())
+}
+
+// executionOn is execution against the price series px of b, which need not be
+// the one b.OHLC returns: a resting exit trades on its exit side (seriesFor).
+func (o *order) executionOn(b marketdata.Bar, px marketdata.OHLC) (num.Price, bool) {
 	if o.state != stateSubmitted || o.instrument != b.Instrument {
 		return num.Price{}, false
 	}
 	if o.reason == reasonStrategy && (!b.Time.After(o.Time) || b.Time.Before(o.decidedAt)) || b.Time.Before(o.Time) {
 		return num.Price{}, false
 	}
-	px := b.OHLC()
 	switch o.orderType {
 	case marketOrder:
 		return px.Open, true

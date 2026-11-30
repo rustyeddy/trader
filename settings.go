@@ -42,6 +42,15 @@ const (
 	AggregateRiskPolicyUnlimited = "unlimited"
 )
 
+// ExitPricePolicyExitSide is the value of Settings.ExitPricePolicy: on a bar with
+// both a bid and an ask, the broker's resting exits (stops, trailing stops and
+// take profits) trigger, fill and trail on their exit side, a long's on the bid
+// and a short's on the ask (#750). Everything else (market entries and closes,
+// resting entries, margin closeouts, marks and the prices strategies are shown and
+// sized from) trades on the bar's own series, the tick-rounded mid. A bar without
+// both quotes trades everything on its own series.
+const ExitPricePolicyExitSide = "exit_side"
+
 // Settings are the risk and account settings a run is sized and admitted under,
 // read from the account, broker and markets the engine uses. They are facts about
 // the run: no client sets them.
@@ -76,6 +85,10 @@ type Settings struct {
 	// frame). It is absent when the broker decides that by a policy of its own, which
 	// no single level describes.
 	MarginCloseoutLevel *num.Rate `json:"margin_closeout_level,omitempty"`
+	// ExitPricePolicy says which prices resting exits trade on. It is empty in the
+	// record of a run made before it was recorded, when everything traded on the
+	// mid.
+	ExitPricePolicy string `json:"exit_price_policy"`
 	// EntryPolicy says how entry prices are bounded. It is empty in the record of
 	// a run made before there was a bound.
 	EntryPolicy string `json:"entry_policy"`
@@ -121,6 +134,7 @@ func settingsOf(br *broker, act *account) Settings {
 		AggregateRiskPolicy: AggregateRiskPolicyLimit,
 		MarginPolicy:        MarginPolicyDefault,
 		EntryPolicy:         EntryPolicyPriceBound,
+		ExitPricePolicy:     ExitPricePolicyExitSide,
 		Instruments:         []InstrumentLimits{},
 	}
 	if act.leverageUncapped {

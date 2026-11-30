@@ -498,7 +498,8 @@ func TestCatalog_RoundToTicks_LeavesTheBarWithItsRoundedPriceSeriesOnly(t *testi
 		Mid: marketdata.OHLC{Open: p("1.100005"), High: p("1.100105"), Low: p("1.099905"), Close: p("1.100005")},
 	}}}
 
-	require.NoError(t, c.roundToTicks(&s))
+	prices, err := c.roundToTicks(&s)
+	require.NoError(t, err)
 
 	b := s.Bars[0]
 	assert.Equal(t, marketdata.OHLC{Open: p("1.10001"), High: p("1.10011"), Low: p("1.09991"), Close: p("1.10001")}, b.Mid, "mid ties go up")
@@ -507,16 +508,47 @@ func TestCatalog_RoundToTicks_LeavesTheBarWithItsRoundedPriceSeriesOnly(t *testi
 	assert.Equal(t, testStart.Add(time.Hour), b.AvailableAt, "availability is not touched")
 	require.NoError(t, c.byKey["EURUSD"].checkPrices(b.Mid), "what comes out passes the engine's tick check")
 	require.NoError(t, s.Validate(), "and the series is still a valid series")
+	// A one-tick spread: the mid is half a tick, so the bar keeps it rounded, and
+	// the quotes, whole ticks already, are kept beside it unchanged (#750).
+	require.Len(t, prices, 1)
+	assert.Equal(t, barPrices{basis: basisMid,
+		bid: marketdata.OHLC{Open: p("1.10000"), High: p("1.10010"), Low: p("1.09990"), Close: p("1.10000")},
+		ask: marketdata.OHLC{Open: p("1.10001"), High: p("1.10011"), Low: p("1.09991"), Close: p("1.10001")}}, prices[0])
 
 	only := marketdata.Series{Source: "t", Instrument: "EURUSD", Interval: "h1", Bars: []marketdata.Bar{{
 		Instrument: "EURUSD", Time: testStart, AvailableAt: testStart.Add(time.Hour),
 		Bid: marketdata.OHLC{Open: p("1.100006"), High: p("1.100006"), Low: p("1.100006"), Close: p("1.100006")},
 	}}}
-	require.NoError(t, c.roundToTicks(&only))
+	prices, err = c.roundToTicks(&only)
+	require.NoError(t, err)
 	assert.Equal(t, p("1.10001"), only.Bars[0].Mid.Close, "a bar with only a bid trades that, rounded")
+	assert.Equal(t, barPrices{basis: basisBid}, prices[0], "named for the bid it was, and not quoted: one side only")
 
-	err := c.roundToTicks(&marketdata.Series{Instrument: "AUDUSD"})
+	_, err = c.roundToTicks(&marketdata.Series{Instrument: "AUDUSD"})
 	assert.ErrorIs(t, err, errUnknownInstrument)
+}
+
+// Quotes off the tick are rounded outward, the bid down and the ask up, so
+// neither is better than the data said; the mid the bar trades is rounded to
+// the nearest tick as before, and the series stays valid.
+func TestCatalog_RoundToTicks_RoundsOffTickQuotesOutward(t *testing.T) {
+	c := testMarkets()
+	p := num.MustParsePrice
+	bid := marketdata.OHLC{Open: p("1.100004"), High: p("1.100104"), Low: p("1.099904"), Close: p("1.100004")}
+	ask := marketdata.OHLC{Open: p("1.100016"), High: p("1.100116"), Low: p("1.099916"), Close: p("1.100016")}
+	mid, err := marketdata.MidOf(bid, ask)
+	require.NoError(t, err)
+	s := marketdata.Series{Source: "t", Instrument: "EURUSD", Interval: "h1", Bars: []marketdata.Bar{{
+		Instrument: "EURUSD", Time: testStart, AvailableAt: testStart.Add(time.Hour), Bid: bid, Ask: ask, Mid: mid}}}
+	require.NoError(t, s.Validate())
+
+	prices, err := c.roundToTicks(&s)
+
+	require.NoError(t, err)
+	assert.Equal(t, marketdata.OHLC{Open: p("1.10000"), High: p("1.10010"), Low: p("1.09990"), Close: p("1.10000")}, prices[0].bid)
+	assert.Equal(t, marketdata.OHLC{Open: p("1.10002"), High: p("1.10012"), Low: p("1.09992"), Close: p("1.10002")}, prices[0].ask)
+	assert.Equal(t, p("1.10001"), s.Bars[0].Mid.Open, "the mid, 1.10001, is a whole tick")
+	require.NoError(t, s.Validate())
 }
 
 // An entry buffer is a whole number of ticks within the engine's price bound,

@@ -7,6 +7,7 @@ import (
 	"io"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/rustyeddy/trader/marketdata"
@@ -52,6 +53,18 @@ type Summary struct {
 	// frame (the scenario regression).
 	MaxDrawdown        *Drawdown `json:"max_drawdown,omitempty"`
 	MaxPercentDrawdown *Drawdown `json:"max_percent_drawdown,omitempty"`
+	// PriceSeries says, per instrument, how many of the traded bars had both a bid
+	// and an ask, on which the broker's resting exits traded on their exit side
+	// (#750; see Settings.ExitPricePolicy). Absent for a run made before it was
+	// recorded, and for the scenario regression.
+	PriceSeries []PriceSeries `json:"price_series,omitempty"`
+}
+
+// PriceSeries is how one instrument's traded bars were priced.
+type PriceSeries struct {
+	Instrument string `json:"instrument"`
+	Bars       int    `json:"bars"`        // traded bars (warm-up bars are not traded)
+	QuotedBars int    `json:"quoted_bars"` // of those, the ones with both a bid and an ask
 }
 
 // Drawdown is one mark-to-market equity drawdown of a run: a fall of equity
@@ -126,6 +139,7 @@ func (r *Result) Summary() Summary {
 		}
 	}
 	s.MaxDrawdown, s.MaxPercentDrawdown = x.drawdown, x.percentDrawdown
+	s.PriceSeries = slices.Clone(x.priceSeries)
 	for _, p := range x.open {
 		s.Open = append(s.Open, Position{Instrument: p.instrument, Direction: p.direction.String(), Units: p.units,
 			EntryPrice: p.entryPrice, MarkPrice: p.markPrice})
@@ -234,6 +248,8 @@ func RunSeriesWith(ctx context.Context, opts RunOptions, name string, tradeFrom 
 	run := make([]marketdata.Series, len(series))
 	instruments := make([]string, 0, len(series))
 	bars := 0
+	br.prices = make(map[barKey]barPrices)
+	var priceSeries []PriceSeries
 	for i, s := range series {
 		// The series is checked as it was given, before the engine's copy drops the
 		// series it does not trade (a crossed bid and ask would not survive that).
@@ -243,7 +259,8 @@ func RunSeriesWith(ctx context.Context, opts RunOptions, name string, tradeFrom 
 		// Rounding and normalizing rewrite the bars, so work on a copy: the caller's
 		// are left alone.
 		s.Bars = slices.Clone(s.Bars)
-		if err := markets.roundToTicks(&s); err != nil {
+		prices, err := markets.roundToTicks(&s)
+		if err != nil {
 			return nil, fmt.Errorf("run: %s: %w", s.Instrument, err)
 		}
 		if err := markets.normalize(&s); err != nil {
@@ -251,11 +268,18 @@ func RunSeriesWith(ctx context.Context, opts RunOptions, name string, tradeFrom 
 		}
 		run[i] = s
 		instruments = append(instruments, s.Instrument)
-		for _, b := range s.Bars {
+		count := PriceSeries{Instrument: s.Instrument}
+		for j, b := range s.Bars {
+			br.prices[barKey{b.Instrument, b.Time}] = prices[j]
 			if tradeFrom.IsZero() || !b.Time.Before(tradeFrom) {
 				bars++
+				count.Bars++
+				if prices[j].quoted() {
+					count.QuotedBars++
+				}
 			}
 		}
+		priceSeries = append(priceSeries, count)
 	}
 	slices.Sort(instruments)
 
@@ -291,6 +315,8 @@ func RunSeriesWith(ctx context.Context, opts RunOptions, name string, tradeFrom 
 		return nil, err
 	}
 	res.settings = settings
+	slices.SortFunc(priceSeries, func(a, b PriceSeries) int { return strings.Compare(a.Instrument, b.Instrument) })
+	res.priceSeries = priceSeries
 	// The last observation is the account the summary reports, or the run is wrong.
 	if alog.seq > 0 && (!alog.last.Equal(res.equity)) {
 		return nil, fmt.Errorf("account journal: last equity %s differs from the final equity %s", alog.last, res.equity)

@@ -3,6 +3,7 @@ package trader
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -235,7 +236,8 @@ func engineSeries(t *testing.T, load func(*testing.T, time.Time, time.Time) (mar
 	a, b := load(t, from, to)
 	for _, s := range []*marketdata.Series{&a, &b} {
 		s.Bars = slices.Clone(s.Bars)
-		require.NoError(t, markets.roundToTicks(s))
+		_, err := markets.roundToTicks(s)
+		require.NoError(t, err)
 		require.NoError(t, markets.normalize(s))
 	}
 	return a, b
@@ -412,4 +414,90 @@ func (*recordingStrategy) init() error  { return nil }
 func (r *recordingStrategy) onBars(_ context.Context, bars []marketdata.Bar) ([]*order, error) {
 	r.calls = append(r.calls, slices.Clone(bars))
 	return nil, nil
+}
+
+// Through the engine's own entry, quoted data keeps its bid and ask for the
+// broker's resting exits (#750): every traded bar of the March 2024 fixture is
+// quoted, the summary says so, and every fill names its basis, the mid for EMAX's
+// market entries and closes and the exit side for any stop.
+func TestRealData_AQuotedRunRecordsThePriceBasis(t *testing.T) {
+	captureLogs(t)
+	eur, gbp := realPair(t, marchFrom, marchTo)
+	var journal bytes.Buffer
+
+	res, err := RunSeriesWith(context.Background(), RunOptions{Journal: &journal}, "x", time.Time{}, eur, gbp)
+
+	require.NoError(t, err)
+	s := res.Summary()
+	assert.Equal(t, ExitPricePolicyExitSide, s.Settings.ExitPricePolicy)
+	assert.Equal(t, []PriceSeries{{Instrument: "EURUSD", Bars: 505, QuotedBars: 505},
+		{Instrument: "GBPUSD", Bars: 505, QuotedBars: 505}}, s.PriceSeries)
+	bases := map[string]int{}
+	for _, line := range bytes.Split(bytes.TrimSpace(journal.Bytes()), []byte("\n")) {
+		var l journalLine
+		require.NoError(t, json.Unmarshal(line, &l))
+		if l.State != "filled" {
+			continue
+		}
+		require.NotEmpty(t, l.PriceBasis, "every fill names its basis: %s", line)
+		bases[l.Cause+" "+l.Direction+" "+l.PriceBasis]++
+	}
+	t.Logf("fills by cause, direction and basis: %v", bases)
+	for k := range bases {
+		switch k {
+		case "stop loss long bid", "stop loss short ask", "take profit long bid", "take profit short ask":
+		default:
+			assert.Contains(t, k, " mid", "only resting exits leave the mid: %s", k)
+		}
+	}
+}
+
+// quote gives every bar of s a bid spread points below its mid and an ask the
+// same above, so the mid is still their midpoint.
+func quote(s marketdata.Series, spread int64) marketdata.Series {
+	s.Bars = slices.Clone(s.Bars)
+	shift := func(o marketdata.OHLC, by int64) marketdata.OHLC {
+		return marketdata.OHLC{Open: px(points(o.Open) + by), High: px(points(o.High) + by),
+			Low: px(points(o.Low) + by), Close: px(points(o.Close) + by)}
+	}
+	for i := range s.Bars {
+		s.Bars[i].Bid, s.Bars[i].Ask = shift(s.Bars[i].Mid, -spread), shift(s.Bars[i].Mid, spread)
+	}
+	return s
+}
+
+// End to end through RunSeriesWith: EMAX buys at 1.00500 with its stop at
+// 0.99495, and a later bar's mid dips to 0.99500, five points above the stop, while
+// its bid, 10 points below the mid, passes it. On the mid alone the position is
+// still open; with the quotes the stop fills at its level, on the bid.
+func TestRunSeriesWith_AStopTheBidReachesFillsOnTheBid(t *testing.T) {
+	captureLogs(t)
+	mids := wave("EURUSD", 1, 100000, 100000, 100000, 100000, 100500, 101000, 101500, 101500, 101500)
+	mids.Bars[7].Mid.Low = px(99500)
+	run := func(s marketdata.Series) (Summary, []journalLine) {
+		var journal bytes.Buffer
+		res, err := RunSeriesWith(context.Background(), RunOptions{Journal: &journal}, "x", time.Time{}, s)
+		require.NoError(t, err)
+		var stops []journalLine
+		for _, line := range bytes.Split(bytes.TrimSpace(journal.Bytes()), []byte("\n")) {
+			var l journalLine
+			require.NoError(t, json.Unmarshal(line, &l))
+			if l.State == "filled" && l.Cause == "stop loss" {
+				stops = append(stops, l)
+			}
+		}
+		return res.Summary(), stops
+	}
+
+	plain, none := run(mids)
+	quoted, stops := run(quote(mids, 10))
+
+	assert.Empty(t, none, "the mid stayed above the stop")
+	assert.Len(t, plain.Open, 1)
+	assert.Equal(t, []PriceSeries{{Instrument: "EURUSD", Bars: 9, QuotedBars: 0}}, plain.PriceSeries)
+	require.Len(t, stops, 1)
+	assert.Equal(t, px(99495), stops[0].FillPrice)
+	assert.Equal(t, basisBid, stops[0].PriceBasis)
+	assert.Empty(t, quoted.Open)
+	assert.Equal(t, []PriceSeries{{Instrument: "EURUSD", Bars: 9, QuotedBars: 9}}, quoted.PriceSeries)
 }
