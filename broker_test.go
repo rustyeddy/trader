@@ -1024,46 +1024,100 @@ func riskBar(d int, o, h, l, c int64) marketdata.Bar {
 		Mid: marketdata.OHLC{Open: px(o), High: px(h), Low: px(l), Close: px(c)}})
 }
 
-// Units come from the reference price and are never resized, so an entry that
-// fills further from its stop than the reference loses more than 1% there.
-//
-// KNOWN DEFECT, not a safety invariant: these assertions pin unsafe behaviour and
-// must be replaced by tests of the safe behaviour when #746 is fixed.
-func TestBroker_KnownDefect743_AFillAwayFromTheReferenceExceedsOnePercentAtTheStop(t *testing.T) {
-	captureLogs(t)
+// boundedBroker is a broker on 10,000 trading the markets as a run does.
+func boundedBroker() (*broker, *account) {
+	br := newBroker("t", boundedMarkets())
+	return br, br.addAccount("a", usd(10000))
+}
+
+// Issue #746: an entry is sized over its stop distance plus the buffer and bound
+// to the sizing price moved by the buffer. A fill at the bound or better is
+// accepted and risks no more than 1% to the stop; one tick worse is rejected,
+// leaving no position, exit or reserved margin.
+func TestBroker_Fill_AnEntryFillsOnlyWithinItsPriceBound(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		dir       direction
-		typ       orderType
-		ref, stop int64
-		entry     marketdata.Bar
-		exit      marketdata.Bar
-		fill      int64
-		balance   money
+		name        string
+		dir         direction
+		typ         orderType
+		stop, bound int64
+		open        int64
+		accepted    bool
 	}{
-		{"long market, higher open", long, marketOrder, 110000, 109450,
-			riskBar(1, 110550, 110600, 110500, 110550), riskBar(2, 110500, 110500, 109400, 109450),
-			110550, num.MustParseMoney("9800.009", usdCurrency)},
-		{"short market, lower open", short, marketOrder, 110000, 110550,
-			riskBar(1, 109450, 109500, 109400, 109450), riskBar(2, 109500, 110600, 109500, 110550),
-			109450, num.MustParseMoney("9800.009", usdCurrency)},
-		{"long stop entry gapped past its trigger", long, stopOrder, 110000, 109450,
-			riskBar(1, 110550, 110600, 110500, 110550), riskBar(2, 110500, 110500, 109400, 109450),
-			110550, num.MustParseMoney("9800.009", usdCurrency)},
+		{"long market at the sizing price", long, marketOrder, 109450, 110020, 110000, true},
+		{"long market at the bound", long, marketOrder, 109450, 110020, 110020, true},
+		{"long market a tick past", long, marketOrder, 109450, 110020, 110021, false},
+		{"long market gapped past", long, marketOrder, 109450, 110020, 110550, false},
+		{"long market better", long, marketOrder, 109450, 110020, 109600, true},
+		{"short market at the bound", short, marketOrder, 110550, 109980, 109980, true},
+		{"short market a tick past", short, marketOrder, 110550, 109980, 109979, false},
+		{"short market better", short, marketOrder, 110550, 109980, 110400, true},
+		{"long stop entry at its trigger", long, stopOrder, 109450, 110020, 109900, true},
+		{"long stop entry gapped to the bound", long, stopOrder, 109450, 110020, 110020, true},
+		{"long stop entry gapped a tick past", long, stopOrder, 109450, 110020, 110021, false},
+		{"short stop entry gapped to the bound", short, stopOrder, 110550, 109980, 109980, true},
+		{"short stop entry gapped a tick past", short, stopOrder, 110550, 109980, 109979, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			br, act := newFillBroker()
-			ctx := context.Background()
-			o := riskOpen(t, br, tc.dir, tc.typ, tc.ref, tc.stop)
-			require.Equal(t, qty(18181), o.units, "plans 99.9955 from the reference")
+			captureLogs(t)
+			br, act := boundedBroker()
+			o := riskOpen(t, br, tc.dir, tc.typ, 110000, tc.stop)
+			require.Equal(t, qty(17543), o.units, "100 over 0.00550 + 0.00020")
+			require.Equal(t, px(tc.bound), o.priceBound)
+			require.Equal(t, num.MustParseMoney("96.4865", usdCurrency), o.risk.planned, "to the stop from the sizing price")
+			require.Equal(t, num.MustParseMoney("99.9951", usdCurrency), o.risk.atBound)
 
-			require.NoError(t, br.onBar(ctx, tc.entry))
-			require.Equal(t, px(tc.fill), o.fillPrice)
-			require.NoError(t, br.onBar(ctx, tc.exit))
+			// The whole bar trades at its open, or through the trigger from it.
+			require.NoError(t, br.onBar(context.Background(), riskBar(1, tc.open,
+				max(tc.open, 110000), min(tc.open, 110000), tc.open)))
 
-			require.Empty(t, act.positions)
-			assert.Equal(t, px(tc.stop), br.completed[len(br.completed)-1].fillPrice, "the stop filled at its own price")
-			assert.Equal(t, tc.balance, act.balance, "twice the planned loss")
+			if !tc.accepted {
+				require.Equal(t, stateRejected, o.state)
+				assert.True(t, o.outsideBound)
+				assert.Contains(t, o.history[len(o.history)-1].reason, errPriceBound.Error())
+				assert.Contains(t, o.history[len(o.history)-1].reason, px(tc.open).String())
+				assert.Contains(t, o.history[len(o.history)-1].reason, px(tc.bound).String())
+				assert.Empty(t, act.positions)
+				assert.Empty(t, br.orders["EURUSD"], "no protective order is left")
+				assert.Equal(t, cents(0), reservedOf(t, br, "a"), "the reserved margin is released")
+				assert.Equal(t, usd(10000), act.balance)
+				return
+			}
+			require.Equal(t, stateFilled, o.state)
+			over, err := o.risk.atFill.Cmp(o.risk.atBound)
+			require.NoError(t, err)
+			assert.LessOrEqual(t, over, 0, "risk at fill %s", o.risk.atFill)
+		})
+	}
+}
+
+// A limit entry cannot fill worse than its price, so it is sized without a
+// buffer, is bound to its price and fills at any better one.
+func TestBroker_Fill_ALimitEntryHasNoBuffer(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		dir        direction
+		stop, open int64
+		fill       int64
+	}{
+		{"long at its price", long, 109450, 110100, 110000},
+		{"long improved", long, 109450, 109700, 109700},
+		{"short at its price", short, 110550, 109900, 110000},
+		{"short improved", short, 110550, 110300, 110300},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			captureLogs(t)
+			br, _ := boundedBroker()
+			o := riskOpen(t, br, tc.dir, limitOrder, 110000, tc.stop)
+			require.Equal(t, qty(18181), o.units, "100 over 0.00550")
+			require.Equal(t, px(110000), o.priceBound)
+			require.True(t, o.entryBuffer.IsZero())
+			require.Equal(t, o.risk.planned, o.risk.atBound)
+
+			require.NoError(t, br.onBar(context.Background(), riskBar(1, tc.open,
+				max(tc.open, 110000), min(tc.open, 110000), tc.open)))
+
+			require.Equal(t, stateFilled, o.state)
+			assert.Equal(t, px(tc.fill), o.fillPrice)
 		})
 	}
 }

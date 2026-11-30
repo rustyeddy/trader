@@ -43,6 +43,14 @@ func isRejection(err error) bool {
 	return errors.As(err, &r)
 }
 
+// errNoEntryBuffer is an expected outcome: a market or stop entry names an
+// instrument with no entry buffer set, so its entry price cannot be bounded.
+var errNoEntryBuffer = errors.New("no entry buffer set")
+
+// errPriceBound is an expected outcome: an open would fill at a worse price than
+// the bound it was sized with. It is never resized.
+var errPriceBound = errors.New("fill price outside the entry bound")
+
 // errNoOrder is an expected outcome: a cancel names an order that is not
 // waiting, usually because it already filled, expired or was cancelled.
 var errNoOrder = errors.New("no such pending order")

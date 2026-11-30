@@ -44,24 +44,25 @@ trader backtest --data-root /srv/data --instrument EURUSD,GBPUSD --interval h1 \
   --from 2024-03-01 --to 2024-04-01 2>/dev/null
 ```
 
-Results (2026-11-18):
+Results (2026-11-30, with the entry price bound of #746; GBPUSD has no entry buffer, so
+its market entries, and EMAX's later closes of them, are the rejections):
 
 ```text
 fixture (no February, so no warm-up):  --data-root testdata/data
 oanda EURUSD,GBPUSD h1 [2024-03-01, 2024-04-01): 1010 bars
-  orders: submitted 636, filled 423, rejected 0, cancelled 211, pending 2
-  trades: closed 211, wins 60, losses 150, break-even 1
-  money: realized -$97.80, unrealized $9.49, balance $9902.20, equity $9911.69
+  orders: submitted 426, filled 214, rejected 209, cancelled 107, pending 1
+  trades: closed 107, wins 28, losses 78, break-even 1
+  money: realized -$118.72, unrealized $0.00, balance $9881.28, equity $9881.28
 
 archive (February 2024 loads and prefills the indicators, untraded):
-  orders: submitted 636, filled 423, rejected 0, cancelled 211, pending 2
-  trades: closed 211, wins 62, losses 148, break-even 1
-  money: realized -$87.98, unrealized $9.50, balance $9912.02, equity $9921.52
+  orders: submitted 426, filled 214, rejected 209, cancelled 107, pending 1
+  trades: closed 107, wins 29, losses 77, break-even 1
+  money: realized -$113.79, unrealized $0.00, balance $9886.21, equity $9886.21
 ```
 
 The two differ only because the command prefills the indicators from the month before
 `--from` when it is in the data root (`warmupBars`), and the fixture holds March alone. The
 test run has no warm-up, so it matches the fixture line. The January 2007 window gives
-1063 bars, 593 submitted orders, balance $10352.07 on the fixture.
+1063 bars, 383 submitted orders, balance $10129.64 on the fixture.
 
 Credential-dependent steps (downloading from OANDA) are not part of any of this.

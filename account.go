@@ -162,13 +162,46 @@ func (act *account) size(o *order, reserved num.Money) error {
 	return nil
 }
 
+// entryBound is the buffer and price bound o is sized with in m. bounded is false
+// for a market that bypasses the bound. A limit entry cannot fill worse than its
+// price, so its buffer is zero whatever the market's is. A market or stop entry
+// of a market with no buffer is rejected.
+func entryBound(o *order, m *market) (buffer, bound num.Price, bounded bool, err error) {
+	if m.rules.unbounded {
+		return num.Price{}, num.Price{}, false, nil
+	}
+	if o.orderType != limitOrder {
+		if m.rules.entryBuffer == nil {
+			return num.Price{}, num.Price{}, false, reject(o, o.Time, "%w: %s", errNoEntryBuffer, m.key)
+		}
+		buffer = *m.rules.entryBuffer
+	}
+	if o.direction == long {
+		bound, err = o.price.Add(buffer)
+	} else if buffer.Cmp(o.price) < 0 {
+		bound, err = o.price.Sub(buffer)
+	} else {
+		err = fmt.Errorf("%w: entry buffer %s is not below the price %s", errCatalog, buffer, o.price)
+	}
+	if err != nil {
+		return num.Price{}, num.Price{}, false, fmt.Errorf("price bound of %s: %w", m.key, err)
+	}
+	return buffer, bound, true, nil
+}
+
 // sizeOpen sets o.units for an opening order. Its stop is already known to be on
 // the losing side of its price: order.validate checks a resting entry and
 // trader.priceAtDecision a market open. Two limits apply, and the smaller one wins:
 //
-//	riskUnits   = (equity * riskPct) / stopDistance
+//	riskUnits   = (equity * riskPct) / (stopDistance + entryBuffer)
 //	marginUnits = (marginAvailable / marginRate) / price
 //	marginAvailable = equity - usedMargin - reserved
+//
+// The entry buffer (entryBound) makes room for the fill to be worse than the
+// sizing price: the sizing also sets the order's price bound, and applyFill
+// rejects a fill past it, so an accepted fill risks no more than the budget to
+// the stop. Planned risk stays units x stopDistance. Margin and notional are
+// judged at the sizing price.
 //
 // reserved is the margin the broker holds for this account's submitted opens
 // that have not filled yet; without it, orders sized before they fill would
@@ -191,6 +224,10 @@ func (act *account) size(o *order, reserved num.Money) error {
 // with errInsufficientMargin when margin was the limit, and with
 // errOrderTooSmall when the risk budget was.
 func (act *account) sizeOpen(o *order, m *market, reserved num.Money) error {
+	buffer, bound, bounded, err := entryBound(o, m)
+	if err != nil {
+		return err
+	}
 	equity, err := act.equity()
 	if err != nil {
 		return fmt.Errorf("size open: %w", err)
@@ -214,6 +251,10 @@ func (act *account) sizeOpen(o *order, m *market, reserved num.Money) error {
 	if err != nil {
 		return fmt.Errorf("size open: %w", err)
 	}
+	riskDist, err := dist.Add(buffer)
+	if err != nil {
+		return fmt.Errorf("size open: %w", err)
+	}
 	riskBudget, err := equity.MulRate(act.riskPct)
 	if err != nil {
 		return fmt.Errorf("size open: %w", err)
@@ -230,7 +271,7 @@ func (act *account) sizeOpen(o *order, m *market, reserved num.Money) error {
 		budget func() (num.Money, error)
 		per    num.Price
 	}{
-		{"risk", func() (num.Money, error) { return riskBudget, nil }, dist},
+		{"risk", func() (num.Money, error) { return riskBudget, nil }, riskDist},
 		{"margin", func() (num.Money, error) { return margin.DivRate(m.rules.marginRate) }, o.price},
 		{"notional", func() (num.Money, error) { return act.maxOrderNotional, nil }, o.price},
 	} {
@@ -263,7 +304,7 @@ func (act *account) sizeOpen(o *order, m *market, reserved num.Money) error {
 		return fmt.Errorf("size open: %w", err)
 	}
 	for !units.IsZero() {
-		over, err := act.overBudget(o, m, units, riskBudget, margin)
+		over, err := act.overBudget(o, m, units, riskDist, riskBudget, margin)
 		if err != nil {
 			return fmt.Errorf("size open: %w", err)
 		}
@@ -288,6 +329,13 @@ func (act *account) sizeOpen(o *order, m *market, reserved num.Money) error {
 	if err != nil {
 		return fmt.Errorf("size open: planned risk: %w", err)
 	}
+	if bounded {
+		atBound, err := riskDist.MulQuantity(units, act.currency)
+		if err != nil {
+			return fmt.Errorf("size open: risk at the bound: %w", err)
+		}
+		o.priceBound, o.entryBuffer, o.risk.atBound = bound, buffer, atBound
+	}
 	o.units, o.risk.planned = units, planned
 	return nil
 }
@@ -298,15 +346,11 @@ type sizeLimit struct {
 	units num.Quantity
 }
 
-// overBudget reports whether units, sized for o, plans to lose more than the
-// risk budget at its stop, needs more margin than is available, or exceeds the
-// order notional limit.
-func (act *account) overBudget(o *order, m *market, units num.Quantity, riskBudget, margin num.Money) (bool, error) {
-	dist, _, err := priceDiff(o.price, o.stopLoss)
-	if err != nil {
-		return false, err
-	}
-	risk, err := dist.MulQuantity(units, act.currency)
+// overBudget reports whether units, sized for o, risk more than the risk budget
+// over riskDist (the stop distance plus any entry buffer), need more margin than
+// is available, or exceed the order notional limit.
+func (act *account) overBudget(o *order, m *market, units num.Quantity, riskDist num.Price, riskBudget, margin num.Money) (bool, error) {
+	risk, err := riskDist.MulQuantity(units, act.currency)
 	if err != nil {
 		return false, err
 	}
@@ -356,6 +400,12 @@ func (a *account) applyFill(o *order, p num.Price, at time.Time) error {
 		if pos != nil {
 			return fmt.Errorf("%w: %s is already %s", errPositionExists, o.instrument, pos.direction)
 		}
+		// A broker holds the bound and cancels instead of filling past it.
+		if o.pastBound(p) {
+			o.outsideBound = true
+			return rejected("%w: %s would fill at %s, the bound is %s",
+				errPriceBound, o.instrument, p, o.priceBound)
+		}
 		// Sizing checked the margin when the order was submitted, but a resting
 		// order fills later, after equity may have fallen. The instruction is
 		// never resized: it fills as submitted or is rejected.
@@ -387,7 +437,7 @@ func (a *account) applyFill(o *order, p num.Price, at time.Time) error {
 			return rejected("%w: %s is %s at the fill, the limit is %s",
 				errOrderTooLarge, o.instrument, notional, a.maxOrderNotional)
 		}
-		// Recorded, not admitted on: the fill is never refused for its risk.
+		// Recorded, not admitted on: the price bound above is what limits it.
 		var atFill num.Money // unset without a stop; order.validate requires one
 		if !o.stopLoss.IsZero() {
 			if atFill, err = riskToStop(o.direction, o.units, p, o.stopLoss, a.currency); err != nil {

@@ -1201,3 +1201,51 @@ func TestCloseOf(t *testing.T) {
 	assert.True(t, closeOf(bars, "USDJPY").IsZero())
 	assert.True(t, closeOf(nil, "EURUSD").IsZero())
 }
+
+// A fill past the bound reaches the strategy as a rejection, is journaled with
+// the bound and is counted.
+func TestTrader_OnFrame_AFillPastTheBoundIsReportedAndRecorded(t *testing.T) {
+	captureLogs(t)
+	var buf bytes.Buffer
+	o := marketOpen(long, 110000, 109450)
+	o.Time = testStart
+	br := newBroker("sim", boundedMarkets())
+	br.journal = newJournal(&buf)
+	rec := &eventRecorder{orders: []*order{o}}
+	tr := &trader{broker: br, account: br.addAccount("sim123", usd(10000)), strategy: rec}
+	ctx := context.Background()
+
+	require.NoError(t, tr.onFrame(ctx, frameOf(riskBar(0, 110000, 110000, 110000, 110000))))
+	require.NoError(t, tr.onFrame(ctx, frameOf(riskBar(1, 110021, 110021, 110021, 110021))))
+
+	require.NotEmpty(t, rec.events)
+	last := rec.events[len(rec.events)-1]
+	assert.Equal(t, stateRejected, last.state)
+	assert.Contains(t, last.reason, errPriceBound.Error())
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	require.Len(t, lines, 4)
+	assert.Contains(t, lines[1], `"entry_buffer":"0.0002","price_bound":"1.1002","risk_at_bound":{"amount":"99.9951","currency":"USD"}`)
+	assert.Contains(t, lines[3], `"state":"rejected"`)
+	assert.Contains(t, lines[3], `"price_bound":"1.1002"`)
+	result, err := newResult("x", 2, tr)
+	require.NoError(t, err)
+	assert.Equal(t, 1, result.rejected)
+	assert.Equal(t, 1, result.outsideBound)
+}
+
+// eventRecorder returns its orders once and keeps the events it is told.
+type eventRecorder struct {
+	orders []*order
+	events []feedbackEvent
+}
+
+func (*eventRecorder) name() string { return "events" }
+func (*eventRecorder) init() error  { return nil }
+func (r *eventRecorder) feedback(events []feedbackEvent) {
+	r.events = append(r.events, events...)
+}
+func (r *eventRecorder) onBars(context.Context, []marketdata.Bar) ([]*order, error) {
+	orders := r.orders
+	r.orders = nil
+	return orders, nil
+}

@@ -66,6 +66,9 @@ type journalLine struct {
 	// out, never because it is zero. Planned risk is not a maximum loss.
 	BindingLimit string     `json:"binding_limit,omitempty"` // sized, or rejected by sizing or after it
 	PlannedRisk  *num.Money `json:"planned_risk,omitempty"`  // an open's sized line
+	EntryBuffer  *num.Price `json:"entry_buffer,omitempty"`  // a bounded open's sized line
+	PriceBound   num.Price  `json:"price_bound,omitzero"`    // the sized line, and a rejection for passing it
+	RiskAtBound  *num.Money `json:"risk_at_bound,omitempty"` // a bounded open's sized line
 	RiskAtFill   *num.Money `json:"risk_at_fill,omitempty"`  // an open's filled line
 	OpenOrder    string     `json:"open_order,omitempty"`    // a close's filled line: the id of the open it closed
 	ExcessLoss   *num.Money `json:"excess_loss,omitempty"`   // a close's filled line, only when it lost more than planned
@@ -106,8 +109,15 @@ func (j *journal) record(o *order, e orderEvent) {
 	switch e.state {
 	case stateSized:
 		l.BindingLimit, l.PlannedRisk = o.risk.bindingLimit, knownMoney(o.risk.planned)
+		if !o.priceBound.IsZero() {
+			buffer := o.entryBuffer // zero is a setting, so it is written
+			l.EntryBuffer, l.PriceBound, l.RiskAtBound = &buffer, o.priceBound, knownMoney(o.risk.atBound)
+		}
 	case stateRejected:
 		l.BindingLimit = o.risk.bindingLimit
+		if o.outsideBound {
+			l.PriceBound = o.priceBound
+		}
 	case stateFilled:
 		l.FillPrice = o.fillPrice
 		l.RiskAtFill = knownMoney(o.risk.atFill)

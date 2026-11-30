@@ -1219,3 +1219,88 @@ func TestAccount_ApplyFill_RecordsRiskAndExcessLoss(t *testing.T) {
 		assert.Equal(t, orderRisk{}, c.risk)
 	})
 }
+
+// A market or stop entry of a market with no buffer is refused before sizing; a
+// limit entry needs none.
+func TestAccount_Size_AnUnsetEntryBufferRefusesMarketAndStopEntries(t *testing.T) {
+	captureLogs(t)
+	for _, typ := range []orderType{marketOrder, stopOrder} {
+		act := newAccount("a", usd(10000), boundedMarkets())
+		o := openOrderAt("GBPUSD", long, eurusd1_10)
+		o.orderType = typ
+
+		err := act.size(o, cents(0))
+
+		require.ErrorIs(t, err, errNoEntryBuffer, typ.String())
+		assert.True(t, isRejection(err))
+		assert.Equal(t, stateRejected, o.state)
+		assert.True(t, o.units.IsZero())
+		assert.Empty(t, o.risk.bindingLimit, "refused before sizing")
+	}
+	act := newAccount("a", usd(10000), boundedMarkets())
+	o := openOrderAt("GBPUSD", long, eurusd1_10)
+	o.orderType = limitOrder
+
+	require.NoError(t, act.size(o, cents(0)))
+	assert.Equal(t, o.price, o.priceBound)
+}
+
+// Zero is a setting, not an unset buffer: sized on the stop distance and bound
+// to the sizing price.
+func TestAccount_Size_AnExplicitZeroBufferAllowsNoAdverseMove(t *testing.T) {
+	captureLogs(t)
+	tm := testInstrument("ZERO")
+	zero := num.Price{}
+	tm.bounded, tm.buffer = true, &zero
+	act := newAccount("a", usd(10000), withMarket(t, boundedMarkets(), tm))
+	o := &order{Time: testStart, instrument: "ZERO", direction: long, action: open, orderType: marketOrder,
+		price: px(110000), stopLoss: px(109450)}
+
+	require.NoError(t, act.size(o, cents(0)))
+
+	assert.Equal(t, qty(18181), o.units)
+	assert.Equal(t, px(110000), o.priceBound)
+	assert.False(t, o.pastBound(px(110000)))
+	assert.True(t, o.pastBound(px(110001)))
+}
+
+// The buffer may be wider than the stop distance: the size follows their sum.
+func TestAccount_Size_AStopCloserThanTheBuffer(t *testing.T) {
+	captureLogs(t)
+	act := newAccount("a", usd(10000), boundedMarkets())
+	o := &order{Time: testStart, instrument: "EURUSD", direction: long, action: open, orderType: marketOrder,
+		price: px(110000), stopLoss: px(109995)}
+
+	require.NoError(t, act.size(o, cents(0)))
+
+	assert.Equal(t, qty(400000), o.units, "100 over 0.00005 + 0.00020")
+	assert.Equal(t, num.MustParseMoney("20", usdCurrency), o.risk.planned)
+	assert.Equal(t, num.MustParseMoney("100", usdCurrency), o.risk.atBound)
+}
+
+func TestEntryBound(t *testing.T) {
+	m := boundedMarkets().byKey["EURUSD"]
+	at := func(d direction, price num.Price) *order {
+		return &order{Time: testStart, direction: d, orderType: marketOrder, price: price}
+	}
+
+	_, bound, bounded, err := entryBound(at(long, px(110000)), m)
+	require.NoError(t, err)
+	assert.True(t, bounded)
+	assert.Equal(t, px(110020), bound)
+	_, bound, _, err = entryBound(at(short, px(110000)), m)
+	require.NoError(t, err)
+	assert.Equal(t, px(109980), bound)
+
+	// A short priced at or below the buffer has no bound to give: it is an
+	// error, never an unbounded order.
+	for _, price := range []num.Price{px(20), px(10)} {
+		_, _, _, err = entryBound(at(short, price), m)
+		require.ErrorIs(t, err, errCatalog, price.String())
+		assert.False(t, isRejection(err))
+	}
+
+	_, _, bounded, err = entryBound(at(long, px(110000)), testMarkets().byKey["EURUSD"])
+	require.NoError(t, err)
+	assert.False(t, bounded)
+}

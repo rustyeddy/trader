@@ -88,8 +88,11 @@ type OrderCount struct {
 	Submitted int `json:"submitted"`
 	Filled    int `json:"filled"`
 	Rejected  int `json:"rejected"`
-	Cancelled int `json:"cancelled"`
-	Pending   int `json:"pending"`
+	// OutsideBound is how many of Rejected were opens that would have filled past
+	// their entry price bound.
+	OutsideBound int `json:"rejected_outside_bound"`
+	Cancelled    int `json:"cancelled"`
+	Pending      int `json:"pending"`
 }
 
 // Position is a position still open when the run ended.
@@ -108,7 +111,7 @@ func (r *Result) Summary() Summary {
 		Strategy: x.strategy, Account: runAccount, InitialBalance: num.MustParseMoney(runBalance, usdCurrency),
 		Settings: x.settings,
 		Bars:     x.bars,
-		Orders:   OrderCount{Submitted: x.submitted, Filled: x.filled, Rejected: x.rejected, Cancelled: x.cancelled, Pending: x.pending},
+		Orders:   OrderCount{Submitted: x.submitted, Filled: x.filled, Rejected: x.rejected, OutsideBound: x.outsideBound, Cancelled: x.cancelled, Pending: x.pending},
 		Trades:   x.trades, Wins: x.wins, Losses: x.losses, BreakEven: x.breakEven,
 		Realized: x.realized, Unrealized: x.unrealized, Balance: x.balance, Equity: x.equity,
 		Open: []Position{},

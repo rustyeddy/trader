@@ -36,7 +36,8 @@ type rawMarket struct {
 
 func goodRaw(key string) rawMarket {
 	return rawMarket{key: key, symbol: key, base: "EUR", quote: "USD", settle: "USD", multiplier: rateOne,
-		tick: "0.00001", step: oneUnit, tradable: true, rules: tradingRules{marginRate: rateTwoPercent, minUnits: oneUnit}}
+		tick: "0.00001", step: oneUnit, tradable: true,
+		rules: tradingRules{marginRate: rateTwoPercent, minUnits: oneUnit, unbounded: true}}
 }
 
 func (r rawMarket) config(t *testing.T) marketConfig {
@@ -516,4 +517,49 @@ func TestCatalog_RoundToTicks_LeavesTheBarWithItsRoundedPriceSeriesOnly(t *testi
 
 	err := c.roundToTicks(&marketdata.Series{Instrument: "AUDUSD"})
 	assert.ErrorIs(t, err, errUnknownInstrument)
+}
+
+// An entry buffer is a whole number of ticks within the engine's price bound,
+// zero included; a market cannot both set one and bypass the bound.
+func TestNewCatalog_ChecksTheEntryBuffer(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		buffer    string
+		unbounded bool
+		ok        bool
+	}{
+		{"two pips", "0.0002", false, true},
+		{"zero", "0", false, true},
+		{"one tick", "0.00001", false, true},
+		{"a fraction of a tick", "0.000015", false, false},
+		{"above the largest price", "10000.00001", false, false},
+		{"with a bypass", "0.0002", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := goodRaw("EURUSD")
+			b := num.MustParsePrice(tc.buffer)
+			r.rules.entryBuffer, r.rules.unbounded = &b, tc.unbounded
+
+			_, err := newCatalog(r.config(t))
+
+			if tc.ok {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, errCatalog)
+		})
+	}
+}
+
+// The simulated markets a run trades: EURUSD allows 2 pips, GBPUSD has no
+// buffer yet, and neither bypasses the bound.
+func TestDefaultCatalog_EntryBuffers(t *testing.T) {
+	c := boundedMarkets()
+
+	require.NotNil(t, c.byKey["EURUSD"].rules.entryBuffer)
+	assert.Equal(t, px(20), *c.byKey["EURUSD"].rules.entryBuffer)
+	assert.Nil(t, c.byKey["GBPUSD"].rules.entryBuffer)
+	for _, key := range c.keys() {
+		assert.False(t, c.byKey[key].rules.unbounded, key)
+	}
 }

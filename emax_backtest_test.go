@@ -24,13 +24,19 @@ type emaxRun struct {
 }
 
 // newEMAXRun builds fresh instances: real EMAX(2/4) on a real trader, broker and
-// account.
+// account, on the markets a run trades.
 func newEMAXRun(t *testing.T, balance money) emaxRun {
+	t.Helper()
+	return newEMAXRunOn(t, balance, boundedMarkets())
+}
+
+// newEMAXRunOn is newEMAXRun on markets.
+func newEMAXRunOn(t *testing.T, balance money, markets *catalog) emaxRun {
 	t.Helper()
 	captureLogs(t)
 	e := &emax{tick: px(1), id: "emax", short: 2, long: 4, stopPct: rateOnePercent}
 	require.NoError(t, e.init())
-	br := newBroker("sim", testMarkets())
+	br := newBroker("sim", markets)
 	tr := &trader{broker: br, account: br.addAccount("sim123", balance), strategy: e}
 	return emaxRun{trader: tr, broker: br, account: tr.account, emax: e}
 }
@@ -85,7 +91,8 @@ func TestEMAX_SkipsUnrepresentableStopsWithoutRetrying(t *testing.T) {
 			}
 			prices, err := readBars(strings.NewReader(csv.String()))
 			require.NoError(t, err)
-			r := newEMAXRun(t, usd(10000))
+			// Its bars jump between closes; the entry price bound is not what it tests.
+			r := newEMAXRunOn(t, usd(10000), testMarkets())
 			states := watchEMAX(t, r, seriesBars(context.Background(), *prices))
 			require.Len(t, states, len(tt.closes), "the backtest processes every valid bar")
 			for _, i := range []int{tt.skippedBar, tt.skippedBar + 1} {
@@ -208,14 +215,14 @@ func jan(d int) time.Time { return time.Date(2010, time.January, d, 0, 0, 0, 0, 
 // bars cannot change what the test expects without review.
 var (
 	longEntry = orderResult{id: "sim-1", action: open, direction: long, orderType: marketOrder, state: stateFilled,
-		price: px(110300), stopLoss: px(109197), units: qty(9066), fillPrice: px(110323), at: jan(8)}
+		price: px(110300), stopLoss: px(109197), units: qty(8904), fillPrice: px(110315), at: jan(8)}
 	longStop = orderResult{id: "sim-2", action: close, direction: long, orderType: stopOrder, reason: reasonStopLoss,
 		price: px(109197)}
 	reversalClose = orderResult{id: "sim-3", action: close, orderType: marketOrder, state: stateFilled,
-		price: px(110700), units: qty(9066), fillPrice: px(110687), at: jan(15)}
+		price: px(110700), units: qty(8904), fillPrice: px(110687), at: jan(15)}
 	stopCancelled = withEnd(longStop, stateCancelled, qty(0), 0, jan(15), "position closed")
-	profitTrade   = trade{instrument: "EURUSD", direction: long, units: qty(9066), entryPrice: px(110323), entryTime: jan(8),
-		exitPrice: px(110687), exitTime: jan(15), reason: reasonStrategy, pnl: cents(3300)}
+	profitTrade   = trade{instrument: "EURUSD", direction: long, units: qty(8904), entryPrice: px(110315), entryTime: jan(8),
+		exitPrice: px(110687), exitTime: jan(15), reason: reasonStrategy, pnl: cents(3312)}
 )
 
 // withEnd is an order's result once it has ended.
@@ -242,39 +249,39 @@ var emaxScenarios = []struct {
 		trades:    []trade{profitTrade},
 		completed: []orderResult{longEntry, reversalClose, stopCancelled},
 		waiting: []orderResult{waiting(orderResult{id: "sim-4", action: open, direction: short, orderType: marketOrder,
-			price: px(110450), stopLoss: px(111554), units: qty(9087)}, jan(15))},
-		final: emaxState{balance: cents(1003300), equity: cents(1003300), reserved: cents(20074), signal: short},
+			price: px(110450), stopLoss: px(111554), units: qty(8926)}, jan(15))},
+		final: emaxState{balance: cents(1003312), equity: cents(1003312), reserved: cents(19718), signal: short},
 	},
 	{
 		name: "b1-stop-wick",
-		trades: []trade{{instrument: "EURUSD", direction: long, units: qty(9066), entryPrice: px(110323), entryTime: jan(8),
-			exitPrice: px(109197), exitTime: jan(11), reason: reasonStopLoss, pnl: cents(-10209)}},
-		completed: []orderResult{longEntry, withEnd(longStop, stateFilled, qty(9066), 109197, jan(11), "")},
-		final:     emaxState{balance: cents(989791), equity: cents(989791), signal: long},
+		trades: []trade{{instrument: "EURUSD", direction: long, units: qty(8904), entryPrice: px(110315), entryTime: jan(8),
+			exitPrice: px(109197), exitTime: jan(11), reason: reasonStopLoss, pnl: cents(-9955)}},
+		completed: []orderResult{longEntry, withEnd(longStop, stateFilled, qty(8904), 109197, jan(11), "")},
+		final:     emaxState{balance: cents(990045), equity: cents(990045), signal: long},
 	},
 	{
 		name: "b2-stop-cross",
-		trades: []trade{{instrument: "EURUSD", direction: long, units: qty(9066), entryPrice: px(110323), entryTime: jan(8),
-			exitPrice: px(109197), exitTime: jan(11), reason: reasonStopLoss, pnl: cents(-10209)}},
+		trades: []trade{{instrument: "EURUSD", direction: long, units: qty(8904), entryPrice: px(110315), entryTime: jan(8),
+			exitPrice: px(109197), exitTime: jan(11), reason: reasonStopLoss, pnl: cents(-9955)}},
 		completed: []orderResult{
 			longEntry,
-			withEnd(longStop, stateFilled, qty(9066), 109197, jan(11), ""),
+			withEnd(longStop, stateFilled, qty(8904), 109197, jan(11), ""),
 			{id: "sim-3", action: close, orderType: marketOrder, state: stateRejected, price: px(108700), at: jan(12),
 				why: "no position to close: EURUSD"},
 			{id: "sim-4", action: open, direction: short, orderType: marketOrder, state: stateFilled,
-				price: px(108500), stopLoss: px(109585), units: qty(9122), fillPrice: px(108490), at: jan(13)},
+				price: px(108500), stopLoss: px(109585), units: qty(8959), fillPrice: px(108490), at: jan(13)},
 		},
 		waiting: []orderResult{waiting(orderResult{id: "sim-5", action: close, direction: short, orderType: stopOrder,
 			reason: reasonStopLoss, price: px(109585)}, jan(13))},
-		final: emaxState{balance: cents(989791), unrealized: cents(3557), equity: cents(993348), used: cents(19722), signal: short,
-			position: &position{instrument: "EURUSD", direction: short, units: qty(9122), entryPrice: px(108490), entryTime: jan(13), markPrice: px(108100)}},
+		final: emaxState{balance: cents(990045), unrealized: cents(3494), equity: cents(993539), used: cents(19370), signal: short,
+			position: &position{instrument: "EURUSD", direction: short, units: qty(8959), entryPrice: px(108490), entryTime: jan(13), markPrice: px(108100)}},
 	},
 	{
 		name: "b3-stop-gap",
-		trades: []trade{{instrument: "EURUSD", direction: long, units: qty(9066), entryPrice: px(110323), entryTime: jan(8),
-			exitPrice: px(108900), exitTime: jan(11), reason: reasonStopLoss, pnl: cents(-12901)}},
-		completed: []orderResult{longEntry, withEnd(longStop, stateFilled, qty(9066), 108900, jan(11), "")},
-		final:     emaxState{balance: cents(987099), equity: cents(987099), signal: long},
+		trades: []trade{{instrument: "EURUSD", direction: long, units: qty(8904), entryPrice: px(110315), entryTime: jan(8),
+			exitPrice: px(108900), exitTime: jan(11), reason: reasonStopLoss, pnl: cents(-12600)}},
+		completed: []orderResult{longEntry, withEnd(longStop, stateFilled, qty(8904), 108900, jan(11), "")},
+		final:     emaxState{balance: cents(987400), equity: cents(987400), signal: long},
 	},
 	{
 		name:   "c-reversal",
@@ -282,24 +289,24 @@ var emaxScenarios = []struct {
 		completed: []orderResult{
 			longEntry, reversalClose, stopCancelled,
 			{id: "sim-4", action: open, direction: short, orderType: marketOrder, state: stateFilled,
-				price: px(110450), stopLoss: px(111554), units: qty(9087), fillPrice: px(110437), at: jan(18)},
+				price: px(110450), stopLoss: px(111554), units: qty(8926), fillPrice: px(110437), at: jan(18)},
 		},
 		waiting: []orderResult{waiting(orderResult{id: "sim-5", action: close, direction: short, orderType: stopOrder,
 			reason: reasonStopLoss, price: px(111554)}, jan(18))},
-		final: emaxState{balance: cents(1003300), unrealized: cents(4243), equity: cents(1007543), used: cents(19986), signal: short,
-			position: &position{instrument: "EURUSD", direction: short, units: qty(9087), entryPrice: px(110437), entryTime: jan(18), markPrice: px(109970)}},
+		final: emaxState{balance: cents(1003312), unrealized: cents(4168), equity: cents(1007480), used: cents(19632), signal: short,
+			position: &position{instrument: "EURUSD", direction: short, units: qty(8926), entryPrice: px(110437), entryTime: jan(18), markPrice: px(109970)}},
 	},
 	{
 		name: "d-short-stop",
-		trades: []trade{{instrument: "EURUSD", direction: short, units: qty(9115), entryPrice: px(109680), entryTime: jan(8),
-			exitPrice: px(110797), exitTime: jan(11), reason: reasonStopLoss, pnl: cents(-10182)}},
+		trades: []trade{{instrument: "EURUSD", direction: short, units: qty(8952), entryPrice: px(109680), entryTime: jan(8),
+			exitPrice: px(110797), exitTime: jan(11), reason: reasonStopLoss, pnl: cents(-10000)}},
 		completed: []orderResult{
 			{id: "sim-1", action: open, direction: short, orderType: marketOrder, state: stateFilled,
-				price: px(109700), stopLoss: px(110797), units: qty(9115), fillPrice: px(109680), at: jan(8)},
+				price: px(109700), stopLoss: px(110797), units: qty(8952), fillPrice: px(109680), at: jan(8)},
 			{id: "sim-2", action: close, direction: short, orderType: stopOrder, reason: reasonStopLoss, state: stateFilled,
-				price: px(110797), units: qty(9115), fillPrice: px(110797), at: jan(11)},
+				price: px(110797), units: qty(8952), fillPrice: px(110797), at: jan(11)},
 		},
-		final: emaxState{balance: cents(989818), equity: cents(989818), signal: short},
+		final: emaxState{balance: cents(990000), equity: cents(990000), signal: short},
 	},
 }
 
@@ -345,7 +352,7 @@ func TestEMAXBacktest_RepeatsExactlyFromFreshInstances(t *testing.T) {
 // With one cent the risk budget sizes every open to zero units, so EMAX's opens
 // never reach the broker's queue. Its close does, and is rejected at the fill,
 // so each refusal is kept in exactly one place. Worked by hand: the budget is
-// $0.0001 against a stop 1103 or 1104 points away.
+// $0.0001 against a stop 1103 or 1104 points away, plus the 20 of the buffer.
 func TestEMAXBacktest_OpensRefusedAtSizingStayWithTheTrader(t *testing.T) {
 	r := runEMAXWithBalance(t, "a-reversal-exit", cents(1))
 
@@ -386,15 +393,15 @@ func TestEMAXBacktest_BarsCanBeWrappedToWatchStateBetweenBars(t *testing.T) {
 // reversalBarStates is the bars scenarios A and C share, through the close's fill on
 // the 15th, from emax-validation.org. The money here is worked by hand from the
 // rules, independently of the page's generated end state: unrealized is (close -
-// 1.10323) * 9066 floored to the cent, used margin is 9066 * close * 2% rounded up,
+// 1.10315) * 8904 floored to the cent, used margin is 8904 * close * 2% rounded up,
 // and reserved margin is units * signal close * 2% rounded up.
 func reversalBarStates() []barState {
 	holding := func(markN int64, unrealizedN int64, usedN int64) emaxState {
 		mark, unrealized, used := px(markN), cents(unrealizedN), cents(usedN)
 		return emaxState{balance: cents(1000000), unrealized: unrealized, equity: madd(cents(1000000), unrealized), used: used, signal: long,
-			position: &position{instrument: "EURUSD", direction: long, units: qty(9066), entryPrice: px(110323), entryTime: jan(8), markPrice: mark}}
+			position: &position{instrument: "EURUSD", direction: long, units: qty(8904), entryPrice: px(110315), entryTime: jan(8), markPrice: mark}}
 	}
-	afterCrossover := holding(110700, 3417, 20073)
+	afterCrossover := holding(110700, 3428, 19714)
 	afterCrossover.signal, afterCrossover.pending = noDirection, short
 
 	flat := emaxState{balance: cents(1000000), equity: cents(1000000)}
@@ -404,19 +411,19 @@ func reversalBarStates() []barState {
 		{at: jan(6), state: flat},
 		// First warm bar, EMA(2) above EMA(4): the long is sized from this close.
 		{at: jan(7), waiting: []string{"sim-1"},
-			state: emaxState{balance: cents(1000000), equity: cents(1000000), reserved: cents(20000), signal: long}},
+			state: emaxState{balance: cents(1000000), equity: cents(1000000), reserved: cents(19643), signal: long}},
 		// Fills at this bar's open and places its stop.
-		{at: jan(8), waiting: []string{"sim-2"}, completed: []string{"sim-1"}, state: holding(110600, 2511, 20054)},
+		{at: jan(8), waiting: []string{"sim-2"}, completed: []string{"sim-1"}, state: holding(110600, 2537, 19696)},
 		// The low is one point above the stop: still open.
-		{at: jan(11), waiting: []string{"sim-2"}, completed: []string{"sim-1"}, state: holding(110950, 5684, 20118)},
-		{at: jan(12), waiting: []string{"sim-2"}, completed: []string{"sim-1"}, state: holding(111250, 8404, 20172)},
-		{at: jan(13), waiting: []string{"sim-2"}, completed: []string{"sim-1"}, state: holding(111700, 12483, 20254)},
+		{at: jan(11), waiting: []string{"sim-2"}, completed: []string{"sim-1"}, state: holding(110950, 5654, 19758)},
+		{at: jan(12), waiting: []string{"sim-2"}, completed: []string{"sim-1"}, state: holding(111250, 8325, 19812)},
+		{at: jan(13), waiting: []string{"sim-2"}, completed: []string{"sim-1"}, state: holding(111700, 12332, 19892)},
 		// Bearish crossover: the close is only submitted, and the long stays open.
 		{at: jan(14), waiting: []string{"sim-2", "sim-3"}, completed: []string{"sim-1"}, state: afterCrossover},
 		// The close fills at the open and cancels the stop, so sim-3 ends before
 		// sim-2. The short is sized from the new balance and left waiting.
 		{at: jan(15), waiting: []string{"sim-4"}, completed: []string{"sim-1", "sim-3", "sim-2"},
-			state: emaxState{balance: cents(1003300), equity: cents(1003300), reserved: cents(20074), signal: short}},
+			state: emaxState{balance: cents(1003312), equity: cents(1003312), reserved: cents(19718), signal: short}},
 	}
 }
 
@@ -509,15 +516,15 @@ func TestEMAXBacktest_ScenarioAEMAs(t *testing.T) {
 }
 
 // The closed-trade record, the orders behind it and the account agree, each read
-// from its own place. The expected P/L is 364 points * 9066 units = $33.00024,
-// floored to $33.00; it is not derived from the balance.
+// from its own place. The expected P/L is 372 points * 8904 units = $33.12288,
+// floored to $33.12; it is not derived from the balance.
 func TestEMAXBacktest_ScenarioATradeAgreesWithOrdersAndAccount(t *testing.T) {
 	r := runEMAX(t, "a-reversal-exit")
 
 	require.Len(t, r.account.trades, 1)
 	tr := r.account.trades[0]
-	assert.Equal(t, num.MustParseMoney("33.00024", usdCurrency), tr.pnl, "exact; floored to $33.00 only when printed")
-	assert.Equal(t, cents(3300), presentFloor(tr.pnl))
+	assert.Equal(t, num.MustParseMoney("33.12288", usdCurrency), tr.pnl, "exact; floored to $33.12 only when printed")
+	assert.Equal(t, cents(3312), presentFloor(tr.pnl))
 	assert.Equal(t, madd(usd(10000), tr.pnl), r.account.balance)
 
 	require.Len(t, r.broker.completed, 3)
@@ -540,7 +547,7 @@ func TestEMAXBacktest_ScenarioAFixtureHoldsItsBoundaries(t *testing.T) {
 	require.Len(t, prices.Bars, 10)
 
 	assert.Equal(t, px(110300), prices.Bars[3].OHLC().Close, "signal close")
-	assert.Equal(t, px(110323), prices.Bars[4].OHLC().Open, "entry open")
+	assert.Equal(t, px(110315), prices.Bars[4].OHLC().Open, "entry open")
 	assert.Equal(t, px(109197+1), prices.Bars[5].OHLC().Low, "one point above the stop")
 	for i, b := range prices.Bars[4:] {
 		priceGreater(t, b.OHLC().Low, px(109197), "bar %d stays above the stop", i+4)
@@ -548,9 +555,9 @@ func TestEMAXBacktest_ScenarioAFixtureHoldsItsBoundaries(t *testing.T) {
 }
 
 // entryBarStates is the bars the stop-out scenarios share, through the long's fill
-// on the 8th. Unrealized is 277 points * 9066 units = $25.11282, floored; used
-// margin is 9066 * 1.106 * 2% = $200.53992, rounded up; the reserve on the 7th is
-// 9066 * 1.103 * 2% = $199.99596, rounded up.
+// on the 8th. Unrealized is 285 points * 8904 units = $25.3764, floored; used
+// margin is 8904 * 1.106 * 2% = $196.95648, rounded up; the reserve on the 7th is
+// 8904 * 1.103 * 2% = $196.42224, rounded up.
 func entryBarStates() []barState {
 	flat := emaxState{balance: cents(1000000), equity: cents(1000000)}
 	return []barState{
@@ -558,10 +565,10 @@ func entryBarStates() []barState {
 		{at: jan(5), state: flat},
 		{at: jan(6), state: flat},
 		{at: jan(7), waiting: []string{"sim-1"},
-			state: emaxState{balance: cents(1000000), equity: cents(1000000), reserved: cents(20000), signal: long}},
+			state: emaxState{balance: cents(1000000), equity: cents(1000000), reserved: cents(19643), signal: long}},
 		{at: jan(8), waiting: []string{"sim-2"}, completed: []string{"sim-1"},
-			state: emaxState{balance: cents(1000000), unrealized: cents(2511), equity: cents(1002511), used: cents(20054), signal: long,
-				position: &position{instrument: "EURUSD", direction: long, units: qty(9066), entryPrice: px(110323), entryTime: jan(8), markPrice: px(110600)}}},
+			state: emaxState{balance: cents(1000000), unrealized: cents(2537), equity: cents(1002537), used: cents(19696), signal: long,
+				position: &position{instrument: "EURUSD", direction: long, units: qty(8904), entryPrice: px(110315), entryTime: jan(8), markPrice: px(110600)}}},
 	}
 }
 
@@ -579,13 +586,13 @@ func TestEMAXBacktest_StopOutWithoutACrossoverStaysFlatBarByBar(t *testing.T) {
 		after []barState
 	}{
 		{"b1-stop-wick", []barState{
-			{at: jan(11), completed: completed, state: stopped(cents(989791))},
-			{at: jan(12), completed: completed, state: stopped(cents(989791))},
-			{at: jan(13), completed: completed, state: stopped(cents(989791))},
+			{at: jan(11), completed: completed, state: stopped(cents(990045))},
+			{at: jan(12), completed: completed, state: stopped(cents(990045))},
+			{at: jan(13), completed: completed, state: stopped(cents(990045))},
 		}},
 		{"b3-stop-gap", []barState{
-			{at: jan(11), completed: completed, state: stopped(cents(987099))},
-			{at: jan(12), completed: completed, state: stopped(cents(987099))},
+			{at: jan(11), completed: completed, state: stopped(cents(987400))},
+			{at: jan(12), completed: completed, state: stopped(cents(987400))},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -601,25 +608,26 @@ func TestEMAXBacktest_StopOutWithoutACrossoverStaysFlatBarByBar(t *testing.T) {
 // The stop fills in the bar's range, then EMAX sees the same bar's crossover and
 // asks to close a position that is already gone. The rejection is expected and the
 // run continues: the short follows, sized from the balance after the loss. Worked by
-// hand: $98.9791 / 0.01085 is 9122 units; the reserve is 9122 * 1.085 * 2% = $197.9474;
-// on the 13th unrealized is 190 points * 9122 = $17.3318 and margin 9122 * 1.083 * 2%
-// = $197.58252; on the 14th they are 390 points = $35.5758 and $197.21764.
+// hand: $99.0045 / (0.01085 + 0.0002) is 8959 units; the reserve is 8959 * 1.085 * 2%
+// = $194.4103; on the 13th unrealized is 190 points * 8959 = $17.0221 and margin
+// 8959 * 1.083 * 2% = $194.05194; on the 14th they are 390 points = $34.9401 and
+// $193.69358.
 func TestEMAXBacktest_ScenarioB2StopThenRejectedCloseThenShortBarByBar(t *testing.T) {
 	r := newEMAXRun(t, usd(10000))
 	states := watchEMAX(t, r, scenarioBars(t, "b2-stop-cross"))
 
 	holdingShort := func(markN int64, unrealizedN int64, usedN int64) emaxState {
 		mark, unrealized, used := px(markN), cents(unrealizedN), cents(usedN)
-		return emaxState{balance: cents(989791), unrealized: unrealized, equity: madd(cents(989791), unrealized), used: used, signal: short,
-			position: &position{instrument: "EURUSD", direction: short, units: qty(9122), entryPrice: px(108490), entryTime: jan(13), markPrice: mark}}
+		return emaxState{balance: cents(990045), unrealized: unrealized, equity: madd(cents(990045), unrealized), used: used, signal: short,
+			position: &position{instrument: "EURUSD", direction: short, units: qty(8959), entryPrice: px(108490), entryTime: jan(13), markPrice: mark}}
 	}
 	assert.Equal(t, slices.Concat(entryBarStates(), []barState{
 		{at: jan(11), waiting: []string{"sim-3"}, completed: []string{"sim-1", "sim-2"},
-			state: emaxState{balance: cents(989791), equity: cents(989791), pending: short}},
+			state: emaxState{balance: cents(990045), equity: cents(990045), pending: short}},
 		{at: jan(12), waiting: []string{"sim-4"}, completed: []string{"sim-1", "sim-2", "sim-3"},
-			state: emaxState{balance: cents(989791), equity: cents(989791), reserved: cents(19795), signal: short}},
-		{at: jan(13), waiting: []string{"sim-5"}, completed: []string{"sim-1", "sim-2", "sim-3", "sim-4"}, state: holdingShort(108300, 1733, 19759)},
-		{at: jan(14), waiting: []string{"sim-5"}, completed: []string{"sim-1", "sim-2", "sim-3", "sim-4"}, state: holdingShort(108100, 3557, 19722)},
+			state: emaxState{balance: cents(990045), equity: cents(990045), reserved: cents(19442), signal: short}},
+		{at: jan(13), waiting: []string{"sim-5"}, completed: []string{"sim-1", "sim-2", "sim-3", "sim-4"}, state: holdingShort(108300, 1702, 19406)},
+		{at: jan(14), waiting: []string{"sim-5"}, completed: []string{"sim-1", "sim-2", "sim-3", "sim-4"}, state: holdingShort(108100, 3494, 19370)},
 	}), states)
 
 	assert.Empty(t, r.trader.rejected, "the close was refused at the fill, so the broker keeps it")
@@ -716,21 +724,23 @@ func TestEMAXBacktest_StopOutOrderHistories(t *testing.T) {
 }
 
 // Each loss is calculated from its fill, then compared with the trade, its orders and
-// the balance: cents(-1126) points * 9066 units = -$102.08316, floored to -$102.09, -1423
-// points * 9066 units = -$129.00918, floored to -$129.01, and D's short, 1.09680 -
-// 1.10797 = -1117 points * 9115 units = -$101.81455, floored to -$101.82. 1% is planned
-// risk, not a cap: the budget is $100.00 and every loss is larger, because the entry
-// was past the signal close and, in B3, the stop filled at the gap's open.
+// the balance: -1118 points * 8904 units = -$99.54672, floored to -$99.55, -1415
+// points * 8904 units = -$125.9916, floored to -$126.00, and D's short, 1.09680 -
+// 1.10797 = -1117 points * 8952 units = -$99.99384, floored to -$100.00. Every loss
+// is larger than planned, because the entry was past the signal close. The entry
+// bound keeps it within the 1% budget of $100 (#746), except in B3, where the stop
+// filled at the gap's open: the bound is not a maximum loss.
 func TestEMAXBacktest_StopLossIsExactAndExceedsThePlannedRisk(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		exit price
-		pnl  money
+		name   string
+		exit   price
+		pnl    money
+		gapped bool // past the stop, so beyond the budget
 	}{
-		{"b1-stop-wick", px(109197), cents(-10209)},
-		{"b2-stop-cross", px(109197), cents(-10209)},
-		{"b3-stop-gap", px(108900), cents(-12901)},
-		{"d-short-stop", px(110797), cents(-10182)},
+		{"b1-stop-wick", px(109197), cents(-9955), false},
+		{"b2-stop-cross", px(109197), cents(-9955), false},
+		{"b3-stop-gap", px(108900), cents(-12600), true},
+		{"d-short-stop", px(110797), cents(-10000), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := runEMAX(t, tc.name)
@@ -739,9 +749,10 @@ func TestEMAXBacktest_StopLossIsExactAndExceedsThePlannedRisk(t *testing.T) {
 			tr := r.account.trades[0]
 			assert.Equal(t, tc.pnl, presentFloor(tr.pnl))
 			assert.Equal(t, madd(usd(10000), tr.pnl), r.account.balance)
-			assert.Negative(t, must1(tr.pnl.Cmp(mneg(usd(100)))), "worse than the 1% budget")
+			assert.Equal(t, tc.gapped, must1(tr.pnl.Cmp(mneg(usd(100)))) < 0, "beyond the 1%% budget only past the stop: %s", tr.pnl)
 
 			entry, stop := r.broker.completed[0], r.broker.completed[1]
+			assert.Negative(t, must1(tr.pnl.Cmp(mneg(entry.risk.planned))), "worse than planned")
 			assert.Equal(t, reasonStopLoss, tr.reason)
 			assert.Equal(t, reasonStopLoss, stop.reason)
 			assert.Equal(t, stateFilled, stop.state)
@@ -803,24 +814,24 @@ func TestEMAXBacktest_StopOutFixturesHoldTheirBoundaries(t *testing.T) {
 
 // Scenario C is scenario A with two more bars, so the reversal plays out in full: flat
 // on the 15th, short from the 18th, and never both. The short is sized from the balance
-// after the close: $100.33 / 0.01104 is 9087 units, where the $100.00 from before it
-// would give 9057. It fills at the open, which is not the signal close. Worked by hand:
-// on the 18th unrealized is 217 points * 9087 = $19.71879 and margin 9087 * 1.1022 * 2%
-// = $200.313828; on the 19th they are 467 points = $42.43629 and $199.859478. The data
-// ends with the short open and its stop resting: nothing closes it.
+// after the close: $100.3312 / (0.01104 + 0.0002) is 8926 units, where the $100.00 from
+// before it would give 8896. It fills at the open, which is not the signal close. Worked
+// by hand: on the 18th unrealized is 217 points * 8926 = $19.36942 and margin 8926 *
+// 1.1022 * 2% = $196.764744; on the 19th they are 467 points = $41.68442 and
+// $196.318444. The data ends with the short open and its stop resting: nothing closes it.
 func TestEMAXBacktest_ScenarioCFullReversalBarByBar(t *testing.T) {
 	r := newEMAXRun(t, usd(10000))
 	states := watchEMAX(t, r, scenarioBars(t, "c-reversal"))
 
 	holdingShort := func(markN int64, unrealizedN int64, usedN int64) emaxState {
 		mark, unrealized, used := px(markN), cents(unrealizedN), cents(usedN)
-		return emaxState{balance: cents(1003300), unrealized: unrealized, equity: madd(cents(1003300), unrealized), used: used, signal: short,
-			position: &position{instrument: "EURUSD", direction: short, units: qty(9087), entryPrice: px(110437), entryTime: jan(18), markPrice: mark}}
+		return emaxState{balance: cents(1003312), unrealized: unrealized, equity: madd(cents(1003312), unrealized), used: used, signal: short,
+			position: &position{instrument: "EURUSD", direction: short, units: qty(8926), entryPrice: px(110437), entryTime: jan(18), markPrice: mark}}
 	}
 	completed := []string{"sim-1", "sim-3", "sim-2", "sim-4"}
 	assert.Equal(t, slices.Concat(reversalBarStates(), []barState{
-		{at: jan(18), waiting: []string{"sim-5"}, completed: completed, state: holdingShort(110220, 1971, 20032)},
-		{at: jan(19), waiting: []string{"sim-5"}, completed: completed, state: holdingShort(109970, 4243, 19986)},
+		{at: jan(18), waiting: []string{"sim-5"}, completed: completed, state: holdingShort(110220, 1936, 19677)},
+		{at: jan(19), waiting: []string{"sim-5"}, completed: completed, state: holdingShort(109970, 4168, 19632)},
 	}), states)
 	assert.Len(t, r.account.trades, 1, "the open short is not a trade yet")
 }
@@ -839,15 +850,16 @@ func TestEMAXBacktest_ScenarioCOrderHistories(t *testing.T) {
 // trend. The bars follow scenario C through the crossover on the 14th, then jump back
 // up, so the EMAs have crossed back by the time the short is emitted on the 15th. The
 // short still goes in, and the bar it fills on reverses it again: a round trip the
-// trend never asked for, which costs -$4.48 here. They are Go bars, not a scenario on
+// trend never asked for, which costs -$4.40 here. They are Go bars, not a scenario on
 // the page, because only this behavior needs them.
 //
-// Worked by hand. On the 15th the EMAs are about 1.11655 and 1.11396. The short: $100.33
-// / 0.0112 is 8958 units, reserve 8958 * 1.12 * 2% = $200.6592. On the 18th unrealized is
-// -40 points * 8958 = -$3.5832, floored, and margin 8958 * 1.1205 * 2% = $200.74878. On
-// the 19th it closes at -50 points * 8958 = -$4.479, floored. The long: $100.2852 /
-// 0.01121 is 8946 units, reserve 8946 * 1.121 * 2% = $200.56932. On the 20th unrealized
-// is 60 points * 8946 = $5.3676 and margin 8946 * 1.1218 * 2% = $200.712456.
+// Worked by hand. On the 15th the EMAs are about 1.11655 and 1.11396. The short:
+// $100.3312 / (0.0112 + 0.0002) is 8800 units, reserve 8800 * 1.12 * 2% = $197.12. On
+// the 18th unrealized is -40 points * 8800 = -$3.52 and margin 8800 * 1.1205 * 2% =
+// $197.208. On the 19th it closes at -50 points * 8800 = -$4.40. The long: $100.2872 /
+// (0.01121 + 0.0002) is 8789 units, reserve 8789 * 1.121 * 2% = $197.04938. Its fill on
+// the 20th is exactly at the bound, 1.12100 + 0.00020. Unrealized is then 60 points *
+// 8789 = $5.2734 and margin 8789 * 1.1218 * 2% = $197.190004.
 func TestEMAXBacktest_PendingOpenIgnoresATrendThatCrossedBack(t *testing.T) {
 	r := newEMAXRun(t, usd(10000))
 	prices := scenarioPrices(t, "c-reversal")
@@ -876,45 +888,46 @@ func TestEMAXBacktest_PendingOpenIgnoresATrendThatCrossedBack(t *testing.T) {
 
 	assert.Equal(t, []barState{
 		{at: jan(15), waiting: []string{"sim-4"}, completed: []string{"sim-1", "sim-3", "sim-2"},
-			state: emaxState{balance: cents(1003300), equity: cents(1003300), reserved: cents(20066), signal: short}},
+			state: emaxState{balance: cents(1003312), equity: cents(1003312), reserved: cents(19712), signal: short}},
 		{at: jan(18), waiting: []string{"sim-5", "sim-6"}, completed: []string{"sim-1", "sim-3", "sim-2", "sim-4"},
-			state: emaxState{balance: cents(1003300), unrealized: cents(-359), equity: cents(1002941), used: cents(20075), pending: long,
-				position: &position{instrument: "EURUSD", direction: short, units: qty(8958), entryPrice: px(112010), entryTime: jan(18), markPrice: px(112050)}}},
+			state: emaxState{balance: cents(1003312), unrealized: cents(-352), equity: cents(1002960), used: cents(19721), pending: long,
+				position: &position{instrument: "EURUSD", direction: short, units: qty(8800), entryPrice: px(112010), entryTime: jan(18), markPrice: px(112050)}}},
 		{at: jan(19), waiting: []string{"sim-7"}, completed: []string{"sim-1", "sim-3", "sim-2", "sim-4", "sim-6", "sim-5"},
-			state: emaxState{balance: cents(1002852), equity: cents(1002852), reserved: cents(20057), signal: long}},
+			state: emaxState{balance: cents(1002872), equity: cents(1002872), reserved: cents(19705), signal: long}},
 		{at: jan(20), waiting: []string{"sim-8"}, completed: []string{"sim-1", "sim-3", "sim-2", "sim-4", "sim-6", "sim-5", "sim-7"},
-			state: emaxState{balance: cents(1002852), unrealized: cents(536), equity: cents(1003388), used: cents(20072), signal: long,
-				position: &position{instrument: "EURUSD", direction: long, units: qty(8946), entryPrice: px(112120), entryTime: jan(20), markPrice: px(112180)}}},
+			state: emaxState{balance: cents(1002872), unrealized: cents(527), equity: cents(1003399), used: cents(19720), signal: long,
+				position: &position{instrument: "EURUSD", direction: long, units: qty(8789), entryPrice: px(112120), entryTime: jan(20), markPrice: px(112180)}}},
 	}, states[9:])
 
 	assert.Equal(t, []trade{
 		profitTrade,
-		{instrument: "EURUSD", direction: short, units: qty(8958), entryPrice: px(112010), entryTime: jan(18),
-			exitPrice: px(112060), exitTime: jan(19), reason: reasonStrategy, pnl: cents(-448)},
+		{instrument: "EURUSD", direction: short, units: qty(8800), entryPrice: px(112010), entryTime: jan(18),
+			exitPrice: px(112060), exitTime: jan(19), reason: reasonStrategy, pnl: cents(-440)},
 	}, presentTrades(r.account.trades))
 }
 
 // The short's stop is above it, so the high is what fires it, and the fill is the stop
 // price: not the high, and not the close far below. Afterwards EMAX's signal state still
-// says short (rule 11), so it stays flat. Worked by hand: $100.00 / 0.01097 is 9115
-// units, reserve 9115 * 1.097 * 2% = $199.9831; on the 8th unrealized is 280 points *
-// 9115 = $25.522 and margin 9115 * 1.094 * 2% = $199.4362.
+// says short (rule 11), so it stays flat. Worked by hand: $100.00 / (0.01097 + 0.0002)
+// is 8952 units, reserve 8952 * 1.097 * 2% = $196.40688. The entry fills exactly at its
+// bound, 1.09700 - 0.00020. On the 8th unrealized is 280 points * 8952 = $25.0656 and
+// margin 8952 * 1.094 * 2% = $195.86976.
 func TestEMAXBacktest_ScenarioDShortStoppedByTheHighBarByBar(t *testing.T) {
 	r := newEMAXRun(t, usd(10000))
 	states := watchEMAX(t, r, scenarioBars(t, "d-short-stop"))
 
 	flat := emaxState{balance: cents(1000000), equity: cents(1000000)}
-	stopped := emaxState{balance: cents(989818), equity: cents(989818), signal: short}
+	stopped := emaxState{balance: cents(990000), equity: cents(990000), signal: short}
 	completed := []string{"sim-1", "sim-2"}
 	assert.Equal(t, []barState{
 		{at: jan(4), state: flat},
 		{at: jan(5), state: flat},
 		{at: jan(6), state: flat},
 		{at: jan(7), waiting: []string{"sim-1"},
-			state: emaxState{balance: cents(1000000), equity: cents(1000000), reserved: cents(19999), signal: short}},
+			state: emaxState{balance: cents(1000000), equity: cents(1000000), reserved: cents(19641), signal: short}},
 		{at: jan(8), waiting: []string{"sim-2"}, completed: []string{"sim-1"},
-			state: emaxState{balance: cents(1000000), unrealized: cents(2552), equity: cents(1002552), used: cents(19944), signal: short,
-				position: &position{instrument: "EURUSD", direction: short, units: qty(9115), entryPrice: px(109680), entryTime: jan(8), markPrice: px(109400)}}},
+			state: emaxState{balance: cents(1000000), unrealized: cents(2506), equity: cents(1002506), used: cents(19587), signal: short,
+				position: &position{instrument: "EURUSD", direction: short, units: qty(8952), entryPrice: px(109680), entryTime: jan(8), markPrice: px(109400)}}},
 		{at: jan(11), completed: completed, state: stopped},
 		{at: jan(12), completed: completed, state: stopped},
 	}, states)
@@ -1026,7 +1039,7 @@ func TestEMAXBacktest_RealizedPnLReconcilesFromTheFills(t *testing.T) {
 
 // What is still open is valued from the position and the last bar alone, and equity
 // is the balance plus it. B2 and C end short with a profit that is not whole cents, 390
-// points * 9122 = 3557.58 cents and 467 points * 9087 = 4243.629, so the floor goes
+// points * 8959 = 3494.01 cents and 467 points * 8926 = 4168.442, so the floor goes
 // against the account. Reserved margin is the waiting opens' margin at their
 // reference prices.
 func TestEMAXBacktest_OpenPositionReconcilesAtTheLastMark(t *testing.T) {

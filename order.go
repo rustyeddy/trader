@@ -102,6 +102,10 @@ type orderRisk struct {
 	// planned is the planned risk of a sized open: its units times the distance
 	// from the price it was sized from to its stop.
 	planned num.Money
+	// atBound is a sized open's risk at its price bound: its units times the
+	// distance from the sizing price to the stop plus the entry buffer, the most
+	// an accepted fill can have at risk to that stop. Unset without a bound.
+	atBound num.Money
 	// atFill is a filled open's risk at fill: its units times the distance from
 	// the fill price to its stop on the losing side, zero when it filled at or
 	// beyond the stop.
@@ -138,6 +142,15 @@ type order struct {
 	// ratcheting toward profit and never back. 0 is a fixed stop.
 	// On the broker's stop order it is the distance the stop keeps.
 	trail num.Price
+
+	// priceBound is the worst price a sized open may fill at: its sizing price
+	// moved against it by entryBuffer (zero for a limit entry, whose bound is its
+	// own price). Sizing sets both; a worse fill is rejected. A zero priceBound is
+	// no bound, as on every order that is not a sized open of a bounded market.
+	priceBound  num.Price
+	entryBuffer num.Price
+	// outsideBound records that the open was rejected for filling past priceBound.
+	outsideBound bool
 
 	// risk is what sizing and the fill found out about the order's risk. It is
 	// kept for the journal and decides nothing.
@@ -328,6 +341,19 @@ func (o *order) validate() error {
 		return fmt.Errorf("%w: unknown action %d", errInvalidOrder, o.action)
 	}
 	return nil
+}
+
+// pastBound reports whether p is a worse entry price than the order's bound
+// allows: above it for a long, below it for a short. An order with no bound
+// accepts any price.
+func (o *order) pastBound(p num.Price) bool {
+	if o.priceBound.IsZero() {
+		return false
+	}
+	if o.direction == long {
+		return p.Cmp(o.priceBound) > 0
+	}
+	return p.Cmp(o.priceBound) < 0
 }
 
 // beyond reports whether p lies past the order's entry price on its losing

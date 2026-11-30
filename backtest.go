@@ -120,6 +120,7 @@ type result struct {
 	settings Settings // what the run was sized and admitted under (RunSeriesWith)
 
 	submitted, filled, rejected, cancelled, pending int
+	outsideBound                                    int // of rejected, for the entry price bound
 	trades, wins, losses, breakEven                 int
 
 	// The money is exact; it is floored to cents only in write (ADR-086).
@@ -166,6 +167,9 @@ func newResult(scenario string, bars int, tr *trader) (*result, error) {
 			r.filled++
 		case stateRejected:
 			r.rejected++
+			if o.outsideBound {
+				r.outsideBound++
+			}
 		case stateCancelled:
 			r.cancelled++
 		}
