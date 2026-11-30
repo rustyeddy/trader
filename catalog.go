@@ -359,15 +359,16 @@ func defaultCatalog() (*catalog, error) {
 		return marketConfig{key: key, instrument: ins, listing: listing,
 			rules: tradingRules{marginRate: margin, minUnits: oneUnit, entryBuffer: entryBuffer}}, nil
 	}
-	// 2 pips: the owner's initial research setting (#746), not a measured optimum.
-	// GBPUSD has none until the owner sets one, so its market and stop entries are
-	// refused.
+	// The owner's choice (#754): small buffers that cover about 99% of hourly
+	// opens, so an entry that fills across a weekend gap is usually rejected.
+	// EURUSD 2 pips, GBPUSD 3 pips.
 	eurBuffer := num.MustParsePrice("0.0002")
 	eur, err := pair("EUR", "USD", rateTwoPercent, &eurBuffer)
 	if err != nil {
 		return nil, err
 	}
-	gbp, err := pair("GBP", "USD", rateFivePercent, nil)
+	gbpBuffer := num.MustParsePrice("0.0003")
+	gbp, err := pair("GBP", "USD", rateFivePercent, &gbpBuffer)
 	if err != nil {
 		return nil, err
 	}

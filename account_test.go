@@ -1224,8 +1224,13 @@ func TestAccount_ApplyFill_RecordsRiskAndExcessLoss(t *testing.T) {
 // limit entry needs none.
 func TestAccount_Size_AnUnsetEntryBufferRefusesMarketAndStopEntries(t *testing.T) {
 	captureLogs(t)
+	unset := func() *catalog {
+		c := boundedMarkets()
+		c.byKey["GBPUSD"].rules.entryBuffer = nil
+		return c
+	}
 	for _, typ := range []orderType{marketOrder, stopOrder} {
-		act := newAccount("a", usd(10000), boundedMarkets())
+		act := newAccount("a", usd(10000), unset())
 		o := openOrderAt("GBPUSD", long, eurusd1_10)
 		o.orderType = typ
 
@@ -1237,7 +1242,7 @@ func TestAccount_Size_AnUnsetEntryBufferRefusesMarketAndStopEntries(t *testing.T
 		assert.True(t, o.units.IsZero())
 		assert.Empty(t, o.risk.bindingLimit, "refused before sizing")
 	}
-	act := newAccount("a", usd(10000), boundedMarkets())
+	act := newAccount("a", usd(10000), unset())
 	o := openOrderAt("GBPUSD", long, eurusd1_10)
 	o.orderType = limitOrder
 
