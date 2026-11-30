@@ -101,7 +101,7 @@ func (br *broker) submit(ctx context.Context, o *order) error {
 		}
 	}
 
-	reserved, err := br.reservedMargin(act)
+	reserved, err := br.reserved(act, nil)
 	if err != nil {
 		return fmt.Errorf("submit to broker %s: %w", br.id, err)
 	}
@@ -289,28 +289,37 @@ func (br *broker) nextID() string {
 	return fmt.Sprintf("%s-%d", br.id, br.seq)
 }
 
-// reservedMargin is the margin held by the account's submitted opens that have
-// not filled yet, at each order's reference price. Closes reserve nothing.
-func (br *broker) reservedMargin(act *account) (num.Money, error) {
-	total, err := zeroMoneyOf(act.currency)
+// reserved is what the account's submitted opens that have not filled yet hold:
+// their margin and their notional, at each order's reference price, leaving out
+// except (nil for none), the order being filled. Closes reserve nothing.
+func (br *broker) reserved(act *account, except *order) (reservation, error) {
+	margin, err := zeroMoneyOf(act.currency)
 	if err != nil {
-		return num.Money{}, err
+		return reservation{}, err
 	}
+	notional := margin
 	for _, instrument := range slices.Sorted(maps.Keys(br.orders)) {
 		for _, o := range br.orders[instrument] {
-			if o.accountID != act.id || o.action != open {
+			if o.accountID != act.id || o.action != open || o == except {
 				continue
 			}
 			m, err := br.markets.marginFor(o.instrument, o.units, o.price, act.currency)
 			if err != nil {
-				return num.Money{}, err
+				return reservation{}, err
 			}
-			if total, err = total.Add(m); err != nil {
-				return num.Money{}, err
+			if margin, err = margin.Add(m); err != nil {
+				return reservation{}, err
+			}
+			n, err := o.price.MulQuantity(o.units, act.currency)
+			if err != nil {
+				return reservation{}, err
+			}
+			if notional, err = notional.Add(n); err != nil {
+				return reservation{}, err
 			}
 		}
 	}
-	return total, nil
+	return reservation{margin: margin, notional: notional}, nil
 }
 
 // phases is how many passes onBar makes over an instrument's queue; see phase.
@@ -726,7 +735,15 @@ func (br *broker) fill(o *order, p num.Price, at time.Time) error {
 	if !ok {
 		return fmt.Errorf("fill order %s: %w: %s", o.id, errUnknownAccount, o.accountID)
 	}
-	if err := act.applyFill(o, p, at); err != nil {
+	var pending num.Money
+	if o.action == open {
+		r, err := br.reserved(act, o)
+		if err != nil {
+			return fmt.Errorf("fill order %s: %w", o.id, err)
+		}
+		pending = r.notional
+	}
+	if err := act.applyFill(o, p, at, pending); err != nil {
 		if isRejection(err) {
 			return reject(o, at, "%w", err)
 		}

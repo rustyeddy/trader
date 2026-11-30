@@ -366,6 +366,9 @@ func runPair(t *testing.T, eur, gbp marketdata.Series) (*trader, *account) {
 	strat := &emaxEach{markets: testMarkets(), id: "pair", instruments: []string{"EURUSD", "GBPUSD"}, short: 2, long: 3, stopPct: rt(400)}
 	require.NoError(t, strat.init())
 	tr, act := pairTrader(usd(10000), strat)
+	// The pair is sized to share the margin, at about 25x: these tests are about
+	// that, not the leverage caps (#747).
+	act.leverageUncapped = true
 	require.NoError(t, (&backtest{}).runSeries(context.Background(), tr, eur, gbp))
 	return tr, act
 }

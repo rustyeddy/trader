@@ -373,6 +373,10 @@ func newRemoteTraderWith(t *testing.T, s strategy, balance money) *trader {
 	t.Helper()
 	tr := newTestTraderWithBalance(balance)
 	tr.strategy = s
+	// The test catalog has no entry buffer, so a leverage-capped open would be
+	// rejected at any worse fill; these tests are about the protocol, not the
+	// caps (#747).
+	tr.account.leverageUncapped = true
 	return tr
 }
 

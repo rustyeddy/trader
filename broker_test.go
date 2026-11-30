@@ -393,21 +393,32 @@ func TestBroker_Submit_UnknownInstrumentIsFatal(t *testing.T) {
 	assert.Empty(t, br.orders["XXXYYY"])
 }
 
-func TestBroker_ReservedMargin(t *testing.T) {
+// The account's pending opens reserve their margin and their notional at their
+// reference prices; closes and other accounts' orders reserve nothing, and the
+// order being filled is left out of its own reservation.
+func TestBroker_Reserved(t *testing.T) {
 	captureLogs(t)
+	second := &order{accountID: "a", instrument: "EURUSD", action: open, units: qty(5000), price: px(110000), state: stateSubmitted} // $110 margin, $5500 notional
 	br := &broker{id: "t", markets: testMarkets(), orders: map[string][]*order{"EURUSD": {
-		{accountID: "a", instrument: "EURUSD", action: open, units: qty(10000), price: px(110000), state: stateSubmitted}, // $220
-		{accountID: "a", instrument: "EURUSD", action: open, units: qty(5000), price: px(110000), state: stateSubmitted},  // $110
+		{accountID: "a", instrument: "EURUSD", action: open, units: qty(10000), price: px(110000), state: stateSubmitted}, // $220, $11000
+		second,
 		{accountID: "a", instrument: "EURUSD", action: close, state: stateSubmitted},                                      // frees, never reserves
 		{accountID: "b", instrument: "EURUSD", action: open, units: qty(99999), price: px(110000), state: stateSubmitted}, // another account's
 	}}}
+	act := &account{id: "a", currency: usdCurrency}
 
-	got := reservedOf(t, br, "a")
-	assert.Equal(t, usd(330), got)
-
-	none, err := br.reservedMargin(&account{id: "nobody", currency: usdCurrency})
+	got, err := br.reserved(act, nil)
 	require.NoError(t, err)
-	assert.True(t, none.IsZero())
+	assert.Equal(t, reservation{margin: usd(330), notional: usd(16500)}, got)
+
+	without, err := br.reserved(act, second)
+	require.NoError(t, err)
+	assert.Equal(t, reservation{margin: usd(220), notional: usd(11000)}, without, "the order being filled is not its own reservation")
+
+	none, err := br.reserved(&account{id: "nobody", currency: usdCurrency}, nil)
+	require.NoError(t, err)
+	assert.True(t, none.margin.IsZero())
+	assert.True(t, none.notional.IsZero())
 }
 
 func TestBroker_Submit_ReservedMarginShrinksTheNextOrder(t *testing.T) {
@@ -415,7 +426,8 @@ func TestBroker_Submit_ReservedMarginShrinksTheNextOrder(t *testing.T) {
 	captureLogs(t)
 	br := newBroker("t", cat)
 	act := br.addAccount("a", usd(10000))
-	act.riskPct = rateOne // only the margin can limit the orders
+	act.leverageUncapped = true // about another limit, not the leverage caps (#747)
+	act.riskPct = rateOne       // only the margin can limit the orders
 	ctx := context.Background()
 
 	first := brokerOpen("a")
@@ -1123,28 +1135,38 @@ func TestBroker_Fill_ALimitEntryHasNoBuffer(t *testing.T) {
 }
 
 // A stop gapped through fills at the open: the loss has no bound from the plan.
-// The tighter the stop, the larger the position and the worse the same gap.
-//
-// KNOWN DEFECT, not a safety invariant: these assertions pin unsafe behaviour and
-// must be replaced by tests of the safe behaviour when #747 is fixed.
-// The cap changes the margin-capped case; a gap itself cannot be prevented.
-func TestBroker_KnownDefect743_AGapThroughTheStopScalesWithPositionSize(t *testing.T) {
+// The tighter the stop, the larger the position and the worse the same gap, until
+// the 5x per-order leverage cap stops the position growing (#747). Before the cap
+// a 0.01% stop was margin-capped at about 50x (454,545 units, or 322,580 with the
+// 2-pip buffer) and the same 1% gap lost half the account; now it loses about 5%.
+// The gap itself cannot be prevented, and 5% is not a maximum: a larger gap loses
+// more.
+func TestBroker_AGapThroughTheStopLosesNoMoreThanTheLeverageCapAllows(t *testing.T) {
 	captureLogs(t)
 	for _, tc := range []struct {
 		name    string
+		markets func() (*broker, *account)
 		stop    int64
 		units   int64
+		limit   string
 		balance string
 	}{
-		{"0.5% stop", 109450, 18181, "9800.009"},
-		{"0.01% stop, margin capped", 109989, 454545, "5000.005"},
+		// Inherent: a 1% gap on a 0.5% stop loses 2%, the cap does not bind.
+		{"0.5% stop", newFillBroker, 109450, 18181, "risk", "9800.009"},
+		// 5 x 10,000 / 1.1 = 45,454.5 units; 45,454 x 0.011 = 499.994 lost.
+		{"0.01% stop, test markets", newFillBroker, 109989, 45454, "order_leverage", "9500.006"},
+		// The run's markets size the cap at 1.1 + the 2-pip buffer: 50,000 / 1.1002
+		// = 45,446.3 units; 45,446 x 0.011 = 499.906 lost.
+		{"0.01% stop, the run's markets", boundedBroker, 109989, 45446, "order_leverage", "9500.094"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			br, act := newFillBroker()
+			br, act := tc.markets()
 			ctx := context.Background()
 			o := riskOpen(t, br, long, marketOrder, 110000, tc.stop)
 			require.Equal(t, qty(tc.units), o.units)
+			require.Equal(t, tc.limit, o.risk.bindingLimit)
 			require.NoError(t, br.onBar(ctx, riskBar(1, 110000, 110000, 110000, 110000)))
+			require.Equal(t, stateFilled, o.state)
 
 			// The same 1% gap: the next bar opens at 1.08900.
 			require.NoError(t, br.onBar(ctx, riskBar(2, 108900, 108900, 108900, 108900)))
@@ -1160,6 +1182,7 @@ func TestBroker_KnownDefect743_AGapThroughTheStopScalesWithPositionSize(t *testi
 func TestBroker_AMarginCappedOpenIsRefusedAtAHigherFill(t *testing.T) {
 	captureLogs(t)
 	br, act := newFillBroker()
+	act.leverageUncapped = true // about another limit, not the leverage caps (#747)
 	o := riskOpen(t, br, long, marketOrder, 110000, 109989)
 
 	require.NoError(t, br.onBar(context.Background(), riskBar(1, 110001, 110001, 110001, 110001)))
@@ -1249,4 +1272,94 @@ func quotedBar(d int, extreme, last int64) marketdata.Bar {
 	}
 	return daily(marketdata.Bar{Instrument: "EURUSD", Time: testStart.AddDate(0, 0, d),
 		Bid: side(-10), Mid: side(0), Ask: side(10)})
+}
+
+// capOpen is a long market open of instrument at 1.10000 with a stop one
+// hundredth of a percent away, so the leverage caps, not risk, size it.
+func capOpen(instrument string) *order {
+	return &order{Time: testStart, accountID: "a", instrument: instrument, direction: long, action: open,
+		orderType: marketOrder, price: eurusd1_10, stopLoss: px(109989)}
+}
+
+// Pending opens take gross room at their reference prices, so the next open gets
+// what is left; cancelling one gives its room back. Caps here: 5x an order, 7x
+// gross, on 10,000.
+func TestBroker_Submit_PendingOpensShareTheGrossRoom(t *testing.T) {
+	captureLogs(t)
+	br, act := newFillBroker()
+	require.NoError(t, act.setLeverageCaps(rt(5_000_000), rt(7_000_000)))
+	ctx := context.Background()
+
+	first := capOpen("EURUSD")
+	require.NoError(t, br.submit(ctx, first))
+	assert.Equal(t, qty(45454), first.units, "5x: 49,999.4")
+	assert.Equal(t, "order_leverage", first.risk.bindingLimit)
+
+	second := capOpen("GBPUSD")
+	require.NoError(t, br.submit(ctx, second))
+	assert.Equal(t, qty(18182), second.units, "70,000 - 49,999.4 = 20,000.6: 18,182.4 units")
+	assert.Equal(t, "gross_leverage", second.risk.bindingLimit)
+
+	require.NoError(t, br.cancel(ctx, "a", first.id, testStart))
+	again := capOpen("EURUSD")
+	require.NoError(t, br.submit(ctx, again))
+	assert.Equal(t, qty(45454), again.units, "the cancelled open's room is free again")
+}
+
+// Two opens that fill on one frame are each checked against the other's
+// reservation and their own fill, never their own reservation as well: at 5x each
+// and 10x gross both fill.
+func TestBroker_OnFrame_OpensFillingTogetherDoNotCountThemselvesTwice(t *testing.T) {
+	captureLogs(t)
+	br, act := newFillBroker()
+	ctx := context.Background()
+	eur, gbp := capOpen("EURUSD"), capOpen("GBPUSD")
+	require.NoError(t, br.submit(ctx, eur))
+	require.NoError(t, br.submit(ctx, gbp))
+	require.Equal(t, qty(45454), gbp.units, "the room left after EURUSD's reservation")
+
+	bar := func(instrument string) marketdata.Bar {
+		return daily(marketdata.Bar{Instrument: instrument, Time: testStart.AddDate(0, 0, 1),
+			Mid: marketdata.OHLC{Open: eurusd1_10, High: eurusd1_10, Low: eurusd1_10, Close: eurusd1_10}})
+	}
+	b1, b2 := bar("EURUSD"), bar("GBPUSD")
+	require.NoError(t, br.onFrame(ctx, frame{availableAt: b1.AvailableAt, bars: []marketdata.Bar{b1, b2}}))
+
+	assert.Equal(t, stateFilled, eur.state)
+	assert.Equal(t, stateFilled, gbp.state)
+	assert.Len(t, act.positions, 2)
+}
+
+// On the run's markets the caps size at the price plus the 2-pip buffer, so a
+// short filling up to the buffer above its price (better for it, but more
+// notional) is within them; one tick further is rejected by the cap, not resized.
+func TestBroker_OnBar_AShortFillingBetterThanTheBufferAboveItsPriceIsOverTheCap(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		open   int64
+		filled bool
+	}{
+		{"at the price", 110000, true},
+		{"the buffer above it", 110020, true},
+		{"a tick further", 110021, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			captureLogs(t)
+			br, act := boundedBroker()
+			o := riskOpen(t, br, short, marketOrder, 110000, 110011)
+			require.Equal(t, qty(45446), o.units, "50,000 / 1.1002")
+			require.Equal(t, "order_leverage", o.risk.bindingLimit)
+
+			require.NoError(t, br.onBar(context.Background(), riskBar(1, tc.open, tc.open, tc.open, tc.open)))
+
+			if tc.filled {
+				assert.Equal(t, stateFilled, o.state)
+				return
+			}
+			assert.Equal(t, stateRejected, o.state)
+			assert.Contains(t, o.history[len(o.history)-1].reason, "leverage cap")
+			assert.Empty(t, act.positions)
+			assert.True(t, reservedOf(t, br, "a").IsZero(), "nothing reserved after the rejection")
+		})
+	}
 }

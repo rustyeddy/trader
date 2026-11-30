@@ -333,6 +333,9 @@ and currency are the summary's `initial_balance`.
 "settings": {
   "risk_per_trade": "0.01",
   "max_order_notional": {"amount": "50000000", "currency": "USD"},
+  "leverage_policy": "caps",
+  "max_order_leverage": "5",
+  "max_gross_leverage": "10",
   "margin_policy": "default",
   "margin_closeout_level": "0.5",
   "entry_policy": "price_bound",
@@ -347,6 +350,8 @@ and currency are the summary's `initial_balance`.
 |---|---|
 | `risk_per_trade` | fraction of equity an open is sized to lose at its stop; planned risk, not a cap on the loss |
 | `max_order_notional` | largest notional of one opening order |
+| `leverage_policy` | `caps`: opens are limited as in [Leverage caps](#leverage-caps); `uncapped`: the caps are bypassed, which only the engine's own tests do. Absent from runs made before the caps existed |
+| `max_order_leverage`, `max_gross_leverage` | the caps, as multiples of equity (`"5"` is 5x). Absent under `caps` means unset: every open is refused |
 | `margin_policy` | `default`: the engine's liquidation rules (below the closeout level, one position at a time, worst loser first); `custom`: any of those replaced. Every run Trader makes is `default`: no option replaces them, only the engine's own code and tests |
 | `margin_closeout_level` | equity as a fraction of margin in use below which positions are liquidated; absent if the broker decides that by a custom policy |
 | `entry_policy` | `price_bound`: entries are sized and limited as in [Entry price bound](#entry-price-bound); `custom`: a market bypasses it, which only the engine's own tests do. Absent from runs made before the bound existed, which had none |
@@ -356,10 +361,41 @@ and currency are the summary's `initial_balance`.
 | `instruments[].min_units`, `unit_step` | smallest size of an open, and the step a size is rounded down to |
 | `instruments[].max_units` | largest size of one order; absent when there is no limit |
 
-There is no aggregate (portfolio) limit and no risk policy version or settings hash:
+There is no aggregate planned-loss limit and no risk policy version or settings hash:
 Trader has neither. A strategy's own parameters, such as its stop distance, are not
 settings of the run. Runs made before the field existed have none: treat an absent
 `settings` as unknown.
+
+### Leverage caps
+
+The risk budget sizes an open over its stop distance, so a tight stop makes a large
+position, and a gap through the stop then loses in proportion to that size. Two caps
+limit it, as multiples of equity at sizing, whatever the stop (#747):
+
+| Cap | Limits | Value |
+|---|---|---|
+| `order_leverage` | one open's notional | 5x equity |
+| `gross_leverage` | the notional of every open position at its latest mark, plus every pending open at its reference price, plus this open, summed across instruments with no offset between long and short | 10x equity |
+
+- At sizing a cap that allows fewer units than the other limits makes the order smaller,
+  like the margin limit, and is recorded as its `binding_limit`. An open is refused
+  (`leverage cap`) when no gross room is left or the room is below the minimum size.
+- The caps size at the reference price plus the instrument's [entry
+  buffer](#entry-price-bound), and are checked again at the fill on the fill's notional,
+  with the order's own reservation replaced by it. A fill over either cap is rejected,
+  never resized. So a long filling within its bound stays within them, and so does a
+  short filling up to the buffer above its price; a short filling further above (better
+  for it, but more notional) is rejected.
+- They govern new exposure only. Closes and protective exits are never refused, and a
+  position that price moves or losses take over the cap is not reduced: only further
+  opens are refused.
+- Unset caps refuse every open (`no leverage cap set`). The values are the owner's
+  provisional research settings, not a validated optimum, and no option changes them.
+- **Not a maximum loss.** At 5x a 1% gap through the stop loses about 5% of equity,
+  before costs; a larger gap loses more. Before the caps a 0.01% EURUSD stop was sized to
+  about 35x and the same gap lost about a third of the account.
+- EMAX's stops are a percentage of price, so its leverage is the risk budget over the
+  stop: about 1x at a 1% stop and 2x at 0.5%. The caps do not change its results.
 
 ### Entry price bound
 
@@ -390,7 +426,8 @@ budget at its stop. Every open therefore has a **price bound**:
   position by about a third. An instrument with no buffer refuses its market and stop
   entries (`no entry buffer set`); its limit entries trade. No option changes a buffer.
 - Margin and the order notional limit are judged at the sizing price, and checked again
-  at the fill, as before.
+  at the fill, as before. The leverage caps are judged at the sizing price plus the buffer
+  (see [Leverage caps](#leverage-caps)).
 - Price side: backtests size, bound and fill on the **mid**. A live long buys at the ask
   and a short sells at the bid, so spread would use part of the buffer and a live run
   could reject more than a backtest. Spread and fees are not modelled; that is not the
@@ -451,7 +488,7 @@ order is sized, admitted or filled.
 
 | Field | On | Meaning |
 |---|---|---|
-| `binding_limit` | an open's `sized` line; the `rejected` line of an open refused by sizing for margin or minimum size, or refused at the fill | the limit that allowed the fewest units, before rounding down to the unit step: `instrument` (maximum units), `risk`, `margin` or `notional`; the first of equals in that order. It also names the limit of an order refused as below the minimum size, and is `margin` when no margin was left at all. An order refused before sizing (a pending open, the closeout guard, or a market open with no decision close or a wrong-side stop or target) has none. It records what limited the size, which on a fill-time rejection need not be why the order was refused: see `reason` |
+| `binding_limit` | an open's `sized` line; the `rejected` line of an open refused by sizing for margin, leverage or minimum size, or refused at the fill | the limit that allowed the fewest units, before rounding down to the unit step: `instrument` (maximum units), `risk`, `margin`, `notional`, `order_leverage` or `gross_leverage`; the first of equals in that order. It also names the limit of an order refused as below the minimum size, is `margin` when no margin was left at all, and `gross_leverage` when no gross room was left. An order refused before sizing (a pending open, the closeout guard, or a market open with no decision close or a wrong-side stop or target) has none. It records what limited the size, which on a fill-time rejection need not be why the order was refused: see `reason` |
 | `entry_buffer`, `price_bound` | a sized open's `sized` line; `price_bound` also on a rejection for passing it | the [entry price bound](#entry-price-bound) in force; a zero buffer is written |
 | `risk_at_bound` | an open's `sized` line | units x (distance from the sizing price to the stop, plus the buffer): the most an accepted fill can risk to that stop. At most the risk budget |
 | `planned_risk` | an open's `sized` line | units x distance from the price the order was sized from to its `stop_loss`. That price is the `sized` line's `price` if it has one (a market open whose decision close differs from the price asked), else the `requested` line's `price` (equal to the close, or a resting order's trigger) |

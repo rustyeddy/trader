@@ -43,6 +43,15 @@ func isRejection(err error) bool {
 	return errors.As(err, &r)
 }
 
+// errLeverageCap is an expected outcome: an open's notional would take the
+// order or the account's gross exposure past its leverage cap (#747), at sizing
+// once the room is below the minimum size, or at the fill.
+var errLeverageCap = errors.New("leverage cap")
+
+// errNoLeverageCap is an expected outcome: the account has no leverage caps
+// set, so it admits no new exposure (ADR-093: an unset control blocks).
+var errNoLeverageCap = errors.New("no leverage cap set")
+
 // errNoEntryBuffer is an expected outcome: a market or stop entry names an
 // instrument with no entry buffer set, so its entry price cannot be bounded.
 var errNoEntryBuffer = errors.New("no entry buffer set")

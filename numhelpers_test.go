@@ -65,7 +65,8 @@ func reservedOf(t *testing.T, br *broker, accountID string) num.Money {
 	if act == nil {
 		act = &account{id: accountID, currency: usdCurrency}
 	}
-	m, err := br.reservedMargin(act)
+	r, err := br.reserved(act, nil)
+	m := r.margin
 	require.NoError(t, err)
 	return m
 }
@@ -275,4 +276,10 @@ func withMarket(t *testing.T, cat *catalog, tm *testMarket) *catalog {
 	next, err := newCatalog(append(entries, cfg)...)
 	require.NoError(t, err)
 	return next
+}
+
+// reserving is what the broker holds for no pending open but margin: the
+// reservation a test sizes against when it is about something else.
+func reserving(margin money) reservation {
+	return reservation{margin: margin, notional: cents(0)}
 }

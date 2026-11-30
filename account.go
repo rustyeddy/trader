@@ -20,6 +20,16 @@ type account struct {
 	// trading policy, separate from any provider constraint on the instrument.
 	maxOrderNotional num.Money
 
+	// maxOrderLeverage and maxGrossLeverage cap exposure as multiples of equity
+	// (#747): an open's notional, and the gross notional of every position at its
+	// mark, every pending open at its reference price and the open. They govern new
+	// exposure only: closes are never refused, and nothing is liquidated for being
+	// over. Nil is unset, and opens are refused. Set them with setLeverageCaps.
+	maxOrderLeverage, maxGrossLeverage *num.Rate
+	// leverageUncapped bypasses both caps. It exists for the engine's own tests of
+	// the other limits; no run sets it.
+	leverageUncapped bool
+
 	positions map[string]*position
 	trades    []trade // closed positions, in the order they closed
 
@@ -45,7 +55,117 @@ func newAccount(id string, balance num.Money, markets *catalog) *account {
 	if limit, err := num.ParseMoney(defaultMaxOrderNotional, balance.Currency()); err == nil {
 		act.maxOrderNotional = limit
 	}
+	// The defaults are valid, so this cannot fail; if it did, the caps would stay
+	// unset and the account would refuse opens.
+	_ = act.setLeverageCaps(defaultMaxOrderLeverage, defaultMaxGrossLeverage)
 	return act
+}
+
+// setLeverageCaps sets the per-order and account-wide leverage caps. Both must be
+// positive, and the per-order cap no larger than the account-wide one, which would
+// otherwise bind first and make it meaningless. An invalid pair changes nothing.
+func (act *account) setLeverageCaps(order, gross num.Rate) error {
+	if order.Sign() <= 0 || gross.Sign() <= 0 {
+		return fmt.Errorf("leverage caps must be positive: order %s, gross %s", order, gross)
+	}
+	if order.Cmp(gross) > 0 {
+		return fmt.Errorf("per-order leverage cap %s is above the account-wide cap %s", order, gross)
+	}
+	act.maxOrderLeverage, act.maxGrossLeverage = &order, &gross
+	return nil
+}
+
+// grossNotional is the notional of every open position at its latest mark, in
+// the account currency: units times mark, whatever the direction, so nothing
+// offsets.
+func (act *account) grossNotional() (num.Money, error) {
+	total, err := zeroMoneyOf(act.currency)
+	if err != nil {
+		return num.Money{}, err
+	}
+	for _, sym := range act.positionSymbols() {
+		pos := act.positions[sym]
+		n, err := pos.markPrice.MulQuantity(pos.units, act.currency)
+		if err != nil {
+			return num.Money{}, err
+		}
+		if total, err = total.Add(n); err != nil {
+			return num.Money{}, err
+		}
+	}
+	return total, nil
+}
+
+// leverageRoom is how much notional an open may add under the leverage caps.
+type leverageRoom struct {
+	capped bool      // false when the caps are bypassed: the fields are unset
+	order  num.Money // the per-order cap: maxOrderLeverage x equity
+	gross  num.Money // what the account-wide cap leaves: maxGrossLeverage x equity, less what is held and reserved
+}
+
+// leverageRoom works out the room at equity, with pending the notional of the
+// account's other pending opens at their reference prices. The gross room can be
+// zero or negative, when the account is already at or over its cap. It is an error
+// for the caps to be unset (errNoLeverageCap, a rejection) or equity not positive.
+func (act *account) leverageRoom(equity, pending num.Money) (leverageRoom, error) {
+	if act.leverageUncapped {
+		return leverageRoom{}, nil
+	}
+	if act.maxOrderLeverage == nil || act.maxGrossLeverage == nil {
+		return leverageRoom{}, rejected("%w", errNoLeverageCap)
+	}
+	if sign, err := moneySign(equity); err != nil {
+		return leverageRoom{}, err
+	} else if sign <= 0 {
+		return leverageRoom{}, rejected("%w: equity %s is not positive", errLeverageCap, equity)
+	}
+	order, err := equity.MulRate(*act.maxOrderLeverage)
+	if err != nil {
+		return leverageRoom{}, err
+	}
+	gross, err := equity.MulRate(*act.maxGrossLeverage)
+	if err != nil {
+		return leverageRoom{}, err
+	}
+	held, err := act.grossNotional()
+	if err != nil {
+		return leverageRoom{}, err
+	}
+	if gross, err = gross.Sub(held); err != nil {
+		return leverageRoom{}, err
+	}
+	if gross, err = gross.Sub(pending); err != nil {
+		return leverageRoom{}, err
+	}
+	return leverageRoom{capped: true, order: order, gross: gross}, nil
+}
+
+// over reports which cap notional exceeds: "order_leverage", "gross_leverage" or
+// "" for neither (the per-order cap is named first when both are).
+func (r leverageRoom) over(notional num.Money) (string, error) {
+	if !r.capped {
+		return "", nil
+	}
+	for _, l := range []struct {
+		name string
+		room num.Money
+	}{{"order_leverage", r.order}, {"gross_leverage", r.gross}} {
+		c, err := notional.Cmp(l.room)
+		if err != nil {
+			return "", err
+		}
+		if c > 0 {
+			return l.name, nil
+		}
+	}
+	return "", nil
+}
+
+// reservation is what the broker holds for an account's submitted opens that
+// have not filled: their margin, and their notional at their reference prices.
+// Both are estimates made at those prices, not the worst case.
+type reservation struct {
+	margin, notional num.Money
 }
 
 // equity is what the risk budget is a fraction of: the balance plus the
@@ -123,14 +243,14 @@ var errUnsupportedAction = errors.New("action not supported yet")
 // size decides how many units the order trades, or rejects it. The strategy
 // says what it wants; the account decides how much.
 //
-//   - open: sized to the smaller of the risk limit (a stop-out at the stop loses
-//     about riskPct of equity; it is planned risk, not a cap) and the margin limit
-//     (see sizeOpen), or rejected with errInsufficientMargin or errOrderTooSmall
-//     if that is below the instrument's minimum.
+//   - open: sized to the smallest of the risk limit (a stop-out at the stop loses
+//     about riskPct of equity; it is planned risk, not a cap), the margin limit
+//     and the leverage caps (see sizeOpen), or rejected with errInsufficientMargin,
+//     errLeverageCap or errOrderTooSmall if that is below the instrument's minimum.
 //   - close: units stay 0 until the fill, which closes the whole position.
 //   - add, reduce and anything else: errUnsupportedAction until their size
 //     rules are defined.
-func (act *account) size(o *order, reserved num.Money) error {
+func (act *account) size(o *order, reserved reservation) error {
 	m, ok := act.markets.lookup(o.instrument)
 	if !ok {
 		return fmt.Errorf("size %s: %w: %q", o.action, errUnknownInstrument, o.instrument)
@@ -191,11 +311,21 @@ func entryBound(o *order, m *market) (buffer, bound num.Price, bounded bool, err
 
 // sizeOpen sets o.units for an opening order. Its stop is already known to be on
 // the losing side of its price: order.validate checks a resting entry and
-// trader.priceAtDecision a market open. Two limits apply, and the smaller one wins:
+// trader.priceAtDecision a market open. These limits apply, and the smallest wins
+// (the first named on a tie):
 //
-//	riskUnits   = (equity * riskPct) / (stopDistance + entryBuffer)
-//	marginUnits = (marginAvailable / marginRate) / price
-//	marginAvailable = equity - usedMargin - reserved
+//	instrument  = the instrument's maximum units, when it has one
+//	risk        = (equity * riskPct) / (stopDistance + entryBuffer)
+//	margin      = (marginAvailable / marginRate) / price
+//	notional    = maxOrderNotional / price
+//	order_leverage = (equity * maxOrderLeverage) / (price + entryBuffer)
+//	gross_leverage = (equity * maxGrossLeverage - held - pending) / (price + entryBuffer)
+//	marginAvailable = equity - usedMargin - reserved.margin
+//
+// held is the notional of the open positions at their marks and pending that of
+// the account's pending opens at their reference prices (reserved.notional). An
+// account with no gross room left refuses the open with errLeverageCap, and one
+// with its caps unset with errNoLeverageCap.
 //
 // The entry buffer (entryBound) makes room for the fill to be worse than the
 // sizing price: the sizing also sets the order's price bound, and applyFill
@@ -221,9 +351,9 @@ func entryBound(o *order, m *market) (buffer, bound num.Price, bounded bool, err
 // trade smaller instead of refusing it.
 //
 // Only if the result is below the instrument's minimum is the order rejected:
-// with errInsufficientMargin when margin was the limit, and with
-// errOrderTooSmall when the risk budget was.
-func (act *account) sizeOpen(o *order, m *market, reserved num.Money) error {
+// with errInsufficientMargin when margin was the limit, errLeverageCap when a
+// leverage cap was, and errOrderTooSmall otherwise.
+func (act *account) sizeOpen(o *order, m *market, reserved reservation) error {
 	buffer, bound, bounded, err := entryBound(o, m)
 	if err != nil {
 		return err
@@ -236,7 +366,7 @@ func (act *account) sizeOpen(o *order, m *market, reserved num.Money) error {
 	if err != nil {
 		return fmt.Errorf("size open: %w", err)
 	}
-	margin, err := available.Sub(reserved)
+	margin, err := available.Sub(reserved.margin)
 	if err != nil {
 		return fmt.Errorf("size open: %w", err)
 	}
@@ -245,6 +375,21 @@ func (act *account) sizeOpen(o *order, m *market, reserved num.Money) error {
 	} else if sign <= 0 {
 		o.risk.bindingLimit = "margin" // it allows nothing, whatever the others would
 		return reject(o, o.Time, "%w", errInsufficientMargin)
+	}
+	room, err := act.leverageRoom(equity, reserved.notional)
+	if err != nil {
+		if isRejection(err) {
+			return reject(o, o.Time, "%w", err)
+		}
+		return fmt.Errorf("size open: %w", err)
+	}
+	if room.capped {
+		if sign, err := moneySign(room.gross); err != nil {
+			return fmt.Errorf("size open: %w", err)
+		} else if sign <= 0 {
+			o.risk.bindingLimit = "gross_leverage"
+			return reject(o, o.Time, "%w: no gross room left, %s", errLeverageCap, room.gross)
+		}
 	}
 
 	dist, _, err := priceDiff(o.price, o.stopLoss)
@@ -256,6 +401,14 @@ func (act *account) sizeOpen(o *order, m *market, reserved num.Money) error {
 		return fmt.Errorf("size open: %w", err)
 	}
 	riskBudget, err := equity.MulRate(act.riskPct)
+	if err != nil {
+		return fmt.Errorf("size open: %w", err)
+	}
+	// The leverage caps are judged at the fill too, on the fill's notional, so
+	// they size at the sizing price plus the entry buffer: a fill up to the
+	// buffer above the price, a long's worst accepted or a short's better than
+	// asked, stays within them.
+	capPrice, err := o.price.Add(buffer)
 	if err != nil {
 		return fmt.Errorf("size open: %w", err)
 	}
@@ -274,7 +427,12 @@ func (act *account) sizeOpen(o *order, m *market, reserved num.Money) error {
 		{"risk", func() (num.Money, error) { return riskBudget, nil }, riskDist},
 		{"margin", func() (num.Money, error) { return margin.DivRate(m.rules.marginRate) }, o.price},
 		{"notional", func() (num.Money, error) { return act.maxOrderNotional, nil }, o.price},
+		{"order_leverage", func() (num.Money, error) { return room.order, nil }, capPrice},
+		{"gross_leverage", func() (num.Money, error) { return room.gross, nil }, capPrice},
 	} {
+		if !room.capped && (l.name == "order_leverage" || l.name == "gross_leverage") {
+			continue
+		}
 		budget, err := l.budget()
 		var q num.Quantity
 		if err == nil {
@@ -298,13 +456,12 @@ func (act *account) sizeOpen(o *order, m *market, reserved num.Money) error {
 		}
 	}
 	o.risk.bindingLimit = binding
-	marginLimited := binding == "margin"
 	step := m.unitStep
 	if units, err = units.RoundDown(step); err != nil {
 		return fmt.Errorf("size open: %w", err)
 	}
 	for !units.IsZero() {
-		over, err := act.overBudget(o, m, units, riskDist, riskBudget, margin)
+		over, err := act.overBudget(o, m, units, riskDist, riskBudget, margin, room, capPrice)
 		if err != nil {
 			return fmt.Errorf("size open: %w", err)
 		}
@@ -318,9 +475,13 @@ func (act *account) sizeOpen(o *order, m *market, reserved num.Money) error {
 
 	least := m.minUnits()
 	if units.Cmp(least) < 0 {
-		if marginLimited {
+		switch binding {
+		case "margin":
 			return reject(o, o.Time, "%w: margin covers %s units, minimum %s",
 				errInsufficientMargin, units, least)
+		case "order_leverage", "gross_leverage":
+			return reject(o, o.Time, "%w: %s allows %s units, minimum %s",
+				errLeverageCap, binding, units, least)
 		}
 		return reject(o, o.Time, "%w: %s units, minimum %s", errOrderTooSmall, units, least)
 	}
@@ -348,8 +509,8 @@ type sizeLimit struct {
 
 // overBudget reports whether units, sized for o, risk more than the risk budget
 // over riskDist (the stop distance plus any entry buffer), need more margin than
-// is available, or exceed the order notional limit.
-func (act *account) overBudget(o *order, m *market, units num.Quantity, riskDist num.Price, riskBudget, margin num.Money) (bool, error) {
+// is available, or exceed the order notional limit or a leverage cap.
+func (act *account) overBudget(o *order, m *market, units num.Quantity, riskDist num.Price, riskBudget, margin num.Money, room leverageRoom, capPrice num.Price) (bool, error) {
 	risk, err := riskDist.MulQuantity(units, act.currency)
 	if err != nil {
 		return false, err
@@ -374,7 +535,15 @@ func (act *account) overBudget(o *order, m *market, units num.Quantity, riskDist
 	if err != nil {
 		return false, err
 	}
-	return overRisk > 0 || overMargin > 0 || overNotional > 0, nil
+	atCap, err := capPrice.MulQuantity(units, act.currency)
+	if err != nil {
+		return false, err
+	}
+	overLeverage, err := room.over(atCap)
+	if err != nil {
+		return false, err
+	}
+	return overRisk > 0 || overMargin > 0 || overNotional > 0 || overLeverage != "", nil
 }
 
 // mark values the open position in b's instrument at the bar's close. The
@@ -392,8 +561,12 @@ func (a *account) mark(b marketdata.Bar) {
 // instrument (netting): an open creates it, a close removes it and the order takes
 // the closed size. Add and reduce wait on the size type.
 //
+// pending is the notional of the account's other pending opens at their reference
+// prices: an open is rechecked against the leverage caps at the fill, with its
+// own reservation replaced by its notional at p. Closes ignore it.
+//
 // The broker only reports the execution; it never touches the balance.
-func (a *account) applyFill(o *order, p num.Price, at time.Time) error {
+func (a *account) applyFill(o *order, p num.Price, at time.Time, pending num.Money) error {
 	pos := a.positions[o.instrument]
 	switch o.action {
 	case open:
@@ -436,6 +609,20 @@ func (a *account) applyFill(o *order, p num.Price, at time.Time) error {
 		if tooLarge > 0 {
 			return rejected("%w: %s is %s at the fill, the limit is %s",
 				errOrderTooLarge, o.instrument, notional, a.maxOrderNotional)
+		}
+		equity, err := a.equity()
+		if err != nil {
+			return err
+		}
+		room, err := a.leverageRoom(equity, pending)
+		if err != nil {
+			return err
+		}
+		if which, err := room.over(notional); err != nil {
+			return err
+		} else if which != "" {
+			return rejected("%w: %s over %s at the fill: notional %s, per-order room %s, gross room %s",
+				errLeverageCap, o.instrument, which, notional, room.order, room.gross)
 		}
 		// Recorded, not admitted on: the price bound above is what limits it.
 		var atFill num.Money // unset without a stop; order.validate requires one

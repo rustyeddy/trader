@@ -250,11 +250,11 @@ func TestAccount_Size_UsesEachMarketsOwnRules(t *testing.T) {
 	a := newAccount("a", usd(10000), cat)
 
 	eur := openOrderAt("EURUSD", long, eurusd1_10)
-	require.NoError(t, a.size(eur, cents(0)))
+	require.NoError(t, a.size(eur, reserving(cents(0))))
 	assert.Equal(t, qty(9090), eur.units)
 
 	w := openOrderAt("WIDE", long, eurusd1_10)
-	require.NoError(t, a.size(w, cents(0)))
+	require.NoError(t, a.size(w, reserving(cents(0))))
 	assert.Equal(t, qty(9000), w.units, "WIDE's step of 100")
 }
 
@@ -267,11 +267,11 @@ func TestAccount_Size_FractionalUnitStep(t *testing.T) {
 	cat := withMarket(t, testMarkets(), half)
 
 	o := openOrderAt("HALF", long, eurusd1_10)
-	require.NoError(t, newAccount("a", usd(10000), cat).size(o, cents(0)))
+	require.NoError(t, newAccount("a", usd(10000), cat).size(o, reserving(cents(0))))
 	assert.Equal(t, num.MustParseQuantity("9000"), o.units, "the maximum 9000.25 is rounded down to the 0.5 step")
 
 	small := openOrderAt("HALF", long, eurusd1_10)
-	err := newAccount("a", usd(1), cat).size(small, cents(0)) // 0.9 units: below the 1.5 minimum
+	err := newAccount("a", usd(1), cat).size(small, reserving(cents(0))) // 0.9 units: below the 1.5 minimum
 	require.ErrorIs(t, err, errOrderTooSmall)
 	assert.Contains(t, err.Error(), "minimum 1.5")
 }
@@ -282,7 +282,7 @@ func TestAccount_Size_ANonTradableListingIsRefusedForOrders(t *testing.T) {
 	cat := withMarket(t, testMarkets(), data)
 	o := openOrderAt("DATAONLY", long, eurusd1_10)
 
-	err := newAccount("a", usd(10000), cat).size(o, cents(0))
+	err := newAccount("a", usd(10000), cat).size(o, reserving(cents(0)))
 
 	require.ErrorIs(t, err, errNotTradable)
 	assert.False(t, isRejection(err), "a configuration error, not a trading outcome")
@@ -295,10 +295,10 @@ func TestAccount_Size_ChecksTheMarketFromItsOwnCatalog(t *testing.T) {
 	other := withMarket(t, testMarkets(), testInstrument("OTHERONLY"))
 	o := openOrderAt("OTHERONLY", long, eurusd1_10)
 
-	err := newAccount("a", usd(10000), testMarkets()).size(o, cents(0))
+	err := newAccount("a", usd(10000), testMarkets()).size(o, reserving(cents(0)))
 
 	require.ErrorIs(t, err, errUnknownInstrument)
-	require.NoError(t, newAccount("a", usd(10000), other).size(openOrderAt("OTHERONLY", long, eurusd1_10), cents(0)))
+	require.NoError(t, newAccount("a", usd(10000), other).size(openOrderAt("OTHERONLY", long, eurusd1_10), reserving(cents(0))))
 }
 
 // The spellings EURUSD and EUR_USD name one instrument. Normalized at the
@@ -377,8 +377,8 @@ func TestAccount_Size_RefusesOrderPricesOffTheMarketsTick(t *testing.T) {
 		return o
 	}
 
-	require.NoError(t, newAccount("a", usd(10000), cat).size(open(func(*order) {}), cents(0)), "on the tick")
-	require.NoError(t, newAccount("a", usd(10000), cat).size(open(func(o *order) { o.takeProfit = px(111000); o.trail = px(500) }), cents(0)))
+	require.NoError(t, newAccount("a", usd(10000), cat).size(open(func(*order) {}), reserving(cents(0))), "on the tick")
+	require.NoError(t, newAccount("a", usd(10000), cat).size(open(func(o *order) { o.takeProfit = px(111000); o.trail = px(500) }), reserving(cents(0))))
 
 	for name, mutate := range map[string]func(*order){
 		"price":       func(o *order) { o.price = px(110001) },
@@ -388,7 +388,7 @@ func TestAccount_Size_RefusesOrderPricesOffTheMarketsTick(t *testing.T) {
 	} {
 		o := open(mutate)
 
-		err := newAccount("a", usd(10000), cat).size(o, cents(0))
+		err := newAccount("a", usd(10000), cat).size(o, reserving(cents(0)))
 
 		require.ErrorIs(t, err, errInvalidOrder, name)
 		assert.False(t, isRejection(err), "an off-tick price is a strategy bug, not a trading outcome")
@@ -397,7 +397,7 @@ func TestAccount_Size_RefusesOrderPricesOffTheMarketsTick(t *testing.T) {
 
 	// The same prices are fine on a market with a one-point tick.
 	fine := open(func(o *order) { o.instrument = "EURUSD"; o.stopLoss = px(108999) })
-	require.NoError(t, newAccount("a", usd(10000), cat).size(fine, cents(0)))
+	require.NoError(t, newAccount("a", usd(10000), cat).size(fine, reserving(cents(0))))
 }
 
 // A bar the catalog has not normalized must not reach the engine: it would
