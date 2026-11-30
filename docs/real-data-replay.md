@@ -48,6 +48,9 @@ Results (2026-11-30, with the entry buffers of #754: EURUSD 2 pips, GBPUSD 3 pip
 one rejection is a GBPUSD entry that gapped 1.8 pips past its bound on 2024-03-05 15:00.
 EMAX is told of it and sends no close for it later (#756):
 
+The aggregate risk limit of #748 leaves both unchanged: every open there was bound by its
+own 1% risk.
+
 ```text
 fixture (no February, so no warm-up):  --data-root testdata/data
 oanda EURUSD,GBPUSD h1 [2024-03-01, 2024-04-01): 1010 bars

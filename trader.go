@@ -52,6 +52,16 @@ var errLeverageCap = errors.New("leverage cap")
 // set, so it admits no new exposure (ADR-093: an unset control blocks).
 var errNoLeverageCap = errors.New("no leverage cap set")
 
+// errRiskLimit is an expected outcome: an open's risk would take the account's
+// aggregate risk past its limit (#748), at sizing once the room is below the
+// minimum size, or at the fill; or the account holds exposure whose risk is not
+// known, which is refused rather than counted as zero.
+var errRiskLimit = errors.New("aggregate risk limit")
+
+// errNoRiskLimit is an expected outcome: the account has no aggregate risk limit
+// set, so it admits no new exposure (ADR-093: an unset control blocks).
+var errNoRiskLimit = errors.New("no aggregate risk limit set")
+
 // errNoEntryBuffer is an expected outcome: a market or stop entry names an
 // instrument with no entry buffer set, so its entry price cannot be bounded.
 var errNoEntryBuffer = errors.New("no entry buffer set")

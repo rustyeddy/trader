@@ -94,10 +94,12 @@ type orderEvent struct {
 // more. No amount here includes spread, commission, financing or slippage.
 type orderRisk struct {
 	// bindingLimit is the sizing limit that allowed the fewest units, before
-	// rounding to the unit step: "instrument", "risk", "margin" or "notional",
-	// the first of equals in that order. Set on a sized open, on an open refused
-	// for being below the minimum size, and "margin" on one refused because no
-	// margin was left at all.
+	// rounding to the unit step: "instrument", "risk", "margin", "notional",
+	// "order_leverage", "gross_leverage" or "aggregate_risk", the first of equals
+	// in that order. Set on a sized open, on an open refused for being below the
+	// minimum size, "margin" on one refused because no margin was left at all,
+	// "gross_leverage" when no gross room was and "aggregate_risk" when no risk
+	// room was.
 	bindingLimit string
 	// planned is the planned risk of a sized open: its units times the distance
 	// from the price it was sized from to its stop.

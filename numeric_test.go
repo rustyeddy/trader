@@ -151,6 +151,7 @@ func TestAccount_Size_Open_VerificationDropsAStepThatOvershoots(t *testing.T) {
 	captureLogs(t)
 	a := newAccount("a", num.MustParseMoney("9.99999999", usdCurrency), testMarkets())
 	a.riskPct = rateOne
+	aboutAnotherLimit(a)                            // the per-trade budget's rounding, at 100% risk
 	o := openOrderAt("EURUSD", long, px(2_000_000)) // price 20, stop 19.8: replaced below
 	o.stopLoss = px(1_000_000)                      // a stop of 10 away
 

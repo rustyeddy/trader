@@ -121,9 +121,9 @@ implementation arrives:
 | Per-trade planned loss as a fraction of equity | =account.size= (1% default) |
 | Initial margin admission (ADR-066) | =account.size= margin limit |
 | Margin closeout | =marginLevelPolicy= |
-| Aggregate planned loss across open positions and pending entries | not yet |
+| Aggregate planned loss across open positions and pending entries | =account.size= and the fill, 3% of equity (#748) |
 | Correlated or shared-currency exposure groups, signed per currency | not yet |
-| Gross and per-instrument notional, leverage ceiling | not yet |
+| Gross and per-instrument notional, leverage ceiling | =account.size= and the fill: 5x per order, 10x gross (#747); no per-instrument limit |
 | Loss halts per session, day, week or drawdown, with resume rules | not yet |
 | Maximum age of marks, quotes and conversion rates used for admission | not yet |
 

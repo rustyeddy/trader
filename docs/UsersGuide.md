@@ -336,6 +336,8 @@ and currency are the summary's `initial_balance`.
   "leverage_policy": "caps",
   "max_order_leverage": "5",
   "max_gross_leverage": "10",
+  "aggregate_risk_policy": "limit",
+  "max_aggregate_risk": "0.03",
   "margin_policy": "default",
   "margin_closeout_level": "0.5",
   "entry_policy": "price_bound",
@@ -352,6 +354,8 @@ and currency are the summary's `initial_balance`.
 | `max_order_notional` | largest notional of one opening order |
 | `leverage_policy` | `caps`: opens are limited as in [Leverage caps](#leverage-caps); `uncapped`: the caps are bypassed, which only the engine's own tests do. Absent from runs made before the caps existed |
 | `max_order_leverage`, `max_gross_leverage` | the caps, as multiples of equity (`"5"` is 5x). Absent under `caps` means unset: every open is refused |
+| `aggregate_risk_policy` | `limit`: opens are limited as in [Aggregate risk limit](#aggregate-risk-limit); `unlimited`: the limit is bypassed, which only the engine's own tests do. Absent from runs made before the limit existed |
+| `max_aggregate_risk` | the limit, as a fraction of equity (`"0.03"` is 3%). Absent under `limit` means unset: every open is refused |
 | `margin_policy` | `default`: the engine's liquidation rules (below the closeout level, one position at a time, worst loser first); `custom`: any of those replaced. Every run Trader makes is `default`: no option replaces them, only the engine's own code and tests |
 | `margin_closeout_level` | equity as a fraction of margin in use below which positions are liquidated; absent if the broker decides that by a custom policy |
 | `entry_policy` | `price_bound`: entries are sized and limited as in [Entry price bound](#entry-price-bound); `custom`: a market bypasses it, which only the engine's own tests do. Absent from runs made before the bound existed, which had none |
@@ -361,8 +365,8 @@ and currency are the summary's `initial_balance`.
 | `instruments[].min_units`, `unit_step` | smallest size of an open, and the step a size is rounded down to |
 | `instruments[].max_units` | largest size of one order; absent when there is no limit |
 
-There is no aggregate planned-loss limit and no risk policy version or settings hash:
-Trader has neither. A strategy's own parameters, such as its stop distance, are not
+There is no limit on correlated or shared-currency exposure, and no risk policy version
+or settings hash: Trader has none of these. A strategy's own parameters, such as its stop distance, are not
 settings of the run. Runs made before the field existed have none: treat an absent
 `settings` as unknown.
 
@@ -396,6 +400,46 @@ limit it, as multiples of equity at sizing, whatever the stop (#747):
   about 35x and the same gap lost about a third of the account.
 - EMAX's stops are a percentage of price, so its leverage is the risk budget over the
   stop: about 1x at a 1% stop and 2x at 0.5%. The caps do not change its results.
+
+### Aggregate risk limit
+
+The 1% budget is per order, so several positions and pending opens could each plan to
+lose 1% at once. One limit bounds their sum, as a fraction of equity (#748):
+
+| Counts | As |
+|---|---|
+| each open position | its units times the distance from its latest mark to its live stop (as amends and trails left it), on the losing side; zero when the mark is at or past the stop |
+| each pending open | its risk at its [price bound](#entry-price-bound) (a limit entry has no buffer, so that is its planned risk) |
+| this open | its units times its stop distance plus the entry buffer at sizing; its risk from the fill price to its stop at the fill |
+
+The limit is 3% of equity, the owner's provisional research setting, not a validated
+optimum; no option changes it.
+
+- A position whose stop has moved past its entry still counts the distance from its
+  mark: current equity includes that profit, and a stop-out gives it back. A winner whose
+  stop is not trailed uses more room as it gains; tightening a stop frees room.
+- At sizing a limit that allows fewer units than the others makes the order smaller and is
+  recorded as `binding_limit` `aggregate_risk`. An open is refused (`aggregate risk
+  limit`) when no room is left or the room is below the minimum size.
+- It is checked again at the fill, at current equity and marks, with the order's own
+  reservation replaced by its risk from the fill price to its stop. Equity can fall, or a
+  held position's mark move away from its stop, while an order waits; a fill over the
+  limit is then rejected, never resized.
+- Exposure whose risk Trader cannot tell is refused, not counted as zero: a position with
+  no stop or more than one, or a pending open that was never sized.
+- It governs new exposure only. Closes, protective exits and amends that tighten a stop
+  are never refused, and an account over the limit is not reduced.
+- An unset limit refuses every open (`no aggregate risk limit set`).
+- **Not a maximum loss.** It is the planned loss if every stop filled at its level from
+  the current marks. Gaps, spread, commission and slippage can lose more. A mark is the
+  latest price Trader has: at sizing, the close of the instrument's latest bar; at a fill,
+  the open of its bar in that frame, which the broker marks before any fill. An instrument
+  with no bar in the frame keeps its older mark, which can be stale. Correlation is not
+  modelled: positions in correlated instruments count separately.
+- EMAX's results do not change. Run on one instrument it never asks to open while it
+  holds a position or has another open waiting (none of WFA-02's 31,527 opens did), so
+  only the open's own 1% counts. On EURUSD and GBPUSD together (the March 2024 replay in
+  [real-data-replay.md](real-data-replay.md)) every open was still bound by its own 1%.
 
 ### Entry price bound
 
@@ -488,7 +532,7 @@ order is sized, admitted or filled.
 
 | Field | On | Meaning |
 |---|---|---|
-| `binding_limit` | an open's `sized` line; the `rejected` line of an open refused by sizing for margin, leverage or minimum size, or refused at the fill | the limit that allowed the fewest units, before rounding down to the unit step: `instrument` (maximum units), `risk`, `margin`, `notional`, `order_leverage` or `gross_leverage`; the first of equals in that order. It also names the limit of an order refused as below the minimum size, is `margin` when no margin was left at all, and `gross_leverage` when no gross room was left. An order refused before sizing (a pending open, the closeout guard, or a market open with no decision close or a wrong-side stop or target) has none. It records what limited the size, which on a fill-time rejection need not be why the order was refused: see `reason` |
+| `binding_limit` | an open's `sized` line; the `rejected` line of an open refused by sizing for margin, leverage, aggregate risk or minimum size, or refused at the fill | the limit that allowed the fewest units, before rounding down to the unit step: `instrument` (maximum units), `risk`, `margin`, `notional`, `order_leverage`, `gross_leverage` or `aggregate_risk`; the first of equals in that order. It also names the limit of an order refused as below the minimum size, is `margin` when no margin was left at all, `gross_leverage` when no gross room was left, and `aggregate_risk` when no risk room was left. An order refused before sizing (a pending open, the closeout guard, or a market open with no decision close or a wrong-side stop or target) has none. It records what limited the size, which on a fill-time rejection need not be why the order was refused: see `reason` |
 | `entry_buffer`, `price_bound` | a sized open's `sized` line; `price_bound` also on a rejection for passing it | the [entry price bound](#entry-price-bound) in force; a zero buffer is written |
 | `risk_at_bound` | an open's `sized` line | units x (distance from the sizing price to the stop, plus the buffer): the most an accepted fill can risk to that stop. At most the risk budget |
 | `planned_risk` | an open's `sized` line | units x distance from the price the order was sized from to its `stop_loss`. That price is the `sized` line's `price` if it has one (a market open whose decision close differs from the price asked), else the `requested` line's `price` (equal to the close, or a resting order's trigger) |
