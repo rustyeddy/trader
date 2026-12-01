@@ -459,3 +459,53 @@ func TestBroker_OnFrame_CompletedFollowsEventOrderNotQueueOrder(t *testing.T) {
 	assert.Same(t, later, br.completed[1], "then cancelled by the closeout")
 	assert.Equal(t, "GBPUSD", br.completed[2].instrument, "then the liquidation")
 }
+
+// Known limitation (#762, audit F8): the margin rules judge the account once per
+// frame, on the positions' closing marks. A bar whose adverse extreme (a long's
+// low, a short's high) puts the margin level below the closeout level, but which
+// recovers by the close, closes nothing out; a real broker could have closed out
+// intrabar, earlier and at a worse price. The owner chose to document this, not
+// model it (see "Margin closeout" in docs/UsersGuide.md, with an illustration of
+// how large a loss a closeout takes under the default caps). A change to this is
+// deliberate, and replaces these assertions.
+//
+// 100,000 EURUSD at 1.11000 on $3000 of balance. At the close, 0.00500 against
+// the position: equity $2500 against $2210 (long) or $2230 (short) of margin,
+// healthy. At the extreme, 0.02500 against it: equity $500 against $2170 or
+// $2270, below 50%.
+func TestBroker_OnBar_KnownLimit762_CloseoutIsJudgedAtTheCloseNotTheExtreme(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		dir                   direction
+		high, low, close, bad int64 // bad is the adverse extreme
+	}{
+		{"long dips to its low", long, 111000, 108500, 110500, 108500},
+		{"short spikes to its high", short, 113500, 111000, 111500, 113500},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			captureLogs(t)
+			br := newBroker("t", testMarkets())
+			act := br.addAccount("a", usd(3000))
+			pos := &position{instrument: "EURUSD", direction: tc.dir, units: qty(100000), entryPrice: px(111000), markPrice: px(111000)}
+			act.positions["EURUSD"] = pos
+			bar := daily(marketdata.Bar{Instrument: "EURUSD", Time: testStart,
+				Mid: marketdata.OHLC{Open: px(111000), High: px(tc.high), Low: px(tc.low), Close: px(tc.close)}})
+
+			require.NoError(t, br.onBar(context.Background(), bar))
+
+			assert.Same(t, pos, act.positions["EURUSD"], "the position is still open")
+			assert.Empty(t, br.closeouts(), "no margin closeout order")
+			assert.True(t, act.closedOutAt.IsZero())
+			status, err := defaultMarginPolicy(act)
+			require.NoError(t, err)
+			assert.Equal(t, marginHealthy, status, "healthy at the close")
+
+			// The same account judged at the bar's adverse extreme would be
+			// liquidated, so this test fails if closeout moves there.
+			pos.markPrice = px(tc.bad)
+			status, err = defaultMarginPolicy(act)
+			require.NoError(t, err)
+			assert.Equal(t, marginLiquidate, status, "below the closeout level at the extreme")
+		})
+	}
+}
