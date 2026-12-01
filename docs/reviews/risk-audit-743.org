@@ -204,7 +204,7 @@ the risk limit for those opens; D3 should be settled first.
 | F5      | D4       | #748  | replaced (fixed)                                 |
 | F6      | -        | #761  | none; open                                       |
 | F7      | -        | #749  | none; fixed                                      |
-| F8      | -        | #762  | none; open                                       |
+| F8      | -        | #762  | none; documented, pinned by =KnownLimit762=      |
 | F9      | -        | #763  | none; open                                       |
 | F10     | D5       | #750  | replaced (fixed)                                 |
 
@@ -213,9 +213,10 @@ F7: since #749 =events.jsonl= records the binding limit, planned risk, risk at
 fill and excess loss (see "Order risk record" in =docs/UsersGuide.md=). The
 findings above describe =2175c45=.
 
-#743 is closed. Still open: modelling trading costs (F6, #761), margin closeout
-on closing prices only (F8, #762) and rewriting =docs/account-risk.md= (F9,
-#763).
+#743 is closed. Still open: modelling trading costs (F6, #761) and rewriting
+=docs/account-risk.md= (F9, #763). Margin closeout on closing prices only (F8,
+#762) is documented as a known limitation ("Margin closeout" in
+=docs/UsersGuide.md=), not modelled.
 
 ** Known defects and invariants
 A test named =KnownDefect743= asserts unsafe behaviour as it is today. It is not

@@ -444,6 +444,26 @@ optimum; no option changes it.
   only the open's own 1% counts. On EURUSD and GBPUSD together (the March 2024 replay in
   [real-data-replay.md](real-data-replay.md)) every open was still bound by its own 1%.
 
+### Margin closeout
+
+An account whose margin level (equity divided by the margin in use) falls below the
+closeout level, 50%, has positions closed by the broker, worst loser first, until it is
+no longer below it (`margin_policy` `default`). The level is judged once per frame, after the
+fills, at the bars' closes, and the closeout fills at the close (#762).
+
+- **Intrabar moves are not judged.** A bar whose low (for a long) or high (for a short)
+  took the account below the closeout level, but which recovered by the close, closes
+  nothing out. A real broker could have closed out during the bar, earlier and at a worse
+  price.
+- Under the default settings that needs a very large loss. The [leverage
+  caps](#leverage-caps) hold gross notional to 10x equity, so the margin in use is at most
+  about 20% of equity on EURUSD (2% margin) and 50% on GBPUSD (5%). Equity must then fall
+  to half of that: a loss of about 90% (EURUSD) or 75% (GBPUSD), many times the 3%
+  [aggregate risk limit](#aggregate-risk-limit). It does not affect normal runs.
+- It would matter with higher leverage caps, higher margin rates or a higher closeout
+  level. The engine's test `TestBroker_OnBar_KnownLimit762_CloseoutIsJudgedAtTheCloseNotTheExtreme`
+  pins the behaviour, so a change to it is deliberate.
+
 ### Entry price bound
 
 An entry that fills at a worse price than it was sized from would risk more than the 1%
