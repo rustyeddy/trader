@@ -268,6 +268,25 @@ func TestBroker_OnBar_CloseWithoutAPositionIsRejectedNotFatal(t *testing.T) {
 	assert.Empty(t, br.orders["EURUSD"], "a rejected order is no longer waiting")
 }
 
+// A close with no position is rejected before its price is rounded: on a valid
+// bar below one tick, rounding first made it a fatal errNoExecutablePrice.
+func TestBroker_OnBar_CloseWithoutAPositionIsRejectedBeforeRounding(t *testing.T) {
+	captureLogs(t)
+	br, _ := newFillBroker()
+	cl := &order{accountID: "a", instrument: "EURUSD", action: close, orderType: marketOrder, Time: testStart}
+	require.NoError(t, br.submit(context.Background(), cl))
+	sub := num.MustParsePrice("0.000009") // under EURUSD's 0.00001 tick
+	b := daily(marketdata.Bar{Instrument: "EURUSD", Time: testStart.AddDate(0, 0, 1),
+		Mid: marketdata.OHLC{Open: sub, High: sub, Low: sub, Close: sub}})
+	require.NoError(t, b.Validate())
+
+	require.NoError(t, br.onBar(context.Background(), b))
+
+	assert.Equal(t, stateRejected, cl.state)
+	assert.Contains(t, cl.history[len(cl.history)-1].reason, "no position to close")
+	assert.Empty(t, br.orders["EURUSD"])
+}
+
 func TestBroker_OnBar_OpenOverAnExistingPositionIsFatal(t *testing.T) {
 	captureLogs(t)
 	br, act := newFillBroker()

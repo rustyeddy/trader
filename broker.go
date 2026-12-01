@@ -831,7 +831,10 @@ func (br *broker) fill(o *order, p num.Price, at time.Time) error {
 	buys := o.direction == long
 	if o.action == close {
 		pos := act.positions[o.instrument]
-		buys = pos != nil && pos.direction == short // with no position the account rejects it
+		if pos == nil { // before rounding: with no position there is no side to round for
+			return reject(o, at, "%w: %s", errNoPosition, o.instrument)
+		}
+		buys = pos.direction == short
 	}
 	p, err := m.executable(p, buys)
 	if err != nil {
