@@ -49,6 +49,8 @@ can do worse. The journal records a realized loss beyond planned risk as
 | `aggregate_risk` | (equity × limit − held − pending risk) ÷ (stop distance + entry buffer) | 3% (#748) |
 | `instrument` | the instrument's maximum units, when it has one | none |
 
+- **Entry buffer** in the formulas is the instrument's buffer for a market or stop
+  entry and zero for a limit entry ([At the fill](#at-the-fill)).
 - **Held and pending:** positions count at their marks and their live stops; pending
   opens at their reference prices and their price bounds.
 - **Missing inputs:** an account with no gross or risk room left, an unset cap, or
@@ -61,8 +63,10 @@ can do worse. The journal records a realized loss beyond planned risk as
 ## At the fill
 
 - **Entry price bound** (#746). A market or stop entry may fill at most its buffer
-  past its sizing price: EURUSD 2 pips, GBPUSD 3 pips. Past it, the fill is
-  rejected as a missed trade. The risk to the stop at the bound is `risk_at_bound`.
+  past its sizing price: EURUSD 2 pips, GBPUSD 3 pips. A limit entry's buffer is
+  zero, so its limit price is its bound; the sizing formulas above use that zero
+  for it. Past the bound, the fill is rejected as a missed trade. The risk to the
+  stop at the bound is `risk_at_bound`.
 - **Prices.** On a bar with both quotes every order trades on its side, a buy at the
   ask and a sell at the bid (#750, #761); otherwise on the bar's own series. Fills
   are rounded to whole ticks against the order. See "Fill prices" and "Ticks" in
