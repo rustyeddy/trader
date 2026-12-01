@@ -448,19 +448,24 @@ optimum; no option changes it.
 
 An account whose margin level (equity divided by the margin in use) falls below the
 closeout level, 50%, has positions closed by the broker, worst loser first, until it is
-no longer below it (`margin_policy` `default`). The level is judged once per frame, after the
-fills, at the bars' closes, and the closeout fills at the close (#762).
+no longer below it (`margin_policy` `default`).
 
-- **Intrabar moves are not judged.** A bar whose low (for a long) or high (for a short)
-  took the account below the closeout level, but which recovered by the close, closes
-  nothing out. A real broker could have closed out during the bar, earlier and at a worse
-  price.
-- Under the default settings that needs a very large loss. The [leverage
-  caps](#leverage-caps) hold gross notional to 10x equity, so the margin in use is at most
-  about 20% of equity on EURUSD (2% margin) and 50% on GBPUSD (5%). Equity must then fall
-  to half of that: a loss of about 90% (EURUSD) or 75% (GBPUSD), many times the 3%
-  [aggregate risk limit](#aggregate-risk-limit). It does not affect normal runs.
-- It would matter with higher leverage caps, higher margin rates or a higher closeout
+- **Trigger:** the level is judged once per frame, after the fills, on the positions'
+  closing marks, the bars' closes on their own series (the mid for OANDA).
+- **Fill:** a closeout fills at the bar's close on its side (#761): on a quoted bar a
+  long sells at the bid's close and a short buys at the ask's close; on a bar without
+  both quotes, at the mark. See [Fill prices](#fill-prices).
+- **Intrabar moves are not judged** (#762). A bar whose low (for a long) or high (for a
+  short) took the account below the closeout level, but which recovered by the close,
+  closes nothing out. A real broker could have closed out during the bar, earlier and at
+  a worse price.
+- **An illustration of how far away it is,** not a threshold. Assume the
+  [leverage caps](#leverage-caps)' full 10x gross exposure, with margin estimated at the
+  entry prices: the margin in use is then about 20% of equity on EURUSD (2% margin) and
+  50% on GBPUSD (5%), and equity would have to fall to half of that, a loss of about 90%
+  (EURUSD) or 75% (GBPUSD). The actual level depends on the positions held and their
+  marked notional, which moves with the price.
+- It matters more with higher leverage caps, higher margin rates or a higher closeout
   level. The engine's test `TestBroker_OnBar_KnownLimit762_CloseoutIsJudgedAtTheCloseNotTheExtreme`
   pins the behaviour, so a change to it is deliberate.
 

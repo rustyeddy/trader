@@ -461,13 +461,13 @@ func TestBroker_OnFrame_CompletedFollowsEventOrderNotQueueOrder(t *testing.T) {
 }
 
 // Known limitation (#762, audit F8): the margin rules judge the account once per
-// frame, at the bars' closes. A bar whose adverse extreme (a long's low, a
-// short's high) puts the margin level below the closeout level, but which
+// frame, on the positions' closing marks. A bar whose adverse extreme (a long's
+// low, a short's high) puts the margin level below the closeout level, but which
 // recovers by the close, closes nothing out; a real broker could have closed out
 // intrabar, earlier and at a worse price. The owner chose to document this, not
-// model it: under the default leverage caps a closeout needs a loss of about 75%
-// to 90% of equity (see "Margin closeout" in docs/UsersGuide.md). A change to
-// this is deliberate, and replaces these assertions.
+// model it (see "Margin closeout" in docs/UsersGuide.md, with an illustration of
+// how large a loss a closeout takes under the default caps). A change to this is
+// deliberate, and replaces these assertions.
 //
 // 100,000 EURUSD at 1.11000 on $3000 of balance. At the close, 0.00500 against
 // the position: equity $2500 against $2210 (long) or $2230 (short) of margin,
