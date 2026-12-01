@@ -179,17 +179,6 @@ func (c *catalog) keyFor(symbol string) (string, error) {
 	return m.key, nil
 }
 
-// checkPrices reports an error unless every price of b is a whole number of
-// m's ticks.
-func (m *market) checkPrices(b marketdata.OHLC) error {
-	for _, p := range []num.Price{b.Open, b.High, b.Low, b.Close} {
-		if ok, err := p.DivisibleBy(m.tick); err != nil || !ok {
-			return fmt.Errorf("%s price %s is not a multiple of the tick %s", m.key, p, m.tick)
-		}
-	}
-	return nil
-}
-
 // checkOrderPrices reports an error unless the open's reference or trigger
 // price, stop, optional target and trailing distance are each a whole number of
 // the market's ticks. Off-tick values are refused, never rounded: rounding would
@@ -208,42 +197,35 @@ func (m *market) checkOrderPrices(o *order) error {
 }
 
 // checkFrame is the engine's boundary check: every bar of the frame must carry
-// exactly a configured engine key, with prices on that market's tick. A
-// provider spelling is an error here, not a second instrument, so a bar that
-// was not normalized can never be silently missed by the queues and positions
-// held under the engine key. It changes nothing.
+// exactly a configured engine key. A provider spelling is an error here, not a
+// second instrument, so a bar that was not normalized can never be silently
+// missed by the queues and positions held under the engine key. Its prices are
+// observations, not orders, and need not be whole ticks: a mid can sit between
+// two (executable rounds what an order trades at). It changes nothing.
 func (c *catalog) checkFrame(f frame) error {
 	for _, b := range f.bars {
-		m, ok := c.byKey[b.Instrument]
-		if !ok {
+		if _, ok := c.byKey[b.Instrument]; !ok {
 			return fmt.Errorf("%w: a bar for %q is not under an engine key; normalize the bars first", errUnknownInstrument, b.Instrument)
-		}
-		if err := m.checkPrices(b.OHLC()); err != nil {
-			return fmt.Errorf("bar at %s: %w", b.Time.Format(barTimeLayout), err)
 		}
 	}
 	return nil
 }
 
 // normalize rewrites loaded bars to the engine key of their instrument, before
-// the engine sees them, and checks every price is a whole number of the
-// market's ticks. A provider spelling therefore never reaches the engine as a
-// second instrument. Every bar is checked before any is changed, so a refused
-// set is left exactly as it was.
+// the engine sees them. A provider spelling therefore never reaches the engine
+// as a second instrument. Every bar is checked before any is changed, so a
+// refused set is left exactly as it was. The prices are left exactly as they
+// were: a bar is an observation, and every series it has goes to the engine.
 func (c *catalog) normalize(md *marketdata.Series) error {
 	key, err := c.keyFor(md.Instrument)
 	if err != nil {
 		return fmt.Errorf("bars: %w", err)
 	}
-	m := c.byKey[key]
 	for _, b := range md.Bars {
 		if b.Instrument != "" {
 			if bk, err := c.keyFor(b.Instrument); err != nil || bk != key {
 				return fmt.Errorf("bars: a %q bar is in the %q set", b.Instrument, key)
 			}
-		}
-		if err := m.checkPrices(b.OHLC()); err != nil {
-			return fmt.Errorf("bars: %w", err)
 		}
 	}
 	md.Instrument = key
@@ -251,86 +233,6 @@ func (c *catalog) normalize(md *marketdata.Series) error {
 		md.Bars[i].Instrument = key
 	}
 	return nil
-}
-
-// roundToTicks makes each bar of the series carry one price series, the one the
-// engine trades (Bar.OHLC: mid first), rounded to the nearest tick of the
-// instrument's market; a price exactly between two ticks rounds up. It is how a
-// series from a reader, whose mid price can sit between two ticks, enters an engine
-// that trades whole ticks. The other series (bid, ask, trade) are dropped from the
-// bar: a mid rounded on its own is no longer the midpoint of an unrounded bid and
-// ask, so the bar would no longer be valid with them. It changes the bars it is
-// given, so the caller passes a copy; an instrument with no market is an error.
-//
-// What the bar loses is returned, one barPrices per bar (#750): the name of the
-// series it kept, and, when it had both a bid and an ask, those rounded outward
-// to whole ticks (the bid down, the ask up, so neither is better than the data
-// said; OANDA's are already whole ticks). Only the broker's resting exits read
-// them; nothing else sees them.
-func (c *catalog) roundToTicks(s *marketdata.Series) ([]barPrices, error) {
-	key, err := c.keyFor(s.Instrument)
-	if err != nil {
-		return nil, fmt.Errorf("bars: %w", err)
-	}
-	tick := c.byKey[key].tick
-	prices := make([]barPrices, len(s.Bars))
-	for i := range s.Bars {
-		b := &s.Bars[i]
-		prices[i].basis = seriesName(*b)
-		if !b.Bid.IsZero() && !b.Ask.IsZero() {
-			bid, err := roundSeries(b.Bid, func(p num.Price) (num.Price, error) { return p.RoundDown(tick) })
-			if err != nil {
-				return nil, fmt.Errorf("bars: %s bid: %w", key, err)
-			}
-			ask, err := roundSeries(b.Ask, func(p num.Price) (num.Price, error) { return p.RoundUp(tick) })
-			if err != nil {
-				return nil, fmt.Errorf("bars: %s ask: %w", key, err)
-			}
-			prices[i].bid, prices[i].ask = bid, ask
-		}
-		o, err := roundSeries(b.OHLC(), func(p num.Price) (num.Price, error) { return nearestTick(p, tick) })
-		if err != nil {
-			return nil, fmt.Errorf("bars: %s: %w", key, err)
-		}
-		b.Bid, b.Ask, b.Trade, b.Mid = marketdata.OHLC{}, marketdata.OHLC{}, marketdata.OHLC{}, o
-	}
-	return prices, nil
-}
-
-// roundSeries applies round to each of s's prices.
-func roundSeries(s marketdata.OHLC, round func(num.Price) (num.Price, error)) (marketdata.OHLC, error) {
-	for _, p := range []*num.Price{&s.Open, &s.High, &s.Low, &s.Close} {
-		r, err := round(*p)
-		if err != nil {
-			return marketdata.OHLC{}, fmt.Errorf("price %s: %w", *p, err)
-		}
-		*p = r
-	}
-	return s, nil
-}
-
-// nearestTick returns the multiple of tick nearest p; a tie rounds up.
-func nearestTick(p, tick num.Price) (num.Price, error) {
-	down, err := p.RoundDown(tick)
-	if err != nil {
-		return num.Price{}, err
-	}
-	up, err := p.RoundUp(tick)
-	if err != nil {
-		return num.Price{}, err
-	}
-	below, err := p.Sub(down)
-	if err != nil {
-		return num.Price{}, err
-	}
-	above, err := up.Sub(p)
-	if err != nil {
-		return num.Price{}, err
-	}
-	if above.Cmp(below) <= 0 {
-		return up, nil
-	}
-	return down, nil
 }
 
 // keys lists the engine keys in a fixed order.

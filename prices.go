@@ -1,9 +1,11 @@
 package trader
 
 import (
-	"time"
+	"errors"
+	"fmt"
 
 	"github.com/rustyeddy/trader/marketdata"
+	"github.com/rustyeddy/trader/num"
 )
 
 // The values of a filled order's price basis (journal price_basis): the price
@@ -14,25 +16,6 @@ const (
 	basisMid   = "mid"
 	basisTrade = "trade"
 )
-
-// barKey names one bar of one instrument.
-type barKey struct {
-	instrument string
-	time       time.Time
-}
-
-// barPrices is what the engine keeps of a bar beside the single series it trades
-// (#750): the name of that series in the data (basis), and the bar's bid and ask,
-// when it had both, rounded outward to whole ticks. The bar itself carries only
-// the tick-rounded series, so strategies, sizing, marks and entries see what they
-// always did; the quotes are read only for the broker's resting exits.
-type barPrices struct {
-	basis    string
-	bid, ask marketdata.OHLC // both zero when the bar was not quoted
-}
-
-// quoted reports whether the bar had both a bid and an ask.
-func (p barPrices) quoted() bool { return !p.bid.IsZero() && !p.ask.IsZero() }
 
 // seriesName is the name of the series b.OHLC returns: mid, then trade, then
 // bid, then ask; "" for a bar with none.
@@ -48,43 +31,47 @@ func seriesName(b marketdata.Bar) string {
 	return ""
 }
 
-// atOpen collapses s to its opening price, as openOnly does a bar.
-func atOpen(s marketdata.OHLC) marketdata.OHLC {
-	o := s.Open
-	return marketdata.OHLC{Open: o, High: o, Low: o, Close: o}
-}
-
-// pricesOf is what the broker knows of b's prices (see barPrices): from the run's
-// table when it has the bar, else what the bar itself shows, its quotes included
-// when it has both.
-func (br *broker) pricesOf(b marketdata.Bar) barPrices {
-	if p, ok := br.prices[barKey{b.Instrument, b.Time}]; ok {
-		return p
-	}
-	p := barPrices{basis: seriesName(b)}
-	if !b.Bid.IsZero() && !b.Ask.IsZero() {
-		p.bid, p.ask = b.Bid, b.Ask
-	}
-	return p
-}
+// quoted reports whether b has both a bid and an ask.
+func quoted(b marketdata.Bar) bool { return !b.Bid.IsZero() && !b.Ask.IsZero() }
 
 // seriesFor is the price series o executes against on b, and its name. A resting
 // exit the broker holds (a stop, trailing or not, or a take profit) trades on its
-// exit side when the bar was quoted: a long's exit sells at the bid and a short's
-// buys at the ask (#750). Everything else, and every exit on a bar without both
-// quotes, uses the bar's own series. open says b is the bar as known at its open
-// (openOnly), so the exit side is collapsed to its open too.
-func (br *broker) seriesFor(b marketdata.Bar, o *order, open bool) (marketdata.OHLC, string) {
-	p := br.pricesOf(b)
-	if o.action != close || (o.reason != reasonStopLoss && o.reason != reasonTakeProfit) || !p.quoted() {
-		return b.OHLC(), p.basis
+// exit side when the bar has both quotes: a long's exit sells at the bid and a
+// short's buys at the ask (#750). Everything else, and every exit on a bar
+// without both quotes, uses b.OHLC. On the bar as known at its open (openOnly)
+// every series is already collapsed to its open.
+func seriesFor(b marketdata.Bar, o *order) (marketdata.OHLC, string) {
+	if o.action != close || (o.reason != reasonStopLoss && o.reason != reasonTakeProfit) || !quoted(b) {
+		return b.OHLC(), seriesName(b)
 	}
-	side, name := p.bid, basisBid
 	if o.direction == short {
-		side, name = p.ask, basisAsk
+		return b.Ask, basisAsk
 	}
-	if open {
-		side = atOpen(side)
+	return b.Bid, basisBid
+}
+
+// errNoExecutablePrice reports a price that is not a positive whole number of
+// the market's ticks once rounded for execution.
+var errNoExecutablePrice = errors.New("no executable price")
+
+// executable is p as a price an order can trade at in m: a whole number of m's
+// ticks, rounded against the order, a buy up and a sell down, so rounding never
+// makes a fill better than the observation it came from. A price already on a
+// tick is unchanged. A bar's prices are observations and may sit between ticks
+// (a mid between a bid and an ask an odd number of ticks apart); only the
+// prices an order executes or is sized at are rounded, here. A sell that
+// rounds to zero, or a buy that overflows, has no executable price.
+func (m *market) executable(p num.Price, buys bool) (num.Price, error) {
+	round := p.RoundDown
+	if buys {
+		round = p.RoundUp
 	}
-	return side, name
+	r, err := round(m.tick)
+	if err != nil {
+		return num.Price{}, fmt.Errorf("%w: %s %s: %v", errNoExecutablePrice, m.key, p, err)
+	}
+	if r.IsZero() {
+		return num.Price{}, fmt.Errorf("%w: %s %s rounds to %s at the tick %s", errNoExecutablePrice, m.key, p, r, m.tick)
+	}
+	return r, nil
 }

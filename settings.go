@@ -46,9 +46,9 @@ const (
 // both a bid and an ask, the broker's resting exits (stops, trailing stops and
 // take profits) trigger, fill and trail on their exit side, a long's on the bid
 // and a short's on the ask (#750). Everything else (market entries and closes,
-// resting entries, margin closeouts, marks and the prices strategies are shown and
-// sized from) trades on the bar's own series, the tick-rounded mid. A bar without
-// both quotes trades everything on its own series.
+// resting entries, margin closeouts, marks and sizing) trades on the bar's own
+// series, the mid. A bar without both quotes trades everything on its own series.
+// Fills are rounded to whole ticks against the order (market.executable).
 const ExitPricePolicyExitSide = "exit_side"
 
 // Settings are the risk and account settings a run is sized and admitted under,

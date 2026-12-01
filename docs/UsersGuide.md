@@ -284,9 +284,10 @@ refused with an error naming it.
 Indicators are prefilled: the bars of the UTC month before `--from`, when they can be
 loaded, only warm the strategy up (they are not traded and not counted). A missing
 month is simply not there; if the earlier months are stale, or bad and `--allow-bad`
-is not given, the run goes without a warm-up (the log says so). The engine rounds
-prices to the nearest tick of the market (a mid between two ticks rounds up); the
-stored data is not changed.
+is not given, the run goes without a warm-up (the log says so). Bars reach the engine
+and the strategy as stored, bid, ask and mid included; a mid can sit between two ticks.
+Only the prices orders are sized and filled at are rounded to a whole tick (see
+[Ticks](#ticks)).
 
 Output: the engine's summary for the run (bars, orders, trades, money, open
 positions), then `run <RunID>: <directory>`.
@@ -496,9 +497,9 @@ a position trade on that side (#750):
 | a short's take profit | the ask's low reaches it | the target, or the ask's open if the ask opened below it |
 | a trailing stop | as a stop | as a stop; a long's trails from the bid's high, a short's from the ask's low |
 
-- Everything else stays on the bar's mid, rounded to the tick as before: market entries,
-  strategy closes, resting entries, margin closeouts, marks and equity, sizing and the
-  [entry price bound](#entry-price-bound), and the bars strategies are shown. This is a
+- Everything else stays on the bar's mid: market entries, strategy closes, resting
+  entries, margin closeouts, marks and equity, sizing and the
+  [entry price bound](#entry-price-bound). Strategies are shown the whole bar. This is a
   mixed basis, not a model of the spread: entries pay none of it, so results are still
   better than a live account's. Spread, commission and financing are not modelled.
 - The order within a bar is unchanged. What the bar opened at comes first, so a target
@@ -509,7 +510,6 @@ a position trade on that side (#750):
   different exit can change every later trade.
 - A bar with only one of the two, or with none (trade or mid data, such as the scenario
   regression's), trades everything on its own series as before. No bid or ask is made up.
-  The bid is rounded down and the ask up to a whole tick when they are not on one.
 - An amended stop is checked against the position's mark, which is the mid. A long's
   new stop just under it can already be at or above the bid: it is accepted, and
   triggers no earlier than the next bar.
@@ -517,6 +517,36 @@ a position trade on that side (#750):
   the summary how many traded bars were quoted (`price_series`).
 - Results from before this (all on the mid) are not comparable: rerun them before
   relying on them, as the WFA-02 results need to be.
+
+### Ticks
+
+A bar is an observation: its prices are kept exactly as the data has them, and a mid
+between two ticks (bid and ask an odd number of ticks apart) is a normal price. An
+order is not: what it is sized and filled at must be a price the market can trade, a
+whole number of its ticks. One rule rounds every such price, **against the order**: a
+buy rounds up and a sell rounds down, so rounding never makes a fill better than the
+bar it came from (#750).
+
+- A fill: a market order at the open, a resting order the bar gapped through, a margin
+  closeout at the mark. A long buys to open and sells to close; a short the reverse.
+  A price already on a tick is unchanged, so a stop or target filled at its level is.
+- A market open's reference price, the decision close: a long's rounds up and a short's
+  down. That moves it away from the stop, so the stop stays on its losing side and
+  sizing uses no less than the real distance to it; the
+  [entry price bound](#entry-price-bound) is set from it.
+- A trailing stop's new level: a long's (a sell) down, a short's (a buy) up, so it is
+  never closer than the trail.
+- A strategy's own prices (stop, target, trail, a resting entry's trigger) must already
+  be whole ticks; an off-tick one is refused, never rounded. A strategy that derives a
+  stop from a close between ticks rounds it itself (EMAX rounds it away from the entry).
+- Marks, equity and the risk checks use the observed prices unrounded.
+- A sell that would round to zero is no price: the run stops with an error rather than
+  fill at zero.
+
+Each rounding costs up to a tick, about half a tick on average for a mid between ticks.
+On the March 2024 fixture EMAX's results moved from equity $9,910.70 to $9,901.00 with
+this: $1.46 because EMAX now decides on the unrounded mids, and $8.23 from rounding its
+fills against it over 212 round trips.
 
 ### Results
 

@@ -171,14 +171,15 @@ account and broker (`replay.go`, `backtest.go`):
   tested (`trader_test.go`, `service/backtest_test.go`, `cmd/trader`).
 - Mid prices and ticks (#667). A canonical mid is the exact midpoint of bid and
   ask, so it can sit half a tick from a whole tick (1.100005 for ticks of 0.00001).
-  `trader.RunSeries` rounds every bar price to the nearest tick of the market (a
-  tie goes up) as the bars enter the engine (`catalog.roundToTicks`), on its own
-  copy: the canonical data and the series passed in are unchanged. The series is
-  validated as it was given first; the engine's bar then carries only the price
-  series it trades (`Bar.OHLC`, as `Mid`), since a rounded mid is no longer the
-  midpoint of the stored bid and ask. The engine and its strategies only see whole
-  ticks. The scenario path does not round: it
-  still refuses a bar that is off the tick.
+  A bar is an observation and is never rounded (#750): `trader.RunSeries` validates
+  each series and passes every bar whole (bid, ask, mid, trade) to the broker and
+  the strategy, local or remote. Only order prices are rounded, by one helper,
+  `market.executable`, against the order (a buy up, a sell down): fills
+  (`broker.fill`), a market open's decision reference (`trader.priceAtDecision`)
+  and trailing-stop levels (`broker.trailStops`). A strategy's own order prices
+  must already be whole ticks (`market.checkOrderPrices`); EMAX rounds a stop
+  derived from an off-tick close away from the entry. The broker's resting exits
+  read the bar's own `Bid`/`Ask` (`seriesFor`, `prices.go`).
 - Warm-up. `trader.RunSeries` takes `tradeFrom`: a bar that opens before it is a
   warm-up bar, shown to a strategy that implements `warmer` only to prefill its
   indicators (EMAX feeds its EMAs, takes no position, places no order), never

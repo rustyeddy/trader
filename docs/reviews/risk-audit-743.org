@@ -184,8 +184,9 @@ No policy numbers are proposed here.
   and an ask, every resting exit the broker holds (stop, trailing stop, take
   profit) triggers, fills and trails on its exit side: a long's on the bid, a
   short's on the ask. Market entries and closes, resting entries, margin
-  closeouts, marks and sizing stay on the tick-rounded mid; full spread and
-  costs (F6) are separate. The run records the policy, each fill's price basis
+  closeouts, marks and sizing stay on the mid; full spread and costs (F6) are
+  separate. Bars reach the engine and strategies whole and unrounded; only order
+  prices are rounded to whole ticks, against the order (owner revision on #760). The run records the policy, each fill's price basis
   and the quoted bar counts. See "Exit prices" in =docs/UsersGuide.md=. The
   original question: trigger and fill protective stops on the exit side where
   bars have bid and ask, and decide whether entries, strategy closes, take

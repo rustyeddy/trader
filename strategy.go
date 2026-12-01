@@ -242,7 +242,10 @@ func (e *emax) openOrder(b marketdata.Bar, d direction) *order {
 
 // stopFor places the stop stopPct of the entry price away on the losing side:
 // below a long, above a short. The distance rounds down to the price tick but
-// is at least one tick. A stop that would fall below zero is an error, and the
+// is at least one tick. The entry is a bar's close, which can sit between two
+// ticks (a mid of an odd spread); the stop is an order price, so it is then
+// rounded to a whole tick away from the entry, a long's down and a short's up,
+// which only widens it. A stop that would fall below zero is an error, and the
 // entry is skipped.
 //
 // The product is rounded half-even at 1e-8 before the floor, so a product just
@@ -262,9 +265,17 @@ func (e *emax) stopFor(entry num.Price, d direction) (num.Price, error) {
 		dist = e.tick
 	}
 	if d == short {
-		return entry.Add(dist)
+		stop, err := entry.Add(dist)
+		if err != nil {
+			return num.Price{}, err
+		}
+		return stop.RoundUp(e.tick)
 	}
-	return entry.Sub(dist)
+	stop, err := entry.Sub(dist)
+	if err != nil {
+		return num.Price{}, err
+	}
+	return stop.RoundDown(e.tick)
 }
 
 // emaOnBar feeds an EMA the bar's close and returns its value, and false until it

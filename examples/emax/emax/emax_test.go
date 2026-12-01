@@ -126,6 +126,34 @@ func TestOnBars_AnOpenCarriesTheEntryAndAStopAWholeNumberOfTicksAway(t *testing.
 	assert.Equal(t, price("1.188"), stops[0], "1% of 1.2 is 0.012, below a long")
 }
 
+// A close between two ticks (the mid of an odd spread) still gives a stop on a
+// whole tick, rounded away from the entry: the engine refuses an off-tick stop.
+func TestOnBars_AnEntryBetweenTicksGetsAStopOnAWholeTick(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		closes []string
+		stop   string
+	}{
+		{"long", []string{"1.1", "1.1", "1.1", "1.100035"}, "1.08903"},  // 1.089035, down
+		{"short", []string{"1.2", "1.2", "1.2", "1.100035"}, "1.11104"}, // 1.111035, up
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := New(cfg())
+			require.NoError(t, err)
+			var stops []num.Price
+			for _, c := range tc.closes {
+				orders, err := s.OnBars([]marketdata.Bar{bar("EURUSD", c)}, nil)
+				require.NoError(t, err)
+				for _, o := range orders {
+					stops = append(stops, o.StopLoss)
+				}
+			}
+			require.Len(t, stops, 1)
+			assert.Equal(t, price(tc.stop), stops[0])
+		})
+	}
+}
+
 func TestOnBars_EachInstrumentHasItsOwnState(t *testing.T) {
 	s, err := New(cfg())
 	require.NoError(t, err)
