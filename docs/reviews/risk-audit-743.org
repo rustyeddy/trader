@@ -202,7 +202,7 @@ the risk limit for those opens; D3 should be settled first.
 | F2      | D2       | #746  | replaced (fixed)                                 |
 | F3, F4  | D3       | #747  | replaced (fixed)                                 |
 | F5      | D4       | #748  | replaced (fixed)                                 |
-| F6      | -        | #761  | none; open                                       |
+| F6      | D6       | #761  | none; spread fixed, commission/slippage deferred |
 | F7      | -        | #749  | none; fixed                                      |
 | F8      | -        | #762  | none; documented, pinned by =KnownLimit762=      |
 | F9      | -        | #763  | none; open                                       |
@@ -213,10 +213,11 @@ F7: since #749 =events.jsonl= records the binding limit, planned risk, risk at
 fill and excess loss (see "Order risk record" in =docs/UsersGuide.md=). The
 findings above describe =2175c45=.
 
-#743 is closed. Still open: modelling trading costs (F6, #761) and rewriting
-=docs/account-risk.md= (F9, #763). Margin closeout on closing prices only (F8,
-#762) is documented as a known limitation ("Margin closeout" in
-=docs/UsersGuide.md=), not modelled.
+#743 is closed. F6: since #761 every fill on a quoted bar trades on its side, so
+the spread is paid; commission, financing and slippage are deferred (D6c) and
+marks stay on the mid ("Fill prices" in =docs/UsersGuide.md=). F8 (#762) is
+documented as a known limitation ("Margin closeout" in =docs/UsersGuide.md=), not
+modelled. Still open: rewriting =docs/account-risk.md= (F9, #763).
 
 ** Known defects and invariants
 A test named =KnownDefect743= asserts unsafe behaviour as it is today. It is not
