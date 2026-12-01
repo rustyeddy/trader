@@ -7,9 +7,14 @@ details, with examples and the journal fields, are in the
 ([adr-decisions.org](arch/adr-decisions.org)) and the owner decisions of the risk
 audit ([risk-audit-743.org](reviews/risk-audit-743.org)).
 
-**Planned risk is not a maximum loss.** An open is sized so that a fill at its
-stop loses about 1% of equity. A gap through the stop, a closed market or slippage
-can lose more, and the journal records any excess (`excess_loss`).
+**Planned risk is not a maximum loss.** The 1% risk per trade is a budget
+ceiling, a fraction of equity at sizing. It covers the modelled loss from the worst
+entry fill the [price bound](#at-the-fill) permits to the specified stop, assuming
+the stop fills at its price. Other sizing limits can make the position smaller, and
+its planned risk with it. A realized loss can be larger: when a bar opens past a
+stop, Trader fills the stop at that open (a gap), and a closed market or slippage
+can do worse. The journal records a realized loss beyond planned risk as
+`excess_loss`.
 
 ## The path of an open
 
@@ -24,10 +29,11 @@ can lose more, and the journal records any excess (`excess_loss`).
    after sizing.
 3. **Queued** (`broker.reserved`). Until it fills, the open reserves its margin,
    notional and risk, so later opens are sized against what is left.
-4. **Fill** (`broker.fill`, `account.applyFill`). The fill is rejected, never
-   resized, when it is past the entry price bound (#746), or when at the fill
-   price it would breach the leverage caps or the aggregate risk limit. A filled
-   open places its stop and target as resting exits.
+4. **Fill** (`broker.fill`, `account.applyFill`). An entry is rechecked at its
+   actual fill price and rejected, never resized, when it is past the entry price
+   bound (#746), needs more margin than is available, exceeds the maximum order
+   notional, or would breach the leverage caps or the aggregate risk limit. A
+   filled open places its stop and target as resting exits.
 5. **Every frame** (`broker.enforceMargin`). The margin level is judged on the
    positions' closing marks; below the closeout level the broker liquidates.
 
@@ -88,8 +94,6 @@ can lose more, and the journal records any excess (`excess_loss`).
 - Commission, financing and slippage (#761, deferred). The spread is paid on quoted
   bars; marks stay on the mid.
 - Margin closeout at a bar's extremes (#762).
-- Gaps beyond the stop are not prevented, only bounded by size and reported (audit
-  F3).
 - Per-currency exposure, correlation, daily or drawdown loss limits, and kill
   switches (#692). The catalog holds EURUSD and GBPUSD, both quoted in the account
   currency, USD.
