@@ -42,14 +42,18 @@ const (
 	AggregateRiskPolicyUnlimited = "unlimited"
 )
 
-// ExitPricePolicyExitSide is the value of Settings.ExitPricePolicy: on a bar with
-// both a bid and an ask, the broker's resting exits (stops, trailing stops and
-// take profits) trigger, fill and trail on their exit side, a long's on the bid
-// and a short's on the ask (#750). Everything else (market entries and closes,
-// resting entries, margin closeouts, marks and sizing) trades on the bar's own
-// series, the mid. A bar without both quotes trades everything on its own series.
-// Fills are rounded to whole ticks against the order (market.executable).
-const ExitPricePolicyExitSide = "exit_side"
+// FillPricePolicyTradingSide is the value of Settings.FillPricePolicy: on a bar
+// with both a bid and an ask, every order triggers, fills and trails on the side
+// it trades, a buy on the ask and a sell on the bid (#761). That covers entries,
+// strategy closes, resting exits and margin closeouts; a market open is sized from
+// the decision bar's close on its side. Marks and equity stay on the mid. A bar
+// without both quotes trades everything on its own series. Fills are rounded to
+// whole ticks against the order (market.executable). No commission, financing or
+// slippage is modelled.
+//
+// Runs made between #750 and #761 recorded exit_price_policy "exit_side": only
+// resting exits traded on their side, and everything else on the mid.
+const FillPricePolicyTradingSide = "trading_side"
 
 // Settings are the risk and account settings a run is sized and admitted under,
 // read from the account, broker and markets the engine uses. They are facts about
@@ -85,10 +89,9 @@ type Settings struct {
 	// frame). It is absent when the broker decides that by a policy of its own, which
 	// no single level describes.
 	MarginCloseoutLevel *num.Rate `json:"margin_closeout_level,omitempty"`
-	// ExitPricePolicy says which prices resting exits trade on. It is empty in the
-	// record of a run made before it was recorded, when everything traded on the
-	// mid.
-	ExitPricePolicy string `json:"exit_price_policy"`
+	// FillPricePolicy says which prices orders trade on (FillPricePolicyTradingSide).
+	// It is empty in the record of a run made before it was recorded.
+	FillPricePolicy string `json:"fill_price_policy"`
 	// EntryPolicy says how entry prices are bounded. It is empty in the record of
 	// a run made before there was a bound.
 	EntryPolicy string `json:"entry_policy"`
@@ -134,7 +137,7 @@ func settingsOf(br *broker, act *account) Settings {
 		AggregateRiskPolicy: AggregateRiskPolicyLimit,
 		MarginPolicy:        MarginPolicyDefault,
 		EntryPolicy:         EntryPolicyPriceBound,
-		ExitPricePolicy:     ExitPricePolicyExitSide,
+		FillPricePolicy:     FillPricePolicyTradingSide,
 		Instruments:         []InstrumentLimits{},
 	}
 	if act.leverageUncapped {

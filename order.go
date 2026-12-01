@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/rustyeddy/trader/marketdata"
 	"github.com/rustyeddy/trader/num"
 )
 
@@ -170,8 +171,8 @@ type order struct {
 	decidedAt time.Time
 
 	// decisionClose is the close of the instrument's bar in the frame the order
-	// was decided on, stamped by the trader with decidedAt. Zero when the frame
-	// held no bar of the instrument.
+	// was decided on, on the side an open trades (closeOf), stamped by the trader
+	// with decidedAt. Zero when the frame held no bar of the instrument.
 	decisionClose num.Price
 	// claimedPrice is the strategy's reference price when the trader replaced it
 	// with a different decisionClose; zero otherwise.
@@ -190,10 +191,21 @@ type order struct {
 	// before the order's first record, so the requested line is never lost.
 	journal *journal
 
-	// priceBasis is the price series a filled order traded on: "bid" or "ask" for
-	// a resting exit on a quoted bar (#750), else the bar's own series ("mid",
-	// "trade", or a lone "bid" or "ask"). Set at the fill.
+	// priceBasis is the price series a filled order traded on: "bid" or "ask" on
+	// a quoted bar, by its side (#750, #761), else the bar's own series ("mid",
+	// "trade", or a lone "bid" or "ask"). spread is that bar's opening spread when
+	// it traded on a side, zero otherwise. Both are set at the fill.
 	priceBasis string
+	spread     num.Price
+}
+
+// setBasis records that o trades on the series named basis of bar b, and b's
+// opening spread when that series is one side of a quoted bar.
+func (o *order) setBasis(b marketdata.Bar, basis string) {
+	o.priceBasis, o.spread = basis, num.Price{}
+	if quoted(b) && (basis == basisBid || basis == basisAsk) {
+		o.spread = spreadOf(b)
+	}
 }
 
 // record moves the order to state s at time at, appends the event to its

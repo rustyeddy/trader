@@ -63,7 +63,11 @@ type journalLine struct {
 	// PriceBasis is the series a fill traded on: bid, ask, mid or trade (#750).
 	// Absent on a fill journaled before it was recorded.
 	PriceBasis string `json:"price_basis,omitempty"`
-	Reason     string `json:"reason,omitempty"` // why, for a rejection, a cancellation or an amendment
+	// Spread is the opening spread (ask less bid) of the bar a fill traded on by
+	// its side, bid or ask (#761); half of it estimates what the fill paid. Absent
+	// for a fill on a bar without both quotes, and before it was recorded.
+	Spread num.Price `json:"spread,omitzero"`
+	Reason string    `json:"reason,omitempty"` // why, for a rejection, a cancellation or an amendment
 
 	// The risk record (see orderRisk). An amount is absent when it was not worked
 	// out, never because it is zero. Planned risk is not a maximum loss.
@@ -122,7 +126,7 @@ func (j *journal) record(o *order, e orderEvent) {
 			l.PriceBound = o.priceBound
 		}
 	case stateFilled:
-		l.FillPrice, l.PriceBasis = o.fillPrice, o.priceBasis
+		l.FillPrice, l.PriceBasis, l.Spread = o.fillPrice, o.priceBasis, o.spread
 		l.RiskAtFill = knownMoney(o.risk.atFill)
 		l.OpenOrder, l.ExcessLoss = o.risk.openOrder, knownMoney(o.risk.excess)
 	}

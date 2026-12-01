@@ -178,8 +178,11 @@ account and broker (`replay.go`, `backtest.go`):
   (`broker.fill`), a market open's decision reference (`trader.priceAtDecision`)
   and trailing-stop levels (`broker.trailStops`). A strategy's own order prices
   must already be whole ticks (`market.checkOrderPrices`); EMAX rounds a stop
-  derived from an off-tick close away from the entry. The broker's resting exits
-  read the bar's own `Bid`/`Ask` (`seriesFor`, `prices.go`).
+  derived from an off-tick close away from the entry. On a quoted bar every order
+  reads its side of the bar's own `Bid`/`Ask` (#761): `account.side` says whether it
+  buys, `seriesFor` (`prices.go`) picks the ask for a buy and the bid for a sell, and
+  the same choice gives a market open's sizing reference (`trader.closeOf`) and a
+  margin closeout's price (`broker.enforceMargin`). Marks stay on `Bar.OHLC()`.
 - Warm-up. `trader.RunSeries` takes `tradeFrom`: a bar that opens before it is a
   warm-up bar, shown to a strategy that implements `warmer` only to prefill its
   indicators (EMAX feeds its EMAs, takes no position, places no order), never

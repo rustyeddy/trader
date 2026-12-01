@@ -609,7 +609,10 @@ func (br *broker) enforceMargin(ctx context.Context, f frame, act *account) erro
 			act.closeoutPending = br.completeCloseout
 			return nil
 		}
-		if err := br.closePosition(f.bars[i], act, pos, reasonMarginCloseout, pos.markPrice); err != nil {
+		// At the close, on the side the closing order trades (#761): a long sells
+		// at the bid. A bar without both quotes gives the mark.
+		px, basis := seriesFor(f.bars[i], pos.direction == short)
+		if err := br.closePosition(f.bars[i], act, pos, reasonMarginCloseout, px.Close, basis); err != nil {
 			return err
 		}
 		if status, err = policy(act); err != nil {
@@ -668,7 +671,7 @@ func (br *broker) trailStops(b marketdata.Bar) {
 		if o.reason != reasonStopLoss || o.trail.IsZero() {
 			continue
 		}
-		px, _ := seriesFor(b, o)
+		px, _ := seriesFor(b, o.direction == short) // a long's stop sells
 		moved := o.price
 		if o.direction == long {
 			// The high less the trail, when that is above the stop (it can also
@@ -693,9 +696,9 @@ func (br *broker) trailStops(b marketdata.Bar) {
 }
 
 // closePosition closes pos with a market order the broker makes itself, for the
-// given reason, filled at once on this bar at p. A closeout that does not fill
-// is an error: the margin rules depend on it.
-func (br *broker) closePosition(b marketdata.Bar, act *account, pos *position, why orderReason, p num.Price) error {
+// given reason, filled at once on this bar at p, a price of the series named
+// basis. A closeout that does not fill is an error: the margin rules depend on it.
+func (br *broker) closePosition(b marketdata.Bar, act *account, pos *position, why orderReason, p num.Price, basis string) error {
 	o := &order{
 		id:         br.nextID(),
 		accountID:  act.id,
@@ -709,7 +712,7 @@ func (br *broker) closePosition(b marketdata.Bar, act *account, pos *position, w
 	}
 	o.record(stateRequested, b.Time, "")
 	o.record(stateSubmitted, b.Time, "")
-	o.priceBasis = seriesName(b) // a closeout trades at the mark, on the bar's own series
+	o.setBasis(b, basis)
 	err := br.fill(o, p, b.Time)
 	if err == nil || isRejection(err) {
 		br.complete(o) // a rejected closeout is terminal too, and kept
@@ -753,12 +756,17 @@ func (br *broker) processOrder(ctx context.Context, b marketdata.Bar, o *order) 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	px, basis := seriesFor(b, o)
+	px, basis := b.OHLC(), seriesName(b) // a close with no position: fill rejects it
+	if act, ok := br.accounts[o.accountID]; ok {
+		if buys, sided := act.side(o); sided {
+			px, basis = seriesFor(b, buys)
+		}
+	}
 	p, ok := o.executionOn(b, px)
 	if !ok {
 		return nil
 	}
-	o.priceBasis = basis // before the fill, whose journal line records it
+	o.setBasis(b, basis) // before the fill, whose journal line records it
 	if err := br.fill(o, p, b.Time); err != nil && !isRejection(err) {
 		return err
 	}
@@ -828,13 +836,9 @@ func (br *broker) fill(o *order, p num.Price, at time.Time) error {
 	if !ok {
 		return fmt.Errorf("fill order %s: %w: %q", o.id, errUnknownInstrument, o.instrument)
 	}
-	buys := o.direction == long
-	if o.action == close {
-		pos := act.positions[o.instrument]
-		if pos == nil { // before rounding: with no position there is no side to round for
-			return reject(o, at, "%w: %s", errNoPosition, o.instrument)
-		}
-		buys = pos.direction == short
+	buys, sided := act.side(o)
+	if !sided { // before rounding: with no position there is no side to round for
+		return reject(o, at, "%w: %s", errNoPosition, o.instrument)
 	}
 	p, err := m.executable(p, buys)
 	if err != nil {

@@ -54,8 +54,8 @@ type Summary struct {
 	MaxDrawdown        *Drawdown `json:"max_drawdown,omitempty"`
 	MaxPercentDrawdown *Drawdown `json:"max_percent_drawdown,omitempty"`
 	// PriceSeries says, per instrument, how many of the traded bars had both a bid
-	// and an ask, on which the broker's resting exits traded on their exit side
-	// (#750; see Settings.ExitPricePolicy). Absent for a run made before it was
+	// and an ask, on which orders traded on their side (#750, #761; see
+	// Settings.FillPricePolicy). Absent for a run made before it was
 	// recorded, and for the scenario regression.
 	PriceSeries []PriceSeries `json:"price_series,omitempty"`
 }
