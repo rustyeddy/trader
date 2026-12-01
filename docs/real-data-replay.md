@@ -49,26 +49,34 @@ one rejection is a GBPUSD entry that gapped 1.8 pips past its bound on 2024-03-0
 EMAX is told of it and sends no close for it later (#756):
 
 The aggregate risk limit of #748 leaves both unchanged: every open there was bound by its
-own 1% risk.
+own 1% risk. Exit prices on the bid and ask (#750) do not touch them either: every bar of
+both months is quoted, but EMAX's 1% stops were never reached, so every fill is a market
+order on the mid (`price_basis` `mid` on all 425). What changed them (2026-11-30, #760) is
+that bars now reach EMAX unrounded, so it decides on the real mids, and every fill is
+rounded to a whole tick against the order (see "Ticks" in the Users Guide). On the fixture
+that is 640 orders instead of 634 and equity $9901.00 instead of $9910.70: $1.46 from the
+decisions and $8.23 from the rounding.
 
 ```text
 fixture (no February, so no warm-up):  --data-root testdata/data
 oanda EURUSD,GBPUSD h1 [2024-03-01, 2024-04-01): 1010 bars
-  orders: submitted 634, filled 421, rejected 1, cancelled 210, pending 2
-  trades: closed 210, wins 59, losses 150, break-even 1
-  money: realized -$98.57, unrealized $9.27, balance $9901.43, equity $9910.70
-  open: long 7663 GBPUSD from 1.26255, marked 1.26376
+  orders: submitted 640, filled 425, rejected 1, cancelled 212, pending 2
+  trades: closed 212, wins 60, losses 150, break-even 2
+  money: realized -$108.26, unrealized $9.26, balance $9891.74, equity $9901.00
+  open: long 7656 GBPUSD from 1.26255, marked 1.26376
 
 archive (February 2024 loads and prefills the indicators, untraded):
-  orders: submitted 634, filled 421, rejected 1, cancelled 210, pending 2
-  trades: closed 210, wins 61, losses 148, break-even 1
-  money: realized -$88.94, unrealized $9.28, balance $9911.06, equity $9920.34
-  open: long 7671 GBPUSD from 1.26255, marked 1.26376
+  orders: submitted 640, filled 425, rejected 1, cancelled 212, pending 2
+  trades: closed 212, wins 62, losses 148, break-even 2
+  money: realized -$98.67, unrealized $9.27, balance $9901.33, equity $9910.60
+  open: long 7663 GBPUSD from 1.26255, marked 1.26376
 ```
 
 The two differ only because the command prefills the indicators from the month before
 `--from` when it is in the data root (`warmupBars`), and the fixture holds March alone. The
 test run has no warm-up, so it matches the fixture line. The January 2007 window gives
-1063 bars, 383 submitted orders, balance $10129.64 on the fixture.
+1063 bars, 593 submitted orders, balance $10330.71 on the fixture (2026-11-30, #760:
+$10346.72 before fills were rounded against the order; the 383 submitted and $10129.64
+recorded earlier predate GBPUSD's entry buffer, #754, when its entries were refused).
 
 Credential-dependent steps (downloading from OANDA) are not part of any of this.

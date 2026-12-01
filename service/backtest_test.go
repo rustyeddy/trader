@@ -246,7 +246,7 @@ func TestRunBacktest_ACancelledContextStopsTheRun(t *testing.T) {
 
 // The review of #668: realistic quotes, a one-tick spread and so a half-tick mid,
 // go from raw through BuildCanonical and LoadSeries to RunBacktest. The canonical
-// mid stays as the file has it; the engine rounds to the nearest tick on its copy.
+// mid stays as the file has it, and so it reaches the engine (#750).
 func TestRunBacktest_ARealisticOneTickSpreadRunsAndKeepsTheHalfTickMid(t *testing.T) {
 	storetest.Root(t)
 	monthSpread(t, "EURUSD", time.January, 110000, 1, wave...)

@@ -951,6 +951,55 @@ func TestTrader_OnFrame_AMarketOpenIsSizedFromTheDecisionClose(t *testing.T) {
 	}
 }
 
+// The decision close is an observation and can sit between ticks; the reference
+// price is an order price, rounded to a whole tick against the order (#750): a
+// long's up, a short's down, away from its stop. A close that rounds to nothing
+// is no decision price.
+func TestTrader_OnFrame_ADecisionCloseBetweenTicksIsRoundedAgainstTheOrder(t *testing.T) {
+	for _, tc := range []struct {
+		dir   direction
+		stop  int64
+		close string
+		want  string
+	}{
+		{long, 109450, "1.100005", "1.10001"},
+		{short, 110550, "1.100005", "1.10000"},
+	} {
+		t.Run(tc.dir.String(), func(t *testing.T) {
+			captureLogs(t)
+			tr := newTestTraderWithBalance(usd(10000))
+			c := num.MustParsePrice(tc.close)
+			o := marketOpen(tc.dir, 110000, tc.stop)
+			o.price = c // the strategy asks for the close it saw, as EMAX does
+			tr.strategy = &scriptStrategy{orders: []*order{o}}
+			b := riskBar(0, 110000, 110010, 109990, 110000)
+			b.Mid.Close = c
+
+			require.NoError(t, tr.onFrame(context.Background(), frameOf(b)))
+
+			require.Equal(t, stateSubmitted, o.state)
+			assert.Equal(t, c, o.decisionClose, "the close as it was")
+			assert.Equal(t, num.MustParsePrice(tc.want), o.price)
+			assert.Equal(t, c, o.claimedPrice, "kept as what the strategy asked")
+		})
+	}
+	t.Run("below a tick", func(t *testing.T) {
+		captureLogs(t)
+		tr := newTestTraderWithBalance(usd(10000))
+		o := marketOpen(short, 1, 2)
+		tr.strategy = &scriptStrategy{orders: []*order{o}}
+		tiny := num.MustParsePrice("0.000004")
+		b := riskBar(0, 1, 1, 0, 1)
+		b.Mid = marketdata.OHLC{Open: tiny, High: tiny, Low: tiny, Close: tiny}
+
+		require.NoError(t, tr.onFrame(context.Background(), frameOf(b)))
+
+		assert.Equal(t, stateRejected, o.state)
+		assert.Contains(t, o.history[len(o.history)-1].reason, errNoDecisionPrice.Error())
+		assert.Equal(t, []*order{o}, tr.rejected)
+	})
+}
+
 // The crafted order of the #743 audit: a claimed 1.00050 over a stop at 1.00000
 // while the market is at 1.10000 used to stand to lose twice the account.
 func TestTrader_OnFrame_AClaimedPriceCannotEnlargeAMarketOpen(t *testing.T) {
@@ -1252,4 +1301,57 @@ func (r *eventRecorder) onBars(context.Context, []marketdata.Bar) ([]*order, err
 	orders := r.orders
 	r.orders = nil
 	return orders, nil
+}
+
+// halfTicks gives each bar of s a bid at its mid and an ask seven points above it:
+// an odd spread, so the bar's mid (MidOf) is half a tick above a whole one, as a
+// real mid often is. The series stays valid.
+func halfTicks(t *testing.T, s marketdata.Series) marketdata.Series {
+	t.Helper()
+	s.Bars = slices.Clone(s.Bars)
+	for i := range s.Bars {
+		b := &s.Bars[i]
+		m := b.Mid
+		b.Bid = m
+		b.Ask = marketdata.OHLC{Open: px(points(m.Open) + 7), High: px(points(m.High) + 7),
+			Low: px(points(m.Low) + 7), Close: px(points(m.Close) + 7)}
+		mid, err := marketdata.MidOf(b.Bid, b.Ask)
+		require.NoError(t, err)
+		b.Mid = mid
+	}
+	require.NoError(t, s.Validate())
+	return s
+}
+
+// onTick reports whether p is a whole number of EURUSD's ticks.
+func onTick(t *testing.T, p num.Price) bool {
+	t.Helper()
+	r, err := p.RoundDown(px(1))
+	require.NoError(t, err)
+	return r.Equal(p)
+}
+
+// A strategy is shown every bar exactly as the data gave it (#750): its bid, its
+// ask and a mid half a tick off a whole one, in warm-up and in every decided
+// group, through the strategy protocol. A bar is an observation; only the prices
+// orders trade at are rounded.
+func TestRunSeriesWith_ARemoteStrategyIsShownTheWholeBar(t *testing.T) {
+	captureLogs(t)
+	walk := halfTicks(t, randomWalk("EURUSD", 110000, 120, 5))
+	require.False(t, onTick(t, walk.Bars[0].Mid.Open), "the mid is between two ticks")
+	from := walk.Bars[40].Time
+	w := startWorker(t, workerOpts{})
+
+	res, err := RunSeriesWith(context.Background(), RunOptions{Remote: w.client()}, "x", from, walk)
+
+	require.NoError(t, err)
+	groups := w.finish()
+	require.Len(t, groups, 80)
+	require.Len(t, w.warmups, 40)
+	var shown []marketdata.Bar
+	for _, bars := range append(w.warmups, groups...) {
+		shown = append(shown, bars...)
+	}
+	assert.Equal(t, walk.Bars, shown, "every bar, every series, unrounded")
+	assert.Equal(t, []PriceSeries{{Instrument: "EURUSD", Bars: 80, QuotedBars: 80}}, res.Summary().PriceSeries)
 }

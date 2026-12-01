@@ -268,6 +268,25 @@ func TestBroker_OnBar_CloseWithoutAPositionIsRejectedNotFatal(t *testing.T) {
 	assert.Empty(t, br.orders["EURUSD"], "a rejected order is no longer waiting")
 }
 
+// A close with no position is rejected before its price is rounded: on a valid
+// bar below one tick, rounding first made it a fatal errNoExecutablePrice.
+func TestBroker_OnBar_CloseWithoutAPositionIsRejectedBeforeRounding(t *testing.T) {
+	captureLogs(t)
+	br, _ := newFillBroker()
+	cl := &order{accountID: "a", instrument: "EURUSD", action: close, orderType: marketOrder, Time: testStart}
+	require.NoError(t, br.submit(context.Background(), cl))
+	sub := num.MustParsePrice("0.000009") // under EURUSD's 0.00001 tick
+	b := daily(marketdata.Bar{Instrument: "EURUSD", Time: testStart.AddDate(0, 0, 1),
+		Mid: marketdata.OHLC{Open: sub, High: sub, Low: sub, Close: sub}})
+	require.NoError(t, b.Validate())
+
+	require.NoError(t, br.onBar(context.Background(), b))
+
+	assert.Equal(t, stateRejected, cl.state)
+	assert.Contains(t, cl.history[len(cl.history)-1].reason, "no position to close")
+	assert.Empty(t, br.orders["EURUSD"])
+}
+
 func TestBroker_OnBar_OpenOverAnExistingPositionIsFatal(t *testing.T) {
 	captureLogs(t)
 	br, act := newFillBroker()
@@ -1538,45 +1557,306 @@ func TestBroker_Submit_ACloseIgnoresTheCapsAndThePendingReservations(t *testing.
 	assert.Empty(t, act.positions)
 }
 
-// A protective stop is tested against the bar's mid even when the bar has bid
-// and ask: a long's stop that the bid reached, or a short's that the ask
-// reached, stays open.
-//
-// KNOWN DEFECT, not a safety invariant: these assertions pin unsafe behaviour and
-// must be replaced by tests of the safe behaviour when #750 is fixed.
-func TestBroker_KnownDefect743_AStopIgnoresTheBidAndAskItWouldTradeOn(t *testing.T) {
+// spreadBar is a EURUSD bar on day d whose mid is o, h, l, c in points, with a
+// 20-point spread: the bid 10 below the mid and the ask 10 above.
+func spreadBar(d int, o, h, l, c int64) marketdata.Bar {
+	side := func(off int64) marketdata.OHLC {
+		return marketdata.OHLC{Open: px(o + off), High: px(h + off), Low: px(l + off), Close: px(c + off)}
+	}
+	return daily(marketdata.Bar{Instrument: "EURUSD", Time: testStart.AddDate(0, 0, d),
+		Bid: side(-10), Mid: side(0), Ask: side(10)})
+}
+
+// heldWithExits fills an open of dir at 1.10000 on day 1 (a bar with no quotes)
+// with the given stop and target, so its exits wait from day 2.
+func heldWithExits(t *testing.T, dir direction, stop, target int64) (*broker, *account, *order) {
+	t.Helper()
+	br, act := newFillBroker()
+	o := &order{Time: testStart, accountID: "a", instrument: "EURUSD", direction: dir, action: open,
+		orderType: marketOrder, price: eurusd1_10, stopLoss: px(stop)}
+	if target != 0 {
+		o.takeProfit = px(target)
+	}
+	require.NoError(t, br.submit(context.Background(), o))
+	require.NoError(t, br.onBar(context.Background(), riskBar(1, 110000, 110000, 110000, 110000)))
+	require.Equal(t, stateFilled, o.state)
+	return br, act, o
+}
+
+// exitOf is the filled exit the broker made for the account's position.
+func exitOf(t *testing.T, br *broker) *order {
+	t.Helper()
+	for _, o := range br.completed {
+		if o.action == close && o.state == stateFilled {
+			return o
+		}
+	}
+	require.FailNow(t, "no filled exit")
+	return nil
+}
+
+// On a bar with bid and ask a resting exit triggers and fills on its exit side
+// (#750): a long's on the bid and a short's on the ask. Each bar's mid stays 5
+// points inside the level; its exit side passes it. A gap through the level fills
+// at the exit side's open.
+func TestBroker_ARestingExitTradesOnItsExitSide(t *testing.T) {
 	captureLogs(t)
 	for _, tc := range []struct {
-		name string
-		dir  direction
-		stop int64
-		bar  marketdata.Bar // mid stays 5 points inside the stop; the exit side passes it
+		name         string
+		dir          direction
+		stop, target int64
+		bar          marketdata.Bar
+		reason       orderReason
+		fill         int64
+		basis        string
 	}{
-		{"long, bid below the stop", long, 109450, quotedBar(2, 109460, 109455)},
-		{"short, ask above the stop", short, 110550, quotedBar(2, 110540, 110545)},
+		{"long stop, the bid reaches it", long, 109450, 0, spreadBar(2, 110000, 110000, 109455, 109460), reasonStopLoss, 109450, basisBid},
+		{"short stop, the ask reaches it", short, 110550, 0, spreadBar(2, 110000, 110545, 110000, 110540), reasonStopLoss, 110550, basisAsk},
+		{"long stop, a gap through it", long, 109450, 0, spreadBar(2, 109400, 109400, 109300, 109350), reasonStopLoss, 109390, basisBid},
+		{"short stop, a gap through it", short, 110550, 0, spreadBar(2, 110600, 110700, 110600, 110650), reasonStopLoss, 110610, basisAsk},
+		{"long target, the bid reaches it", long, 109450, 110500, spreadBar(2, 110000, 110510, 110000, 110500), reasonTakeProfit, 110500, basisBid},
+		{"short target, the ask reaches it", short, 110550, 109500, spreadBar(2, 110000, 110000, 109490, 109500), reasonTakeProfit, 109500, basisAsk},
+		{"long target, a gap through it", long, 109450, 110500, spreadBar(2, 110600, 110600, 110550, 110580), reasonTakeProfit, 110590, basisBid},
+		{"short target, a gap through it", short, 110550, 109500, spreadBar(2, 109400, 109450, 109300, 109350), reasonTakeProfit, 109410, basisAsk},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			br, act := newFillBroker()
-			ctx := context.Background()
-			riskOpen(t, br, tc.dir, marketOrder, 110000, tc.stop)
-			require.NoError(t, br.onBar(ctx, riskBar(1, 110000, 110000, 110000, 110000)))
+			br, act, _ := heldWithExits(t, tc.dir, tc.stop, tc.target)
 
-			require.NoError(t, br.onBar(ctx, tc.bar))
+			require.NoError(t, br.onBar(context.Background(), tc.bar))
 
-			assert.Len(t, act.positions, 1, "still open: only the mid is tested")
+			x := exitOf(t, br)
+			assert.Equal(t, tc.reason, x.reason)
+			assert.Equal(t, px(tc.fill), x.fillPrice)
+			assert.Equal(t, tc.basis, x.priceBasis)
+			assert.Empty(t, act.positions)
 		})
 	}
 }
 
-// quotedBar is a EURUSD bar on day d with a 20 point spread: mid opens at
-// 1.10000 and reaches extreme, closing at last.
-func quotedBar(d int, extreme, last int64) marketdata.Bar {
-	side := func(off int64) marketdata.OHLC {
-		o, e, c := 110000+off, extreme+off, last+off
-		return marketdata.OHLC{Open: px(o), High: px(max(o, e, c)), Low: px(min(o, e, c)), Close: px(c)}
+// The exit side can also keep an exit from triggering: a long's target that the
+// mid reaches but the bid does not, or a short's that only the mid reaches, waits.
+func TestBroker_ATargetTheExitSideDoesNotReachWaits(t *testing.T) {
+	captureLogs(t)
+	for _, tc := range []struct {
+		name   string
+		dir    direction
+		target int64
+		bar    marketdata.Bar
+	}{
+		{"long", long, 110500, spreadBar(2, 110000, 110505, 110000, 110500)},
+		{"short", short, 109500, spreadBar(2, 110000, 110000, 109495, 109500)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stop := int64(109450)
+			if tc.dir == short {
+				stop = 110550
+			}
+			br, act, _ := heldWithExits(t, tc.dir, stop, tc.target)
+
+			require.NoError(t, br.onBar(context.Background(), tc.bar))
+
+			assert.Len(t, act.positions, 1, "the mid touched the target, the exit side did not")
+		})
 	}
+}
+
+// A bar with only one of bid and ask is not quoted: the exit is judged on the bar's
+// own series, as before (nothing invents the missing side).
+func TestBroker_ABarWithOneSideJudgesExitsOnItsOwnSeries(t *testing.T) {
+	captureLogs(t)
+	br, act, _ := heldWithExits(t, long, 109450, 0)
+	b := spreadBar(2, 110000, 110000, 109455, 109460)
+	b.Ask = marketdata.OHLC{}
+
+	require.NoError(t, br.onBar(context.Background(), b))
+
+	assert.Len(t, act.positions, 1, "the mid stayed above the stop")
+}
+
+// On a quoted bar market entries and strategy closes still trade on the mid, and
+// the fill says so; only the broker's resting exits move to the exit side.
+func TestBroker_OnAQuotedBarEntriesAndStrategyClosesStayOnTheMid(t *testing.T) {
+	captureLogs(t)
+	br, act := newFillBroker()
+	ctx := context.Background()
+	o := riskOpen(t, br, long, marketOrder, 110000, 109450)
+	require.NoError(t, br.onBar(ctx, spreadBar(1, 110000, 110100, 109900, 110000)))
+	require.Equal(t, stateFilled, o.state)
+	assert.Equal(t, eurusd1_10, o.fillPrice, "the mid's open, not the ask's")
+	assert.Equal(t, basisMid, o.priceBasis)
+
+	cl := &order{Time: testStart.AddDate(0, 0, 1), accountID: "a", instrument: "EURUSD", action: close, orderType: marketOrder}
+	require.NoError(t, br.submit(ctx, cl))
+	require.NoError(t, br.onBar(ctx, spreadBar(2, 110200, 110300, 110100, 110200)))
+
+	require.Equal(t, stateFilled, cl.state)
+	assert.Equal(t, px(110200), cl.fillPrice, "the mid's open, not the bid's")
+	assert.Equal(t, basisMid, cl.priceBasis)
+	assert.Empty(t, act.positions)
+}
+
+// A target the bar opened beyond fills at the open, before a stop the bar reaches
+// later in its range: the open is the one price known to come first. Both are
+// judged on the bid. The bid opens at 110,590, past the 110,500 target, and later
+// falls to 109,390, past the 109,450 stop.
+func TestBroker_AnOpeningTargetFillsBeforeALaterStopOnTheExitSide(t *testing.T) {
+	captureLogs(t)
+	br, _, _ := heldWithExits(t, long, 109450, 110500)
+
+	require.NoError(t, br.onBar(context.Background(), spreadBar(2, 110600, 110600, 109400, 109500)))
+
+	x := exitOf(t, br)
+	assert.Equal(t, reasonTakeProfit, x.reason)
+	assert.Equal(t, px(110590), x.fillPrice)
+	assert.Equal(t, basisBid, x.priceBasis)
+}
+
+// An entry and its stop on one quoted bar: the entry fills at the mid's open and
+// the stop, live in the same bar's range stage, on the bid.
+func TestBroker_AnEntryAndItsStopOnOneQuotedBar(t *testing.T) {
+	captureLogs(t)
+	br, act := newFillBroker()
+	o := riskOpen(t, br, long, marketOrder, 110000, 109450)
+
+	require.NoError(t, br.onBar(context.Background(), spreadBar(1, 110000, 110000, 109455, 109460)))
+
+	require.Equal(t, stateFilled, o.state)
+	assert.Equal(t, basisMid, o.priceBasis)
+	x := exitOf(t, br)
+	assert.Equal(t, px(109450), x.fillPrice)
+	assert.Equal(t, basisBid, x.priceBasis)
+	assert.Empty(t, act.positions)
+}
+
+// midBar is a EURUSD bar on day d with only a mid, given as decimal prices so
+// they can sit between ticks.
+func midBar(d int, o, h, l, c string) marketdata.Bar {
+	p := num.MustParsePrice
 	return daily(marketdata.Bar{Instrument: "EURUSD", Time: testStart.AddDate(0, 0, d),
-		Bid: side(-10), Mid: side(0), Ask: side(10)})
+		Mid: marketdata.OHLC{Open: p(o), High: p(h), Low: p(l), Close: p(c)}})
+}
+
+// A trailing stop trails from its exit side, a long's from the bid's high and a
+// short's from the ask's low; a 0.00550 trail behind a mid at 1.12000 is 1.11440
+// on the bid, not 1.11450. A level between ticks, from a mid between ticks, is
+// rounded as its fill would be: a long's sell stop down, a short's buy stop up,
+// never closer than the trail.
+func TestBroker_ATrailingStopTrailsFromItsExitSide(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		dir  direction
+		stop int64
+		bar  marketdata.Bar
+		want string
+	}{
+		{"long, the bid's high", long, 109450, spreadBar(2, 110000, 112000, 110000, 111500), "1.11440"},
+		{"short, the ask's low", short, 110550, spreadBar(2, 110000, 110000, 108000, 108500), "1.08560"},
+		{"long, a high between ticks", long, 109450, midBar(2, "1.10000", "1.120005", "1.10000", "1.11500"), "1.11450"},
+		{"short, a low between ticks", short, 110550, midBar(2, "1.10000", "1.10000", "1.080005", "1.08500"), "1.08551"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			captureLogs(t)
+			br, _ := newFillBroker()
+			ctx := context.Background()
+			o := &order{Time: testStart, accountID: "a", instrument: "EURUSD", direction: tc.dir, action: open,
+				orderType: marketOrder, price: eurusd1_10, stopLoss: px(tc.stop), trail: px(550)}
+			require.NoError(t, br.submit(ctx, o))
+			require.NoError(t, br.onBar(ctx, riskBar(1, 110000, 110000, 110000, 110000)))
+
+			require.NoError(t, br.onBar(ctx, tc.bar))
+
+			var stop *order
+			for _, x := range br.orders["EURUSD"] {
+				if x.reason == reasonStopLoss {
+					stop = x
+				}
+			}
+			require.NotNil(t, stop)
+			assert.Equal(t, num.MustParsePrice(tc.want), stop.price)
+		})
+	}
+}
+
+// A bar's prices are observations and can sit between ticks; what an order trades
+// at is rounded to a whole tick against it (#750): a buy up, a sell down. A long
+// buys to open and sells to close, a short the reverse, whether the fill is a
+// market order at the open or a stop the open gapped through.
+func TestBroker_AFillBetweenTicksIsRoundedAgainstTheOrder(t *testing.T) {
+	ctx := context.Background()
+	t.Run("market opens", func(t *testing.T) {
+		for _, tc := range []struct {
+			dir  direction
+			stop int64
+			want string
+		}{{long, 109450, "1.10001"}, {short, 110550, "1.10000"}} {
+			captureLogs(t)
+			br, _ := newFillBroker()
+			o := riskOpen(t, br, tc.dir, marketOrder, 110000, tc.stop)
+
+			require.NoError(t, br.onBar(ctx, midBar(1, "1.100005", "1.10010", "1.09990", "1.10000")))
+
+			require.Equal(t, stateFilled, o.state, "%s", tc.dir)
+			assert.Equal(t, num.MustParsePrice(tc.want), o.fillPrice, "%s", tc.dir)
+		}
+	})
+	t.Run("strategy closes", func(t *testing.T) {
+		for _, tc := range []struct {
+			dir  direction
+			stop int64
+			want string
+		}{{long, 109450, "1.10200"}, {short, 110550, "1.10201"}} {
+			captureLogs(t)
+			br, act, _ := heldWithExits(t, tc.dir, tc.stop, 0)
+			cl := &order{Time: testStart.AddDate(0, 0, 1), accountID: "a", instrument: "EURUSD", action: close, orderType: marketOrder}
+			require.NoError(t, br.submit(ctx, cl))
+
+			require.NoError(t, br.onBar(ctx, midBar(2, "1.102005", "1.10300", "1.10100", "1.10200")))
+
+			require.Equal(t, stateFilled, cl.state, "%s", tc.dir)
+			assert.Equal(t, num.MustParsePrice(tc.want), cl.fillPrice, "%s", tc.dir)
+			assert.Equal(t, basisMid, cl.priceBasis)
+			assert.Empty(t, act.positions)
+		}
+	})
+	t.Run("stops gapped through", func(t *testing.T) {
+		for _, tc := range []struct {
+			dir  direction
+			stop int64
+			bar  marketdata.Bar
+			want string
+		}{
+			{long, 109450, midBar(2, "1.093995", "1.09400", "1.09300", "1.09350"), "1.09399"},
+			{short, 110550, midBar(2, "1.106005", "1.10700", "1.10600", "1.10650"), "1.10601"},
+		} {
+			captureLogs(t)
+			br, _, _ := heldWithExits(t, tc.dir, tc.stop, 0)
+
+			require.NoError(t, br.onBar(ctx, tc.bar))
+
+			x := exitOf(t, br)
+			assert.Equal(t, num.MustParsePrice(tc.want), x.fillPrice, "%s", tc.dir)
+			assert.Equal(t, basisMid, x.priceBasis, "no quotes: the bar's own series")
+		}
+	})
+}
+
+// A margin closeout fills at the position's mark, a bar's close that can sit
+// between ticks; it is rounded as any fill is, a long's sell down.
+func TestBroker_ACloseoutAtAMarkBetweenTicksIsRounded(t *testing.T) {
+	captureLogs(t)
+	br, act, _ := heldWithExits(t, long, 109450, 0)
+	b := midBar(2, "1.10000", "1.10000", "1.098005", "1.098005")
+	act.mark(b)
+	pos := act.positions["EURUSD"]
+	require.Equal(t, num.MustParsePrice("1.098005"), pos.markPrice, "the mark is the close as it was")
+
+	require.NoError(t, br.closePosition(b, act, pos, reasonMarginCloseout, pos.markPrice))
+
+	out := br.closeouts()
+	require.Len(t, out, 1)
+	assert.Equal(t, num.MustParsePrice("1.09800"), out[0].fillPrice)
+	assert.Equal(t, basisMid, out[0].priceBasis)
+	assert.Empty(t, act.positions)
 }
 
 // capOpen is a long market open of instrument at 1.10000 with a stop one

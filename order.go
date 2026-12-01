@@ -189,6 +189,11 @@ type order struct {
 	// journal, when not nil, is told of every transition record writes. It is set
 	// before the order's first record, so the requested line is never lost.
 	journal *journal
+
+	// priceBasis is the price series a filled order traded on: "bid" or "ask" for
+	// a resting exit on a quoted bar (#750), else the bar's own series ("mid",
+	// "trade", or a lone "bid" or "ask"). Set at the fill.
+	priceBasis string
 }
 
 // record moves the order to state s at time at, appends the event to its

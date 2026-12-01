@@ -117,7 +117,8 @@ type result struct {
 	strategy string // the name of the strategy that traded
 	bars     int
 
-	settings Settings // what the run was sized and admitted under (RunSeriesWith)
+	settings    Settings      // what the run was sized and admitted under (RunSeriesWith)
+	priceSeries []PriceSeries // how each instrument's traded bars were priced (RunSeriesWith)
 
 	submitted, filled, rejected, cancelled, pending int
 	outsideBound                                    int // of rejected, for the entry price bound

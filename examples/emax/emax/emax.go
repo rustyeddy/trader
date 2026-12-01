@@ -241,7 +241,9 @@ func (s *Strategy) open(b marketdata.Bar, d side) (strategy.Order, bool) {
 
 // stopFor places the stop StopPct of the entry price away on the losing side: below
 // a long, above a short. The distance rounds down to the tick but is at least one
-// tick.
+// tick. The entry is a bar's close, which can sit between two ticks (the mid of an
+// odd spread); the stop is an order price and must be a whole tick, so it is then
+// rounded away from the entry, a long's down and a short's up, which only widens it.
 func (s *Strategy) stopFor(entry num.Price, d side) (num.Price, error) {
 	raw, err := entry.MulRate(s.cfg.StopPct)
 	if err != nil {
@@ -255,9 +257,17 @@ func (s *Strategy) stopFor(entry num.Price, d side) (num.Price, error) {
 		dist = s.cfg.Tick
 	}
 	if d == short {
-		return entry.Add(dist)
+		stop, err := entry.Add(dist)
+		if err != nil {
+			return num.Price{}, err
+		}
+		return stop.RoundUp(s.cfg.Tick)
 	}
-	return entry.Sub(dist)
+	stop, err := entry.Sub(dist)
+	if err != nil {
+		return num.Price{}, err
+	}
+	return stop.RoundDown(s.cfg.Tick)
 }
 
 // newEMA is an EMA of the shared indicators package. The window was checked by

@@ -61,7 +61,7 @@ audited code.
 | F7 | Run settings; rejection reasons in =events.jsonl= | None                                                                 | Record binding limit, planned risk and risk at fill per order       |
 | F8 | Closeout cancels opens and blocks same-frame ones | =margin_test.go=; the F1 test shows a closeout at 80% of the account | Document; consider the adverse extreme                              |
 | F9 | n/a                                             | n/a                                                                    | Rewrite for the live engine                                         |
-| F10 | Bar high and low are tested, not only the close | =..._KnownDefect743_AStopIgnoresTheBidAndAskItWouldTradeOn=                           | Trigger on the exit side where the data has it (D5)                 |
+| F10 | Bar high and low are tested, not only the close | =TestBroker_ARestingExitTradesOnItsExitSide=                           | Fixed (#750): resting exits on the exit side                        |
 
 * Stops on bid and ask (F10)
 A protective stop is tested against each bar's range, at the stop price or at the
@@ -180,10 +180,17 @@ No policy numbers are proposed here.
   limit across positions and pending opens, needed before trading several
   instruments or paper trading.
 
-- D5 (F10) :: Trigger and fill protective stops on the exit side where bars have
-  bid and ask. *Suggested: yes.* Decide whether entries, strategy closes, take
-  profits, resting entries and margin marks change in the same step or later;
-  mixing bases should be stated in the run record.
+- D5 (F10) :: *Decided 2026-11-30, implemented in #750.* On bars with both a bid
+  and an ask, every resting exit the broker holds (stop, trailing stop, take
+  profit) triggers, fills and trails on its exit side: a long's on the bid, a
+  short's on the ask. Market entries and closes, resting entries, margin
+  closeouts, marks and sizing stay on the mid; full spread and costs (F6) are
+  separate. Bars reach the engine and strategies whole and unrounded; only order
+  prices are rounded to whole ticks, against the order (owner revision on #760). The run records the policy, each fill's price basis
+  and the quoted bar counts. See "Exit prices" in =docs/UsersGuide.md=. The
+  original question: trigger and fill protective stops on the exit side where
+  bars have bid and ask, and decide whether entries, strategy closes, take
+  profits, resting entries and margin marks change in the same step or later.
 
 Related: a proposal to allow opens without a stop (discussion #742) would remove
 the risk limit for those opens; D3 should be settled first.
@@ -196,7 +203,7 @@ the risk limit for those opens; D3 should be settled first.
 | F3, F4  | D3       | #747  | replaced (fixed)                                 |
 | F5      | D4       | #748  | replaced (fixed)                                 |
 | F7      | -        | #749  | none; an unmet acceptance item of #743           |
-| F10     | D5       | #750  | =..._AStopIgnoresTheBidAndAsk...=                |
+| F10     | D5       | #750  | replaced (fixed)                                 |
 
 Spread and cost budgeting and quote-currency limits are to be verified in #746.
 F7: since #749 =events.jsonl= records the binding limit, planned risk, risk at

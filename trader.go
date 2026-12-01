@@ -242,9 +242,14 @@ func closeOf(bars []marketdata.Bar, instrument string) num.Price {
 
 // priceAtDecision makes a market open's reference price the close of the bar it
 // was decided on, so that the account sizes it, and reserves its margin, from a
-// price Trader knows. The strategy's own price is only what it asked: it stays
-// on the requested journal line and changes neither the size nor whether the
-// order is legal. The order is rejected when the frame had no bar of its
+// price Trader knows. The close is an observation and may sit between ticks; the
+// reference is an order price, so it is rounded to a whole tick against the
+// order as a fill would be (market.executable): a long's up, a short's down. That
+// only moves it away from the stop, so the stop stays on its losing side and the
+// sizing sees no less than the distance to it. A close that rounds to nothing is
+// rejected with errNoDecisionPrice. The strategy's own price is only what it
+// asked: it stays on the requested journal line and changes neither the size nor
+// whether the order is legal. The order is rejected when the frame had no bar of its
 // instrument, or when its stop is not on the losing side of the close or its
 // target not on the winning side.
 //
@@ -256,15 +261,20 @@ func (tr *trader) priceAtDecision(o *order) error {
 	if o.action != open || o.orderType != marketOrder {
 		return nil
 	}
-	if _, ok := tr.account.markets.lookup(o.instrument); !ok {
+	m, ok := tr.account.markets.lookup(o.instrument)
+	if !ok {
 		return nil
 	}
 	if !o.decidedAt.IsZero() {
 		if o.decisionClose.IsZero() {
 			return reject(o, o.Time, "%w: no %s bar at %s", errNoDecisionPrice, o.instrument, o.decidedAt.Format(time.RFC3339))
 		}
-		if !o.price.Equal(o.decisionClose) {
-			o.claimedPrice, o.price = o.price, o.decisionClose
+		ref, err := m.executable(o.decisionClose, o.direction == long)
+		if err != nil {
+			return reject(o, o.Time, "%w: %w", errNoDecisionPrice, err)
+		}
+		if !o.price.Equal(ref) {
+			o.claimedPrice, o.price = o.price, ref
 		}
 	}
 	if !o.beyond(o.stopLoss, true) {

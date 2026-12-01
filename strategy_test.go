@@ -7,6 +7,7 @@ import (
 
 	"github.com/rustyeddy/trader/indicators"
 	"github.com/rustyeddy/trader/marketdata"
+	"github.com/rustyeddy/trader/num"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -341,6 +342,18 @@ func TestEmax_StopDistanceRoundsDownAndIsAtLeastOnePoint(t *testing.T) {
 	// 1% of 10 points is 0.1: never a zero-distance stop.
 	assert.Equal(t, px(9), must1(e.stopFor(px(10), long)))
 	assert.Equal(t, px(11), must1(e.stopFor(px(10), short)))
+}
+
+// A close between two ticks (the mid of an odd spread) still gives a stop on a
+// whole tick: the stop rounds away from the entry, a long's down and a short's
+// up, so the engine accepts it and it is never closer than stopPct (#750).
+func TestEmax_AnEntryBetweenTicksGetsAStopOnAWholeTick(t *testing.T) {
+	e := &emax{tick: px(1), short: 2, long: 4, stopPct: rateOnePercent}
+	require.NoError(t, e.init())
+	entry := num.MustParsePrice("1.100035") // 1% is 0.01100035: 1100 points
+
+	assert.Equal(t, num.MustParsePrice("1.08903"), must1(e.stopFor(entry, long)), "1.089035, down")
+	assert.Equal(t, num.MustParsePrice("1.11104"), must1(e.stopFor(entry, short)), "1.111035, up")
 }
 
 func TestEmax_OpenRequiresAStopWithinPriceBounds(t *testing.T) {

@@ -166,6 +166,12 @@ func (br *broker) cancel(ctx context.Context, accountID, orderID string, at time
 // broker has already processed are not replayed, so an amended stop cannot
 // trigger on a bar that opened before the order was decided.
 //
+// The latest price is the position's mark, on the bar's own series (the mid),
+// while the exit trades on its exit side on a quoted bar (#750). So a long's new
+// stop just under the mark can already be at or above the latest bid: it is
+// accepted, and triggers no earlier than the next eligible bar, at its level or
+// at that bar's open on the bid if the bid opens past it.
+//
 // For an amend, stateFilled means applied: the order's single lifecycle
 // (ADR-093) ends there, but it is not an execution, so it is kept in amended and
 // never counted as a fill. The history of each exit it changed names the amend
@@ -648,23 +654,36 @@ func (br *broker) placeExit(o *order, typ orderType, why orderReason, p, trail n
 // plus it, never back. It runs after the bar's executions, so a stop is always
 // checked at its level from before the bar and a bar can never both raise a
 // stop and hit the raised level: the path within the bar is unknown, and this
-// takes no view on it. Each move is an event in the order's history.
+// takes no view on it. Each move is an event in the order's history. A stop
+// trails from the series it would trade on (seriesFor): on a quoted bar a long's
+// from the bid's high and a short's from the ask's low. The level is an order
+// price, so it is rounded to a whole tick as its fill would be (executable): a
+// long's sell stop down, a short's buy stop up, never closer than the trail.
 func (br *broker) trailStops(b marketdata.Bar) {
+	m, ok := br.markets.lookup(b.Instrument)
+	if !ok {
+		return // checkFrame refused the frame before any order could fill
+	}
 	for _, o := range br.orders[b.Instrument] {
 		if o.reason != reasonStopLoss || o.trail.IsZero() {
 			continue
 		}
+		px, _ := seriesFor(b, o)
 		moved := o.price
 		if o.direction == long {
 			// The high less the trail, when that is above the stop (it can also
 			// be below zero, which is below any stop).
-			if h := b.OHLC().High; h.Cmp(o.trail) > 0 {
+			if h := px.High; h.Cmp(o.trail) > 0 {
 				if level, err := h.Sub(o.trail); err == nil {
-					moved = num.Max(o.price, level)
+					if level, err = m.executable(level, false); err == nil {
+						moved = num.Max(o.price, level)
+					}
 				}
 			}
-		} else if level, err := b.OHLC().Low.Add(o.trail); err == nil {
-			moved = num.Min(o.price, level)
+		} else if level, err := px.Low.Add(o.trail); err == nil {
+			if level, err = m.executable(level, true); err == nil {
+				moved = num.Min(o.price, level)
+			}
 		}
 		if !moved.Equal(o.price) {
 			o.price = moved
@@ -690,6 +709,7 @@ func (br *broker) closePosition(b marketdata.Bar, act *account, pos *position, w
 	}
 	o.record(stateRequested, b.Time, "")
 	o.record(stateSubmitted, b.Time, "")
+	o.priceBasis = seriesName(b) // a closeout trades at the mark, on the bar's own series
 	err := br.fill(o, p, b.Time)
 	if err == nil || isRejection(err) {
 		br.complete(o) // a rejected closeout is terminal too, and kept
@@ -727,15 +747,18 @@ func (br *broker) complete(o *order) {
 	}
 }
 
-// processOrder gives a submitted order its chance to execute on bar b.
+// processOrder gives a submitted order its chance to execute on bar b, against
+// the series seriesFor chooses.
 func (br *broker) processOrder(ctx context.Context, b marketdata.Bar, o *order) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	p, ok := o.execution(b)
+	px, basis := seriesFor(b, o)
+	p, ok := o.executionOn(b, px)
 	if !ok {
 		return nil
 	}
+	o.priceBasis = basis // before the fill, whose journal line records it
 	if err := br.fill(o, p, b.Time); err != nil && !isRejection(err) {
 		return err
 	}
@@ -756,13 +779,18 @@ func (br *broker) processOrder(ctx context.Context, b marketdata.Bar, o *order) 
 // buy limit and a sell stop wait for the price to fall, a sell limit and a buy
 // stop for it to rise. Opening a long buys, closing one sells.
 func (o *order) execution(b marketdata.Bar) (num.Price, bool) {
+	return o.executionOn(b, b.OHLC())
+}
+
+// executionOn is execution against the price series px of b, which need not be
+// the one b.OHLC returns: a resting exit trades on its exit side (seriesFor).
+func (o *order) executionOn(b marketdata.Bar, px marketdata.OHLC) (num.Price, bool) {
 	if o.state != stateSubmitted || o.instrument != b.Instrument {
 		return num.Price{}, false
 	}
 	if o.reason == reasonStrategy && (!b.Time.After(o.Time) || b.Time.Before(o.decidedAt)) || b.Time.Before(o.Time) {
 		return num.Price{}, false
 	}
-	px := b.OHLC()
 	switch o.orderType {
 	case marketOrder:
 		return px.Open, true
@@ -787,14 +815,33 @@ func (o *order) execution(b marketdata.Bar) (num.Price, bool) {
 // close with no position, too little margin now) is an expected rejection,
 // recorded on the order and returned; anything else is a failure. A filled
 // open places its exits.
+//
+// p comes from a bar, which may sit between ticks; the order trades at it
+// rounded to a whole tick against the order (executable): a buy up, a sell
+// down. A price that rounds to nothing is a failure, never a fill at zero.
 func (br *broker) fill(o *order, p num.Price, at time.Time) error {
 	act, ok := br.accounts[o.accountID]
 	if !ok {
 		return fmt.Errorf("fill order %s: %w: %s", o.id, errUnknownAccount, o.accountID)
 	}
+	m, ok := br.markets.lookup(o.instrument)
+	if !ok {
+		return fmt.Errorf("fill order %s: %w: %q", o.id, errUnknownInstrument, o.instrument)
+	}
+	buys := o.direction == long
+	if o.action == close {
+		pos := act.positions[o.instrument]
+		if pos == nil { // before rounding: with no position there is no side to round for
+			return reject(o, at, "%w: %s", errNoPosition, o.instrument)
+		}
+		buys = pos.direction == short
+	}
+	p, err := m.executable(p, buys)
+	if err != nil {
+		return fmt.Errorf("fill order %s: %w", o.id, err)
+	}
 	var others reservation
 	if o.action == open {
-		var err error
 		if others, err = br.reserved(act, o); err != nil {
 			return fmt.Errorf("fill order %s: %w", o.id, err)
 		}
