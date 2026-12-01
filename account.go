@@ -658,6 +658,20 @@ func (a *account) mark(b marketdata.Bar) {
 	}
 }
 
+// side reports whether o buys when it executes: an open buys for a long, and a
+// close buys back a short position. sided is false for a close with no position,
+// which has no side.
+func (a *account) side(o *order) (buys, sided bool) {
+	if o.action != close {
+		return o.direction == long, true
+	}
+	pos := a.positions[o.instrument]
+	if pos == nil {
+		return false, false
+	}
+	return pos.direction == short, true
+}
+
 // applyFill applies a fill at price p, at time at, to the account: it validates
 // the fill, realizes any profit or loss, then updates the balance and the position
 // together, so a failed fill leaves the account as it was. One position per

@@ -174,7 +174,7 @@ func (tr *trader) onFrame(ctx context.Context, f frame) error {
 			continue
 		}
 		o.decidedAt = f.availableAt
-		o.decisionClose = closeOf(f.bars, o.instrument)
+		o.decisionClose = closeOf(f.bars, o.instrument, o.direction == long) // used by opens only
 		if err := tr.handleOrder(ctx, o); err != nil {
 			return err
 		}
@@ -229,20 +229,25 @@ func (tr *trader) handleOrder(ctx context.Context, o *order) error {
 	return nil
 }
 
-// closeOf is the close of the instrument's bar among bars, or zero when none of
-// them is the instrument's.
-func closeOf(bars []marketdata.Bar, instrument string) num.Price {
+// closeOf is the close of the instrument's bar among bars on the side an order
+// that buys (or sells) trades (seriesFor): on a quoted bar the ask's close for a
+// buy and the bid's for a sell, else the bar's own close. It is zero when none of
+// the bars is the instrument's.
+func closeOf(bars []marketdata.Bar, instrument string, buys bool) num.Price {
 	for _, b := range bars {
 		if b.Instrument == instrument {
-			return b.OHLC().Close
+			px, _ := seriesFor(b, buys)
+			return px.Close
 		}
 	}
 	return num.Price{}
 }
 
 // priceAtDecision makes a market open's reference price the close of the bar it
-// was decided on, so that the account sizes it, and reserves its margin, from a
-// price Trader knows. The close is an observation and may sit between ticks; the
+// was decided on, on the side the open trades (#761: a long's ask, a short's
+// bid, on a quoted bar), so that the account sizes it, and reserves its margin,
+// from a price Trader knows and the order can fill at; its planned risk then
+// includes the spread it pays to enter. The close is an observation and may sit between ticks; the
 // reference is an order price, so it is rounded to a whole tick against the
 // order as a fill would be (market.executable): a long's up, a short's down. That
 // only moves it away from the stop, so the stop stays on its losing side and the

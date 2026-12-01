@@ -1762,3 +1762,29 @@ func TestAccount_ApplyFill_OpenChecksTheAggregateRiskLimitAtTheFill(t *testing.T
 	noStop.stopLoss = num.Price{}
 	require.ErrorIs(t, e.applyFill(noStop, eurusd1_10, testStart, others), errRiskLimit, "no stop, no known risk")
 }
+
+// An open buys for a long and sells for a short; a close buys back a short and
+// sells a long, by its position, and has no side without one.
+func TestAccount_Side(t *testing.T) {
+	a := &account{positions: map[string]*position{
+		"EURUSD": {instrument: "EURUSD", direction: long},
+		"GBPUSD": {instrument: "GBPUSD", direction: short},
+	}}
+	for _, tc := range []struct {
+		name        string
+		o           *order
+		buys, sided bool
+	}{
+		{"open long", &order{action: open, direction: long, instrument: "USDJPY"}, true, true},
+		{"open short", &order{action: open, direction: short, instrument: "USDJPY"}, false, true},
+		{"close a long", &order{action: close, instrument: "EURUSD"}, false, true},
+		{"close a short", &order{action: close, instrument: "GBPUSD"}, true, true},
+		{"close nothing", &order{action: close, instrument: "USDJPY"}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			buys, sided := a.side(tc.o)
+			assert.Equal(t, tc.buys, buys)
+			assert.Equal(t, tc.sided, sided)
+		})
+	}
+}

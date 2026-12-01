@@ -1249,10 +1249,21 @@ func TestCloseOf(t *testing.T) {
 	gbp.Instrument = "GBPUSD"
 	bars := []marketdata.Bar{riskBar(0, 110000, 110000, 110000, 110000), gbp}
 
-	assert.Equal(t, px(130000), closeOf(bars, "GBPUSD"))
-	assert.Equal(t, px(110000), closeOf(bars, "EURUSD"))
-	assert.True(t, closeOf(bars, "USDJPY").IsZero())
-	assert.True(t, closeOf(nil, "EURUSD").IsZero())
+	for _, buys := range []bool{true, false} { // no quotes: the bar's own close either way
+		assert.Equal(t, px(130000), closeOf(bars, "GBPUSD", buys))
+		assert.Equal(t, px(110000), closeOf(bars, "EURUSD", buys))
+		assert.True(t, closeOf(bars, "USDJPY", buys).IsZero())
+		assert.True(t, closeOf(nil, "EURUSD", buys).IsZero())
+	}
+}
+
+// On a quoted bar a buy's close is the ask's and a sell's the bid's (#761).
+func TestCloseOf_AQuotedBarGivesTheSideClose(t *testing.T) {
+	b := spreadBar(0, 110000, 110100, 109900, 110050)
+	bars := []marketdata.Bar{b}
+
+	assert.Equal(t, b.Ask.Close, closeOf(bars, "EURUSD", true))
+	assert.Equal(t, b.Bid.Close, closeOf(bars, "EURUSD", false))
 }
 
 // A fill past the bound reaches the strategy as a rejection, is journaled with
@@ -1354,4 +1365,38 @@ func TestRunSeriesWith_ARemoteStrategyIsShownTheWholeBar(t *testing.T) {
 	}
 	assert.Equal(t, walk.Bars, shown, "every bar, every series, unrounded")
 	assert.Equal(t, []PriceSeries{{Instrument: "EURUSD", Bars: 80, QuotedBars: 80}}, res.Summary().PriceSeries)
+}
+
+// Issue #761: on a quoted bar a market open is sized from the close of the side
+// it trades, a long's ask and a short's bid, so its planned risk includes the
+// spread it pays to enter: filled at that side's next open, the stop loses 1%.
+func TestTrader_OnFrame_AMarketOpenOnAQuotedBarIsSizedFromItsSide(t *testing.T) {
+	for _, tc := range []struct {
+		dir        direction
+		stop, side int64
+	}{{long, 109450, 110010}, {short, 110550, 109990}} {
+		t.Run(tc.dir.String(), func(t *testing.T) {
+			captureLogs(t)
+			o := marketOpen(tc.dir, 110000, tc.stop) // the strategy claims the mid
+			tr := newTestTraderWithBalance(usd(10000))
+			tr.strategy = &scriptStrategy{orders: []*order{o}}
+			require.NoError(t, tr.onFrame(context.Background(), frameOf(spreadBar(0, 110000, 110000, 110000, 110000))))
+			assert.Equal(t, px(tc.side), o.price, "sized from the side's close")
+
+			require.NoError(t, tr.broker.onFrame(context.Background(), frameOf(spreadBar(1, 110000, 110000, 110000, 110000))))
+
+			require.Equal(t, stateFilled, o.state)
+			assert.Equal(t, px(tc.side), o.fillPrice)
+			loss, err := tr.account.positions["EURUSD"].pnlAt(o.stopLoss, usdCurrency)
+			require.NoError(t, err)
+			// Units round down, so the loss is just under 1%; sized from the mid
+			// (0.00550 to the stop) it would have been about $101.82.
+			atMost, err := loss.Cmp(mneg(usd(100)))
+			require.NoError(t, err)
+			assert.GreaterOrEqual(t, atMost, 0, "no more than 1%% at the stop: %s", loss)
+			justUnder, err := loss.Cmp(mneg(num.MustParseMoney("99.99", usdCurrency)))
+			require.NoError(t, err)
+			assert.Negative(t, justUnder, "just under 1%%: %s", loss)
+		})
+	}
 }

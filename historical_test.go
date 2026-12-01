@@ -382,12 +382,14 @@ func TestRealData_RunSeriesIsDeterministicWhateverTheSeriesOrder(t *testing.T) {
 	assert.Equal(t, first, write(gbp, eur), "the other order")
 	assert.Contains(t, first, "oanda h1 2024-03: 1010 bars")
 	// Both markets have an entry buffer (#754), so EMAX trades both. The one
-	// rejection is a GBPUSD entry past its bound; EMAX, told of it, sends no close
-	// for it later (#756). EMAX decides on the unrounded mids and every fill is
-	// rounded to a whole tick against the order (#750).
-	assert.Contains(t, first, "orders: submitted 640, filled 425, rejected 1, cancelled 212, pending 2", "EMAX traded the real month")
-	assert.Contains(t, first, "trades: closed 212, wins 60, losses 150, break-even 2")
-	assert.Contains(t, first, "money: realized -$108.26, unrealized $9.26, balance $9891.74, equity $9901.00", "the result is reproducible to the cent")
+	// rejections are entries past their bound; EMAX, told of one, sends no close
+	// for it later (#756). EMAX decides on the unrounded mids, every fill trades on
+	// its side of the quotes (#761) and is rounded to a whole tick against the
+	// order (#750). Before #761 (entries and closes on the mid) this month realized
+	// -$108.26 over 212 trades; the difference is the spread paid.
+	assert.Contains(t, first, "orders: submitted 638, filled 423, rejected 2, cancelled 211, pending 2", "EMAX traded the real month")
+	assert.Contains(t, first, "trades: closed 211, wins 50, losses 160, break-even 1")
+	assert.Contains(t, first, "money: realized -$408.56, unrealized $8.25, balance $9591.44, equity $9599.69", "the result is reproducible to the cent")
 }
 
 func TestRealData_ATRStudyReadsTheSamePublicSeries(t *testing.T) {
@@ -427,7 +429,7 @@ func TestRealData_AQuotedRunRecordsThePriceBasis(t *testing.T) {
 
 	require.NoError(t, err)
 	s := res.Summary()
-	assert.Equal(t, ExitPricePolicyExitSide, s.Settings.ExitPricePolicy)
+	assert.Equal(t, FillPricePolicyTradingSide, s.Settings.FillPricePolicy)
 	assert.Equal(t, []PriceSeries{{Instrument: "EURUSD", Bars: 505, QuotedBars: 505},
 		{Instrument: "GBPUSD", Bars: 505, QuotedBars: 505}}, s.PriceSeries)
 	bases := map[string]int{}
@@ -438,14 +440,19 @@ func TestRealData_AQuotedRunRecordsThePriceBasis(t *testing.T) {
 			continue
 		}
 		require.NotEmpty(t, l.PriceBasis, "every fill names its basis: %s", line)
+		assert.False(t, l.Spread.IsZero(), "a fill on a quoted bar journals its spread: %s", line)
 		bases[l.Cause+" "+l.Direction+" "+l.PriceBasis]++
 	}
 	t.Logf("fills by cause, direction and basis: %v", bases)
+	// Every bar is quoted, so every fill trades on its side (#761): an open long
+	// and a short's exit buy at the ask, an open short and a long's exit sell at
+	// the bid. A strategy close names no direction; it is on a side all the same.
 	for k := range bases {
 		switch k {
-		case "stop loss long bid", "stop loss short ask", "take profit long bid", "take profit short ask":
+		case "strategy long ask", "strategy short bid", "strategy  bid", "strategy  ask",
+			"stop loss long bid", "stop loss short ask", "take profit long bid", "take profit short ask":
 		default:
-			assert.Contains(t, k, " mid", "only resting exits leave the mid: %s", k)
+			assert.Fail(t, "a fill off its side", "%s", k)
 		}
 	}
 }
@@ -465,9 +472,10 @@ func quote(s marketdata.Series, spread int64) marketdata.Series {
 }
 
 // The built-in EMAX decides on the whole bar too (#750): each open asks for the
-// close it saw, a mid half a tick off a whole one, and is sized at that close
-// rounded to a whole tick against it, a long's up and a short's down. Every fill
-// is on a whole tick.
+// close it saw, a mid half a tick off a whole one, and is sized at the close of
+// the side it trades (#761): the ask's for a long, the bid's for a short, here
+// 3.5 points either side of that mid and on a whole tick. Every fill is on a
+// whole tick.
 func TestRunSeriesWith_TheBuiltInStrategySeesTheWholeBarAndTradesWholeTicks(t *testing.T) {
 	captureLogs(t)
 	walk := halfTicks(t, randomWalk("EURUSD", 110000, 300, 5))
@@ -495,12 +503,13 @@ func TestRunSeriesWith_TheBuiltInStrategySeesTheWholeBarAndTradesWholeTicks(t *t
 		}
 		require.Equal(t, "requested", req.State)
 		assert.False(t, onTick(t, req.Price), "order %d asked at the mid it saw, %s", n, req.Price)
-		round := req.Price.RoundDown
+		halfSpread := num.MustParsePrice("0.000035") // halfTicks quotes a 7-point spread
+		want, err := req.Price.Sub(halfSpread)
 		if req.Direction == "long" {
-			round = req.Price.RoundUp
+			want, err = req.Price.Add(halfSpread)
 		}
-		want, err := round(px(1))
 		require.NoError(t, err)
+		require.True(t, onTick(t, want))
 		require.Greater(t, len(lines), 1)
 		assert.Equal(t, "sized", lines[1].State)
 		assert.Equal(t, want, lines[1].Price, "order %d, %s: sized from %s", n, req.Direction, req.Price)

@@ -34,20 +34,34 @@ func seriesName(b marketdata.Bar) string {
 // quoted reports whether b has both a bid and an ask.
 func quoted(b marketdata.Bar) bool { return !b.Bid.IsZero() && !b.Ask.IsZero() }
 
-// seriesFor is the price series o executes against on b, and its name. A resting
-// exit the broker holds (a stop, trailing or not, or a take profit) trades on its
-// exit side when the bar has both quotes: a long's exit sells at the bid and a
-// short's buys at the ask (#750). Everything else, and every exit on a bar
-// without both quotes, uses b.OHLC. On the bar as known at its open (openOnly)
-// every series is already collapsed to its open.
-func seriesFor(b marketdata.Bar, o *order) (marketdata.OHLC, string) {
-	if o.action != close || (o.reason != reasonStopLoss && o.reason != reasonTakeProfit) || !quoted(b) {
+// seriesFor is the price series an order that buys (or sells) trades on in b,
+// and its name. On a bar with both quotes every order trades on its side: a buy
+// at the ask, a sell at the bid (#750 for resting exits, #761 for everything
+// else). A bar without both quotes trades everything on b.OHLC: nothing is
+// invented. On the bar as known at its open (openOnly) every series is already
+// collapsed to its open.
+func seriesFor(b marketdata.Bar, buys bool) (marketdata.OHLC, string) {
+	switch {
+	case !quoted(b):
 		return b.OHLC(), seriesName(b)
-	}
-	if o.direction == short {
+	case buys:
 		return b.Ask, basisAsk
 	}
 	return b.Bid, basisBid
+}
+
+// spreadOf is the spread of b's opening quotes, ask less bid, or zero for a bar
+// without both quotes. It is journaled with each fill on a quoted bar, so a reader
+// can estimate the half-spread the fill paid.
+func spreadOf(b marketdata.Bar) num.Price {
+	if !quoted(b) {
+		return num.Price{}
+	}
+	s, err := b.Ask.Open.Sub(b.Bid.Open)
+	if err != nil { // an ask below the bid is not a valid bar (Bar.Validate)
+		return num.Price{}
+	}
+	return s
 }
 
 // errNoExecutablePrice reports a price that is not a positive whole number of

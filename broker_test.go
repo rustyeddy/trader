@@ -1673,26 +1673,42 @@ func TestBroker_ABarWithOneSideJudgesExitsOnItsOwnSeries(t *testing.T) {
 	assert.Len(t, act.positions, 1, "the mid stayed above the stop")
 }
 
-// On a quoted bar market entries and strategy closes still trade on the mid, and
-// the fill says so; only the broker's resting exits move to the exit side.
-func TestBroker_OnAQuotedBarEntriesAndStrategyClosesStayOnTheMid(t *testing.T) {
-	captureLogs(t)
-	br, act := newFillBroker()
-	ctx := context.Background()
-	o := riskOpen(t, br, long, marketOrder, 110000, 109450)
-	require.NoError(t, br.onBar(ctx, spreadBar(1, 110000, 110100, 109900, 110000)))
-	require.Equal(t, stateFilled, o.state)
-	assert.Equal(t, eurusd1_10, o.fillPrice, "the mid's open, not the ask's")
-	assert.Equal(t, basisMid, o.priceBasis)
+// On a quoted bar an entry and a strategy close trade on their side (#761): a long
+// buys at the ask and sells at the bid, a short sells at the bid and buys back at
+// the ask. Each fill journals its basis and the bar's opening spread.
+func TestBroker_OnAQuotedBarEntriesAndStrategyClosesTradeOnTheirSide(t *testing.T) {
+	spread := px(20) // spreadBar quotes 10 points either side of the mid
+	for _, tc := range []struct {
+		dir                 direction
+		stop                int64
+		entry, exit         int64
+		entryBasis, exBasis string
+	}{
+		{long, 109450, 110010, 110190, basisAsk, basisBid},
+		{short, 110550, 109990, 110210, basisBid, basisAsk},
+	} {
+		t.Run(tc.dir.String(), func(t *testing.T) {
+			captureLogs(t)
+			br, act := newFillBroker()
+			ctx := context.Background()
+			o := riskOpen(t, br, tc.dir, marketOrder, 110000, tc.stop)
+			require.NoError(t, br.onBar(ctx, spreadBar(1, 110000, 110100, 109900, 110000)))
+			require.Equal(t, stateFilled, o.state)
+			assert.Equal(t, px(tc.entry), o.fillPrice, "the side's open, not the mid's")
+			assert.Equal(t, tc.entryBasis, o.priceBasis)
+			assert.Equal(t, spread, o.spread)
 
-	cl := &order{Time: testStart.AddDate(0, 0, 1), accountID: "a", instrument: "EURUSD", action: close, orderType: marketOrder}
-	require.NoError(t, br.submit(ctx, cl))
-	require.NoError(t, br.onBar(ctx, spreadBar(2, 110200, 110300, 110100, 110200)))
+			cl := &order{Time: testStart.AddDate(0, 0, 1), accountID: "a", instrument: "EURUSD", action: close, orderType: marketOrder}
+			require.NoError(t, br.submit(ctx, cl))
+			require.NoError(t, br.onBar(ctx, spreadBar(2, 110200, 110300, 110100, 110200)))
 
-	require.Equal(t, stateFilled, cl.state)
-	assert.Equal(t, px(110200), cl.fillPrice, "the mid's open, not the bid's")
-	assert.Equal(t, basisMid, cl.priceBasis)
-	assert.Empty(t, act.positions)
+			require.Equal(t, stateFilled, cl.state)
+			assert.Equal(t, px(tc.exit), cl.fillPrice, "the side's open, not the mid's")
+			assert.Equal(t, tc.exBasis, cl.priceBasis)
+			assert.Equal(t, spread, cl.spread)
+			assert.Empty(t, act.positions)
+		})
+	}
 }
 
 // A target the bar opened beyond fills at the open, before a stop the bar reaches
@@ -1711,7 +1727,7 @@ func TestBroker_AnOpeningTargetFillsBeforeALaterStopOnTheExitSide(t *testing.T) 
 	assert.Equal(t, basisBid, x.priceBasis)
 }
 
-// An entry and its stop on one quoted bar: the entry fills at the mid's open and
+// An entry and its stop on one quoted bar: the entry fills at the ask's open and
 // the stop, live in the same bar's range stage, on the bid.
 func TestBroker_AnEntryAndItsStopOnOneQuotedBar(t *testing.T) {
 	captureLogs(t)
@@ -1721,7 +1737,8 @@ func TestBroker_AnEntryAndItsStopOnOneQuotedBar(t *testing.T) {
 	require.NoError(t, br.onBar(context.Background(), spreadBar(1, 110000, 110000, 109455, 109460)))
 
 	require.Equal(t, stateFilled, o.state)
-	assert.Equal(t, basisMid, o.priceBasis)
+	assert.Equal(t, basisAsk, o.priceBasis)
+	assert.Equal(t, px(110010), o.fillPrice)
 	x := exitOf(t, br)
 	assert.Equal(t, px(109450), x.fillPrice)
 	assert.Equal(t, basisBid, x.priceBasis)
@@ -1850,7 +1867,7 @@ func TestBroker_ACloseoutAtAMarkBetweenTicksIsRounded(t *testing.T) {
 	pos := act.positions["EURUSD"]
 	require.Equal(t, num.MustParsePrice("1.098005"), pos.markPrice, "the mark is the close as it was")
 
-	require.NoError(t, br.closePosition(b, act, pos, reasonMarginCloseout, pos.markPrice))
+	require.NoError(t, br.closePosition(b, act, pos, reasonMarginCloseout, pos.markPrice, basisMid))
 
 	out := br.closeouts()
 	require.Len(t, out, 1)
@@ -1999,4 +2016,41 @@ func TestBroker_OnBar_AShortFillingBetterThanTheBufferAboveItsPriceIsOverTheCap(
 			assert.True(t, reservedOf(t, br, "a").IsZero(), "nothing reserved after the rejection")
 		})
 	}
+}
+
+// A margin closeout on a quoted bar trades at the close on its side (#761): a
+// long sells at the bid's close, and journals the bid and the bar's spread.
+func TestBroker_OnBar_ACloseoutOnAQuotedBarSellsAtTheBid(t *testing.T) {
+	captureLogs(t)
+	br, act := newFillBroker()
+	act.balance = usd(1000)
+	act.positions["EURUSD"] = &position{instrument: "EURUSD", direction: long, units: qty(10000),
+		entryPrice: eurusd1_10, markPrice: eurusd1_10}
+	b := spreadBar(1, 90000, 90100, 89900, 90000) // a crash: the account is liquidated
+
+	require.NoError(t, br.onBar(context.Background(), b))
+
+	require.Empty(t, act.positions, "liquidated")
+	out := br.closeouts()
+	require.Len(t, out, 1)
+	assert.Equal(t, b.Bid.Close, out[0].fillPrice, "the bid's close, not the mark")
+	assert.Equal(t, basisBid, out[0].priceBasis)
+	assert.Equal(t, px(20), out[0].spread)
+}
+
+// A resting entry triggers on its side too (#761): a buy limit waits for the ask
+// to reach it, not the mid.
+func TestBroker_OnBar_ABuyLimitWaitsForTheAsk(t *testing.T) {
+	captureLogs(t)
+	br, _ := newFillBroker()
+	o := riskOpen(t, br, long, limitOrder, 109900, 109450)
+
+	// The mid's low reaches 109,900; the ask's low (ten points above) does not.
+	require.NoError(t, br.onBar(context.Background(), spreadBar(1, 110000, 110100, 109900, 110000)))
+	assert.Equal(t, stateSubmitted, o.state, "only the mid reached the limit")
+
+	require.NoError(t, br.onBar(context.Background(), spreadBar(2, 110000, 110100, 109890, 110000)))
+	require.Equal(t, stateFilled, o.state)
+	assert.Equal(t, px(109900), o.fillPrice)
+	assert.Equal(t, basisAsk, o.priceBasis)
 }

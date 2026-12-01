@@ -342,7 +342,7 @@ and currency are the summary's `initial_balance`.
   "margin_policy": "default",
   "margin_closeout_level": "0.5",
   "entry_policy": "price_bound",
-  "exit_price_policy": "exit_side",
+  "fill_price_policy": "trading_side",
   "instruments": [
     {"instrument": "EURUSD", "margin_rate": "0.02", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0002"},
     {"instrument": "GBPUSD", "margin_rate": "0.05", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0003"}
@@ -361,7 +361,7 @@ and currency are the summary's `initial_balance`.
 | `margin_policy` | `default`: the engine's liquidation rules (below the closeout level, one position at a time, worst loser first); `custom`: any of those replaced. Every run Trader makes is `default`: no option replaces them, only the engine's own code and tests |
 | `margin_closeout_level` | equity as a fraction of margin in use below which positions are liquidated; absent if the broker decides that by a custom policy |
 | `entry_policy` | `price_bound`: entries are sized and limited as in [Entry price bound](#entry-price-bound); `custom`: a market bypasses it, which only the engine's own tests do. Absent from runs made before the bound existed, which had none |
-| `exit_price_policy` | `exit_side`: on bars with both a bid and an ask, stops, trailing stops and take profits trade on their exit side, as in [Exit prices](#exit-prices). Absent from runs made before it was recorded, which traded everything on the mid |
+| `fill_price_policy` | `trading_side`: on bars with both a bid and an ask, every order trades on its side, a buy on the ask and a sell on the bid, as in [Fill prices](#fill-prices). Absent from runs made before it was recorded. Runs between #750 and #761 recorded `exit_price_policy` `exit_side` instead (only stops and targets on their side, everything else on the mid); older runs traded everything on the mid |
 | `instruments[].entry_buffer` | price distance a market or stop entry may fill past its sizing price (`"0.0002"` is 2 pips of EURUSD); `"0"` allows none. Absent means unset: such entries are refused |
 | `instruments` | every market the engine could size an order for, which can be more than the run asked for |
 | `instruments[].margin_rate` | fraction of notional held as margin |
@@ -451,7 +451,7 @@ budget at its stop. Every open therefore has a **price bound**:
 
 | Order | Sized over | Worst fill accepted |
 |---|---|---|
-| market | distance from the decision bar's close to the stop, plus the buffer | the close plus the buffer (long) or minus it (short) |
+| market | distance from the decision bar's close on its side ([Fill prices](#fill-prices)) to the stop, plus the buffer | the close plus the buffer (long) or minus it (short) |
 | stop entry | distance from the trigger to the stop, plus the buffer | the trigger plus or minus the buffer |
 | limit entry | distance from its price to the stop (no buffer: it cannot fill worse) | its price |
 
@@ -475,33 +475,43 @@ budget at its stop. Every open therefore has a **price bound**:
 - Margin and the order notional limit are judged at the sizing price, and checked again
   at the fill, as before. The leverage caps are judged at the sizing price plus the buffer
   (see [Leverage caps](#leverage-caps)).
-- Price side: backtests size, bound and fill entries on the **mid** (only the broker's
-  resting exits move to the bid or ask: see [Exit prices](#exit-prices)). A live long
-  buys at the ask and a short sells at the bid, so spread would use part of the buffer
-  and a live run could reject more than a backtest. Spread and fees are not modelled; that is not the
-  same as zero. A live broker would hold the bound itself (OANDA `priceBound`) and
-  cancel the order, which Trader would report as this rejection. There is no live
-  trading yet.
+- Price side: on quoted bars an entry is sized, bounded and filled on its side, a long
+  on the ask and a short on the bid (see [Fill prices](#fill-prices)), as a live order
+  would be. On bars without both quotes it uses the bar's own series. A live broker
+  would hold the bound itself (OANDA `priceBound`) and cancel the order, which Trader
+  would report as this rejection. There is no live trading yet.
 
-### Exit prices
+### Fill prices
 
-A long is closed by selling at the bid and a short by buying at the ask. On bars that
-carry both a bid and an ask (OANDA's canonical bars do), the orders the broker holds for
-a position trade on that side (#750):
+A buy trades at the ask and a sell at the bid. On bars that carry both a bid and an ask
+(OANDA's canonical bars do), every order triggers and fills on its side: resting exits
+since #750, and entries, strategy closes and margin closeouts since #761. A long opens
+on the ask and closes on the bid; a short opens on the bid and closes on the ask. So
+every round trip pays the spread, as it would live.
 
 | Order | Triggers when | Fills at |
 |---|---|---|
+| a market entry or strategy close | at the bar's open | its side's open: a buy the ask's, a sell the bid's |
+| a buy limit (a sell limit) entry | the ask's low (the bid's high) reaches it | the limit, or the side's open if it opened past |
+| a buy stop (a sell stop) entry | the ask's high (the bid's low) reaches it | the stop, or the side's open if it opened past |
 | a long's stop | the bid's low reaches it | the stop, or the bid's open if the bid opened below it |
 | a short's stop | the ask's high reaches it | the stop, or the ask's open if the ask opened above it |
 | a long's take profit | the bid's high reaches it | the target, or the bid's open if the bid opened above it |
 | a short's take profit | the ask's low reaches it | the target, or the ask's open if the ask opened below it |
 | a trailing stop | as a stop | as a stop; a long's trails from the bid's high, a short's from the ask's low |
+| a margin closeout | at the frame's close | its side's close: a long's the bid's, a short's the ask's |
 
-- Everything else stays on the bar's mid: market entries, strategy closes, resting
-  entries, margin closeouts, marks and equity, sizing and the
-  [entry price bound](#entry-price-bound). Strategies are shown the whole bar. This is a
-  mixed basis, not a model of the spread: entries pay none of it, so results are still
-  better than a live account's. Spread, commission and financing are not modelled.
+- A market open is sized from the decision bar's close on its side, a long's ask and a
+  short's bid, so its planned risk (1% at the stop) includes the spread it pays to
+  enter, and the [entry price bound](#entry-price-bound) is measured from there. An
+  ungapped stop fills at its level, so planned risk needs nothing more for the exit.
+- Marks, equity, drawdown and the margin level stay on the **mid**: an open position is
+  valued at the mid, not at the price it would close at, so equity is half a spread
+  better than a liquidation value while a position is open.
+- Commission, financing and slippage are **not modelled** (#761). OANDA's standard
+  account charges no commission; slippage cannot be seen in bars. That is not the same
+  as zero.
+- Strategies are shown the whole bar, bid, ask and mid.
 - The order within a bar is unchanged. What the bar opened at comes first, so a target
   the bid opened past fills at the open even if the bid later falls through the stop;
   after the open, stops come before targets.
@@ -513,10 +523,12 @@ a position trade on that side (#750):
 - An amended stop is checked against the position's mark, which is the mid. A long's
   new stop just under it can already be at or above the bid: it is accepted, and
   triggers no earlier than the next bar.
-- The journal's `filled` lines say which series each fill traded on (`price_basis`), and
-  the summary how many traded bars were quoted (`price_series`).
-- Results from before this (all on the mid) are not comparable: rerun them before
-  relying on them, as the WFA-02 results need to be.
+- The journal's `filled` lines say which series each fill traded on (`price_basis`) and,
+  on a quoted bar, the bar's opening `spread`; half of it estimates what the fill paid.
+  The summary says how many traded bars were quoted (`price_series`).
+- Results from before this (entries and closes on the mid, before #761; everything on
+  the mid, before #750) are not comparable: rerun them before relying on them, as the
+  WFA-02 results need to be.
 
 ### Ticks
 
@@ -528,10 +540,10 @@ buy rounds up and a sell rounds down, so rounding never makes a fill better than
 bar it came from (#750).
 
 - A fill: a market order at the open, a resting order the bar gapped through, a margin
-  closeout at the mark. A long buys to open and sells to close; a short the reverse.
+  closeout at the close. A long buys to open and sells to close; a short the reverse.
   A price already on a tick is unchanged, so a stop or target filled at its level is.
-- A market open's reference price, the decision close: a long's rounds up and a short's
-  down. That moves it away from the stop, so the stop stays on its losing side and
+- A market open's reference price, the decision bar's close on its side: a long's rounds
+  up and a short's down. That moves it away from the stop, so the stop stays on its losing side and
   sizing uses no less than the real distance to it; the
   [entry price bound](#entry-price-bound) is set from it.
 - A trailing stop's new level: a long's (a sell) down, a short's (a buy) up, so it is
@@ -564,12 +576,13 @@ missing). Three files are enough to read a run:
 - `events.jsonl`: one JSON line for every order transition, in the order it
   happened: `requested` (what was asked: instrument, action, direction, type, price,
   stop, target), `sized` (the account's size; for a market open whose `price` differs
-  from the decision bar's close, which it is sized from, that close as `price`; so the
+  from the decision bar's close on its side, which it is sized from, that close as `price`; so the
   `requested` line holds the price the strategy asked and the `filled` line's
   `fill_price` the price it got), `submitted` (the broker's id), `filled`
-  (units, fill price, what the order was, and `price_basis`: the series it filled on,
-  `bid` or `ask` for a stop or target on a quoted bar, else the bar's own `mid` or
-  `trade`; absent from runs made before it was recorded), `rejected` or `cancelled`
+  (units, fill price, what the order was, `price_basis`: the series it filled on,
+  `bid` or `ask` on a quoted bar by the order's side, else the bar's own `mid` or
+  `trade`, absent from runs made before it was recorded; and on a quoted bar `spread`,
+  the bar's opening ask less bid), `rejected` or `cancelled`
   (with the reason). The broker's own orders, protective stops, targets and margin closeouts,
   are in it with their `cause`. Lines carry the simulated time only, so two runs that
   trade the same way write the same lines. A failed run keeps the events it had.
@@ -660,7 +673,7 @@ account observations and the run's trade counts (nothing else is measured):
 ```
 
 - `price_series`: per instrument, the traded `bars` and how many of them were
-  `quoted_bars`, with both a bid and an ask (see [Exit prices](#exit-prices)). A run on
+  `quoted_bars`, with both a bid and an ask (see [Fill prices](#fill-prices)). A run on
   trade or mid data has `quoted_bars` 0. Absent from runs made before it was recorded.
 - `net_return_pct`: (final equity - initial equity) / initial equity, in percent
   (`1.5` is 1.5%). Equity includes open positions at their latest mark.
