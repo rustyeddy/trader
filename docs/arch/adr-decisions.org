@@ -35,8 +35,8 @@ is under =_archive/=. ADRs written for that code (the earlier backtest services,
 the MCP server, the Alpaca and Stooq providers, account activity, the strategy
 protocol and process manager, the public SDK surface, and similar) may name
 packages, commands or paths that exist only in the archive. Their reasoning still
-informs the design; where an ADR names a path, check the tree. ADR-004, ADR-078 and
-ADR-086 to ADR-093 describe the live tree (ADR-090, ADR-091 and ADR-092 are
+informs the design; where an ADR names a path, check the tree. ADR-004, ADR-078,
+ADR-086 to ADR-093, ADR-095 and ADR-096 describe the live tree (ADR-090, ADR-091 and ADR-092 are
 Accepted; ADR-093 is Accepted). Whether an archived-code ADR is
 superseded when its code is ported is decided when it is ported.
 
@@ -220,6 +220,7 @@ the original decided, use full supersession instead.
 | 092 | Provider packages, the store and root-less data APIs (in adr-092-provider-packages-and-store.org) | Accepted (#687); amends parts of 089 |
 | 093 | Trader is the sole risk authority for all requested orders (in adr-093-trader-is-the-risk-authority.org) | Accepted (owner approval, #686) |
 | 095 | Trade-price canonical bars and US equity daily semantics (in adr-095-equity-trade-bars.org) | Accepted (owner approval, #733) |
+| 096 | Valuing a USD-base currency pair in a USD account from its own quotes (in adr-096-usd-base-pair-conversion.org) | Accepted (owner approval, #771); partial amendment of 087 |
 
 ADR-065 partially amends public-boundary sub-decisions in ADR-002, 007, 008,
 015, 017, 019, 020, 022, 023, 031, 035, 036, 038, 039, 043, 058, and 062.
@@ -228,6 +229,10 @@ Their remaining behavior contracts are unchanged; see their Status notes.
 ADR-087 partially amends ADR-086: the closeout comparison
 accepts 1e-8 rate precision instead of a conservative boundary rule. ADR-086's
 remaining decisions are unchanged.
+
+ADR-096 partially amends ADR-087: a pair whose base is the account currency is
+valued at its own quotes, where ADR-087 required the quote currency to be the
+account's. ADR-087's remaining decisions are unchanged.
 
 ADR-069 partially amends ADR-039 (report model assembly moves into the
 application layer; =RunResponse= still carries no rendering concerns), ADR-040

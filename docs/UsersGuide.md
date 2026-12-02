@@ -278,8 +278,8 @@ instant is absent, never carried forward.
 
 The strategy and account are fixed, the ones the EMAX scenarios use: EMAX (windows 2
 and 4, a 1% stop) on each instrument and a 10,000 USD account. The engine trades the
-instruments it has a market for (AUDUSD, EURUSD and GBPUSD today); another instrument is
-refused with an error naming it.
+instruments it has a market for (AUDUSD, EURUSD, GBPUSD and USDCAD today); another
+instrument is refused with an error naming it.
 
 AUDUSD (#770) is a research market, quoted in USD like the other two, so its profit and
 loss need no conversion. Select it by name; nothing selects it for you:
@@ -291,6 +291,18 @@ trader backtest --data-root /srv/data --instrument AUDUSD --interval h1 \
 
 Its canonical H1 data, 2005-01 to 2026-11, audits clean (`trader data audit`: 263 months
 loaded and verified against raw, no unexplained gaps) and every bar has a bid and an ask.
+
+USDCAD (#771) is quoted in CAD, so its profit and loss are converted into the account's
+USD at its own quotes; see [Currency conversion](#currency-conversion). Select it by
+name too:
+
+```sh
+trader backtest --data-root /srv/data --instrument USDCAD --interval h1 \
+    --from 2018-01-01 --to 2018-04-01
+```
+
+Its canonical H1 data for 2015-2018 and 2025 audits clean, and every bar has a bid and an
+ask, which a USDCAD run requires.
 
 Indicators are prefilled: the bars of the UTC month before `--from`, when they can be
 loaded, only warm the strategy up (they are not traded and not counted). A missing
@@ -354,10 +366,16 @@ and currency are the summary's `initial_balance`.
   "margin_closeout_level": "0.5",
   "entry_policy": "price_bound",
   "fill_price_policy": "trading_side",
+  "conversion_policy": "inverse_own_quotes_side",
   "instruments": [
-    {"instrument": "AUDUSD", "margin_rate": "0.05", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0003"},
-    {"instrument": "EURUSD", "margin_rate": "0.02", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0002"},
-    {"instrument": "GBPUSD", "margin_rate": "0.05", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0003"}
+    {"instrument": "AUDUSD", "margin_rate": "0.05", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0003",
+     "quote_currency": "USD", "conversion": "none"},
+    {"instrument": "EURUSD", "margin_rate": "0.02", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0002",
+     "quote_currency": "USD", "conversion": "none"},
+    {"instrument": "GBPUSD", "margin_rate": "0.05", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0003",
+     "quote_currency": "USD", "conversion": "none"},
+    {"instrument": "USDCAD", "margin_rate": "0.02", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0004",
+     "quote_currency": "CAD", "conversion": "inverse_own_quotes", "stop_spread_allowance": "0.0015"}
   ]
 }
 ```
@@ -379,11 +397,15 @@ and currency are the summary's `initial_balance`.
 | `instruments[].margin_rate` | fraction of notional held as margin |
 | `instruments[].min_units`, `unit_step` | smallest size of an open, and the step a size is rounded down to |
 | `instruments[].max_units` | largest size of one order; absent when there is no limit |
+| `conversion_policy` | `inverse_own_quotes_side`: amounts in another currency than the account's are converted as in [Currency conversion](#currency-conversion). Absent from runs made before it was recorded |
+| `instruments[].quote_currency`, `conversion` | the currency the instrument's prices and profit are in, and how the account values them: `none` (quoted in the account currency) or `inverse_own_quotes` (a pair whose base is the account currency, converted at its own quotes). Absent from runs made before they were recorded |
+| `instruments[].stop_spread_allowance` | for a converted market, the spread a short's stop is assumed to fill with when its planned loss is converted (`"0.0015"` is 15 pips); absent for the others |
 
 To read the settings an instrument traded under, find its entry in `instruments` by
-`instrument`, never by position. Runs made since AUDUSD was added (#770) list three
-markets, AUDUSD first; earlier runs list EURUSD and GBPUSD only. The EURUSD and GBPUSD
-entries did not change, and a run without AUDUSD trades exactly as before.
+`instrument`, never by position. Runs made since USDCAD was added (#771) list four
+markets; runs since AUDUSD (#770) three; earlier runs list EURUSD and GBPUSD only. The
+entries of the USD-quoted markets gained only `quote_currency` and `conversion`, and a
+run without USDCAD trades exactly as before.
 
 There is no limit on correlated or shared-currency exposure, and no risk policy version
 or settings hash: Trader has none of these. A strategy's own parameters, such as its stop distance, are not
@@ -509,7 +531,7 @@ budget at its stop. Every open therefore has a **price bound**:
 - A fill better than the sizing price is unaffected, including one at or beyond the
   stop after a gap.
 - The buffer is per instrument: EURUSD 2 pips and GBPUSD 3 pips (#754), AUDUSD 3 pips
-  (#770). Each covers about 99% of hourly bar-to-bar moves, but not weekend gaps (half of
+  (#770), USDCAD 4 pips (#771). Each covers about 99% of hourly bar-to-bar moves, but not weekend gaps (half of
   weekly opens move more than 5 pips), so **an entry that fills across a weekend gap is usually rejected** as a missed
   trade. That is a deliberate choice: a buffer wide enough for weekends would shrink every
   position by about a third. An instrument with no buffer refuses its market and stop
@@ -571,6 +593,63 @@ every round trip pays the spread, as it would live.
 - Results from before this (entries and closes on the mid, before #761; everything on
   the mid, before #750) are not comparable: rerun them before relying on them, as the
   WFA-02 results need to be.
+
+### Currency conversion
+
+The account is in USD. EURUSD, GBPUSD and AUDUSD are quoted in USD, so their amounts need
+no conversion. USDCAD is quoted in CAD: a price is CAD per USD, a stop distance and a
+profit or loss are in CAD. It is valued from its own quotes (ADR-096, #771), so a run
+needs no second series: one CAD is 1/USDCAD USD, and **USD = CAD / USDCAD**. Each CAD
+amount is converted when it arises, once, on the side that gives the account less. The
+account never holds CAD.
+
+| Amount | Converted at |
+|---|---|
+| notional, margin, the order notional limit and the leverage caps | nothing: the notional of 10,000 units is 10,000 USD at any price, and its margin at 2% is 200 USD |
+| a gain (realized or unrealized) | the ask at that moment |
+| a loss (realized or unrealized) | the bid at that moment |
+| a long's planned loss (`planned_risk`, `risk_at_bound`, `risk_at_fill`, the risk of a held position) | its stop: the stop sells at the bid at that price |
+| a short's planned loss at sizing | the lower of the price bound (the sizing bid less the entry buffer) and the stop less the stop spread allowance, 15 pips |
+| a short's `risk_at_fill` | the lower of the entry bid and the stop less the allowance, or less the fill's own opening spread when that is wider |
+| a held short's risk | the lower of the latest bid and the stop less the allowance |
+
+Which quote, when:
+
+- **At the open** (market orders, and resting orders the bar opened past): the bar's
+  opening bid and ask, both observed.
+- **Inside the bar** (a stop, target or resting entry that triggers without a gap): the
+  fill price is a quote on its own side; the other side is the fill plus or minus the
+  bar's opening spread, the last pair known before the fill. The journal marks it
+  `conversion_estimated`. Nothing later in the bar, its high, low or close, is used.
+- **A margin closeout** at the close: the closing bid and ask.
+- **A mark**: the price stays the mid close; the profit or loss is converted at the
+  closing bid (a loss) or ask (a gain). `account.jsonl` lists the quotes as `quotes`.
+
+Every USDCAD bar must have a bid and an ask, positive, with the ask not below the bid; a
+bar without them stops the run with an error (`no conversion quote`): the mid is never
+used instead, and no rate is made up or carried over. A frame with no USDCAD bar leaves a
+USDCAD position at its last mark and quotes, listed in `stale`.
+
+Each conversion is one division at 1e-8, ties to even (ADR-087). Sizing converts the risk
+budget into CAD at the planned-loss rate, divides it by the distance, rounds the units
+down and then checks their risk again in USD.
+
+Example: 10,000 USD of equity, a long decided at an ask close of 1.32000 with its stop at
+1.31500 and the 4-pip buffer: 100 x 1.315 / 0.00540 = 24,351.85, so 24,351 units, which
+risk 131.4954 CAD / 1.315 = 99.99650190 USD at the bound. Filled at 1.32010 and stopped at
+1.31500 on the bid, it loses 124.1901 CAD / 1.31500 = 94.44114068 USD; had the bid gapped
+to 1.31000, 245.9451 CAD / 1.31000 = 187.74435115 USD.
+
+A short's stop fills on the ask, and its loss is converted at the bid then. A stop that
+fills exactly at its trigger with an opening spread wider than the allowance can lose a
+little more than `risk_at_bound` (a spread overrun, not a gap); `excess_loss` shows it,
+and the stop and fill prices tell it from a gap. With stops of 50 pips or more, the
+bound is the lower rate and this cannot happen on the data seen so far.
+
+To recompute a close from its `filled` line: `pnl_quote` is units x (exit fill - entry
+fill) for a long, (entry - exit) for a short, in CAD, and `pnl` is `pnl_quote` /
+`conversion_rate`, rounded to 1e-8. Commission, financing and OANDA's currency
+conversion charge are not modelled.
 
 ### Ticks
 
@@ -647,7 +726,10 @@ missing). Three files are enough to read a run:
   and `open` counts the open positions. A frame holds only the instruments that have a
   bar then. An open position whose instrument has none is not marked again, and its
   instrument is listed in `stale` (omitted when empty), so an unchanged value is told
-  from a fresh one; no mark is made up.
+  from a fresh one; no mark is made up. `quotes` names, for each open position of a
+  converted market such as USDCAD, the bid and ask its profit or loss was last
+  converted at (omitted when there is none; see
+  [Currency conversion](#currency-conversion)).
 
 #### Order risk record
 
@@ -665,10 +747,16 @@ order is sized, admitted or filled.
 | `risk_at_fill` | an open's `filled` line | units x distance from `fill_price` down to the stop (long) or up to it (short). Zero when the fill is at or beyond the stop, as after a gap: the stop is then due at once. It uses the stop the open carried; it is not recomputed when the stop is amended or trails |
 | `open_order` | every `filled` close | the `id` of the open that made the closed position |
 | `excess_loss` | a `filled` close that lost more than planned | realized loss minus that open's `planned_risk`, always positive. Absent when the loss is not more than planned (equal, smaller, or a profit) |
+| `risk_rate` | a converted open's `sized` and `filled` lines | the rate its planned risk and risk at the bound, or its risk at fill, were converted at ([Currency conversion](#currency-conversion)) |
+| `spread_allowance` | a converted short's `filled` line | the stop spread allowance its `risk_at_fill` used: the market's, or the fill's opening spread when wider |
+| `pnl_quote`, `pnl` | a converted `filled` close | the profit or loss in the quote currency (CAD) and in the account's (USD) |
+| `conversion_rate`, `conversion_side`, `conversion_estimated` | a converted `filled` close | the rate `pnl` was converted at, which side it is (`ask` for a gain, `bid` for a loss), and `true` when that side was estimated from the fill and the bar's opening spread |
 
 The amounts are exact money (`{"amount": "...", "currency": "USD"}`), rounded only as
-units x price distance is (to 1e-8, ties to even), and leave out spread, commission,
-financing and slippage, which Trader does not model.
+units x price distance is, and for a converted market as its one conversion is (to
+1e-8, ties to even), and leave out spread, commission, financing and slippage, which
+Trader does not model. The conversion fields are absent for a market quoted in the
+account currency.
 
 - `excess_loss` compares with the planned risk at sizing, for every kind of close
   (stop loss, take profit, strategy, margin closeout). It does not compare with

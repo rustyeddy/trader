@@ -1,0 +1,194 @@
+#+TITLE: ADR-096: Valuing a USD-base currency pair in a USD account from its own quotes
+#+STARTUP: overview indent
+
+* Status
+
+Accepted (owner approval, #771: the review of 2026-12-01 and the choice of a
+15-pip stop spread allowance). Implemented by #771.
+
+It partially amends ADR-087: its "Currency" subsection requires the instrument's
+quote currency to equal the account currency and puts conversion
+(=Money.Convert=) out of scope. This ADR allows one more case, a pair whose
+*base* currency is the account currency (USDCAD in a USD account), and defines its
+conversion. Every other decision in ADR-087 stays in force, including the rounding
+tolerance. ADR-088's valuation contract (a currency pair settling in its quote
+currency, multiplier 1) is unchanged: USDCAD settles in CAD.
+
+* Context
+
+The engine refused an order whose market is quoted in another currency than the
+account (=account.size=, =num.ErrCurrencyMismatch=). Investor wants to research
+USDCAD on the USD research account (#771). A USDCAD position's profit and loss,
+its distance to a stop and its price are in CAD; the account's balance, equity,
+risk budget, margin and caps are in USD.
+
+For a pair whose base is the account currency, the rate that converts CAD to USD
+is the pair's own price: one CAD is worth 1/USDCAD USD. The run already has every
+USDCAD quote it trades on, at the moments it trades, so no second series is
+needed, and the conversion can be exactly as causal as the fills.
+
+OANDA canonical H1 USDCAD has a bid and an ask on every bar of 2015-2018 (24,837
+bars) and 2025 (6,216), with no non-positive or crossed quote (#771, measured
+2026-12-01 through =trader data audit= and the REST API). The opening spread (ask
+less bid) over weekday opens has a 99th percentile of 10.0 pips in 2015-2018, 12.9
+in 2025 and 14.5 in 2026 to 11-18, and from 2025 on no spread exceeds 15.0 pips.
+
+* Decision
+
+** Scope
+
+A market is valued when its quote currency is the account currency (as before) or
+its base currency is ("inverse own quotes", =market.converted=). A cross whose
+neither currency is the account's (EURGBP in a USD account) stays refused with
+=num.ErrCurrencyMismatch= until a separate conversion series is decided.
+
+** Exposure is the base amount
+
+For a USD-base pair, the USD notional of =units= is =units= USD, whatever the
+price (=market.unitNotional=). It needs no rate and no rounding. Margin is =units x
+marginRate=; the order notional limit, the leverage caps, the gross notional and
+pending reservations use =units=.
+
+** CAD amounts are converted once, when they arise, on the conservative side
+
+R is USDCAD in CAD per USD; USD = CAD / R (=market.toAccount=, =market.lossRate=).
+
+| CAD amount | Rate R |
+|-+-|
+| positive (a gain), realized or unrealized | the ask at that moment |
+| negative (a loss), realized or unrealized | the bid at that moment |
+| planned loss of a long (sizing, =risk_at_bound=, =risk_at_fill=, held risk) | the stop price: the stop sells at the bid there |
+| planned loss of a short at sizing | the lower of the price bound (sizing bid less the entry buffer) and the stop less the stop spread allowance |
+| planned loss of a short at the fill (=risk_at_fill=) | the lower of the entry fill (a bid) and the stop less the larger of the allowance and the fill's observed opening spread |
+| held risk of a short | the lower of the latest bid (its mark's) and the stop less the allowance |
+
+The account holds no CAD: a realized CAD amount becomes USD at its fill and is
+final. Unrealized P&L is reconverted at every mark.
+
+** Which quote, when (causal rule)
+
+- *Decision.* A market open is sized from the decision bar's close on its side
+  (unchanged). The planned-loss rate comes from order prices (stop, bound) and the
+  allowance, not a quote. Equity uses the marks and quotes of the frame, all
+  available at its =AvailableAt=.
+- *Fill at the open* (market orders; resting orders that gap). The fill is the
+  side's open; the other side is the other series' open. Both are observed.
+- *Fill inside the bar* (resting entries, stops, targets that trigger without a
+  gap). The fill price is a quote on its own side at that instant. The other side
+  is the fill plus or minus the bar's opening spread, the last pair of quotes known
+  before the fill, and the journal records that it was estimated. No high, low or
+  close of the fill bar is used.
+- *Margin closeout* (at the close). The bar's closing bid and ask.
+- *Mark* (after the frame's fills). The price stays the mid close; the conversion
+  uses the closing bid (loss) or ask (gain).
+- A bar of another instrument, a later bar, or the close of a fill bar for an
+  earlier fill is never used.
+
+** Missing, zero or invalid quotes
+
+- A rate is needed only when the pair has a bar: sizing needs the decision bar
+  (=errNoDecisionPrice= otherwise, unchanged), a fill happens on a bar, a mark is a
+  bar. Between its bars a position keeps its last mark and quotes and is listed as
+  stale in =account.jsonl=, as before.
+- A bar of a converted market without a positive bid and ask, or with an ask below
+  the bid at the open or close, stops the run with =errNoConversionQuote= before
+  the frame changes anything (=broker.checkConversionQuotes=). The mid is not
+  substituted.
+- A rate is never defaulted, carried from another instrument, or taken from a
+  later bar; a conversion with no quote is an error, never a zero.
+
+** Arithmetic and rounding
+
+- CAD amounts (units x price difference) are exact.
+- Each conversion is one =Money.DivRate= by the rate (after an exact relabelling
+  by =Money.Convert= at 1), half-even at 1e-8 USD, as ADR-087 accepts for every
+  money value (error at most 0.5e-8 USD).
+- Risk units: =(equity x riskPct)= converted to CAD at the planned-loss rate
+  (=Money.Convert=, one rounding on an account-size value), divided by the risk
+  distance (=DivPrice=), rounded down to the unit step, then verified: the CAD risk
+  of the rounded units is converted back to USD and compared with the budget; over
+  it, the size drops a step (ADR-087, "Verify, then protect"). The aggregate risk
+  room is converted the same way.
+- Presentation floors cents toward the larger loss (ADR-086).
+
+** Short-stop spread allowance
+
+The allowance is a price distance per market (=tradingRules.stopSpreadAllowance=),
+separate from the entry buffer, recorded in the run settings. USDCAD's is 0.0015
+(15 pips).
+
+The calibration window was fixed before the measurement: OANDA canonical H1 USDCAD
+2015-01-01..2019-01-01 (the WFA-03 years), checked out of sample on 2025, with
+2026 to 11-18 reported as partial. The predeclared target, the 99th percentile of
+the opening spread over all weekday opens of the calibration window, gave 10 pips,
+which covers 99.40% of those opens in 2015-2018 but only 98.41% in 2025 and 97.11%
+in 2026.
+
+*The owner chose 15 pips after seeing those out-of-sample results.* The reason is
+that from 2025 on OANDA's spreads appear capped at exactly 15.0 pips: 15 pips covers
+99.89% of 2015-2018 weekday opens and every open from 2025 on, and at the stop
+distances MRV uses (58 pips and more) it costs nothing in position size, since the
+price bound is then the lower rate. The choice is therefore not an out-of-sample
+calibration and should be revisited if the cap changes.
+
+A short's stop that fills exactly at its trigger with an exit spread above the
+allowance can lose more than =risk_at_bound= (a spread overrun, not a gap). It is
+reported by =excess_loss= and told from a gap by the stop and fill prices; it is not
+prevented.
+
+** What a run records
+
+- =settings=: =conversion_policy= ("inverse_own_quotes_side") and, per instrument,
+  =quote_currency=, =conversion= ("none" or "inverse_own_quotes") and
+  =stop_spread_allowance= (a converted market only).
+- =events.jsonl=, for a converted market only: an open's sized line adds
+  =risk_rate=; its filled line =risk_rate= for =risk_at_fill= and, for a short,
+  =spread_allowance=; a close's filled line =pnl_quote= (CAD), =pnl= (USD),
+  =conversion_rate=, =conversion_side= ("bid" or "ask") and =conversion_estimated=
+  (true when that side was derived from the fill and the opening spread). A
+  separate gap field is deferred (owner decision): the stop and fill prices tell a
+  gap from a spread overrun.
+- =account.jsonl=: =quotes=, the bid and ask each open converted position was last
+  marked with.
+
+** Settings for USDCAD
+
+Margin rate 2% (50:1, as EURUSD), entry buffer 0.0004 (4 pips: 99.17% of
+2015-2018 weekday next-open moves on the trading side, 98.91% in 2025) and stop
+spread allowance 0.0015, all owner decisions on #771.
+
+* Consequences
+
+- USDCAD can be backtested on the USD account without a second series. USDJPY
+  and USDCHF fit the same rule; they are not added here.
+- Every amount the risk rules compare is in USD, so the rules themselves do not
+  change.
+- An ungapped long stop loses at most its USD risk at the bound. An ungapped short
+  stop that entered within its bound loses no more than =risk_at_bound= unless the
+  opening spread of the exit bar exceeds the larger of the allowance and the stop
+  distance plus the buffer; any excess is reported in =excess_loss=.
+- EURUSD, GBPUSD and AUDUSD are unaffected: their conversion is "none", their
+  journals gain no field, and the six EMAX summaries keep their checksum. Their
+  settings entries gain =quote_currency= and =conversion=.
+- Commission, financing and OANDA's currency-conversion charge stay unmodelled.
+
+* Alternatives Considered
+
+- *Convert every CAD amount at the fill price.* Simpler, and exact for a long's
+  loss and a short's gain, but it overstates a long's gain and understates a
+  short's loss by the relative spread (median 1.6 bp). Rejected as not
+  conservative.
+- *Convert a short's planned loss at its price bound alone.* Proposed first; the
+  owner replaced it with the lower of the bound and the stop less an allowance, so
+  the conversion assumes a spread at the stop.
+- *A 10-pip allowance* from the predeclared target. It misses 1.6% of 2025 weekday
+  opens; see above.
+- *Convert at the mid.* Symmetric, not conservative, and the mid is not a price
+  anyone converts at.
+- *A separate CADUSD series.* Needed for crosses; for a USD-base pair it adds a
+  second series, its alignment and its gaps for no gain.
+- *Convert the notional at the bid.* Conservative by the spread, but the USD
+  exposure is the base amount; a rate would only add noise.
+- *Hold a CAD balance and convert at the end.* Not how the broker's account
+  works, and it leaves equity in two currencies.
+- *A =gap_loss= journal field.* Deferred by the owner.

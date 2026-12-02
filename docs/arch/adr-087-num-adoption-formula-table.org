@@ -6,6 +6,10 @@
 Accepted. Issues #590 (adopt =num= in the root engine) and #594. Approved by
 the owner, including the conservative-undersizing sizing contract; the
 conversion in #590 implements it.
+
+Amended by ADR-096: the "Currency" subsection's rule that an instrument's quote
+currency must equal the account currency, and that conversion is out of scope; a
+pair whose base is the account currency is now valued at its own quotes.
 Builds on ADR-086 (exact Money, cents only at presentation) and applies
 ADR-004's rule that an operation needing a non-default rounding policy selects
 and documents it. Also refers to ADR-025, 027, 030 and 045.
