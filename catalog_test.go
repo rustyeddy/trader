@@ -60,7 +60,7 @@ func (r rawMarket) config(t *testing.T) marketConfig {
 func TestDefaultCatalog_HoldsTheSimulatedMarkets(t *testing.T) {
 	c := testMarkets()
 
-	assert.Equal(t, []string{"AUDUSD", "EURUSD", "GBPUSD"}, c.keys())
+	assert.Equal(t, []string{"AUDUSD", "EURUSD", "GBPUSD", "USDCAD"}, c.keys())
 	eur, ok := c.lookup("EURUSD")
 	require.True(t, ok)
 	assert.Equal(t, rateTwoPercent, eur.rules.marginRate)
@@ -524,7 +524,7 @@ func TestNewCatalog_ChecksTheEntryBuffer(t *testing.T) {
 }
 
 // The simulated markets a run trades: EURUSD allows 2 pips and GBPUSD 3
-// (#754), AUDUSD 3 (#770), and none bypasses the bound.
+// (#754), AUDUSD 3 (#770), USDCAD 4 (#771), and none bypasses the bound.
 func TestDefaultCatalog_EntryBuffers(t *testing.T) {
 	c := boundedMarkets()
 
@@ -534,7 +534,58 @@ func TestDefaultCatalog_EntryBuffers(t *testing.T) {
 	assert.Equal(t, px(30), *c.byKey["GBPUSD"].rules.entryBuffer)
 	require.NotNil(t, c.byKey["AUDUSD"].rules.entryBuffer)
 	assert.Equal(t, px(30), *c.byKey["AUDUSD"].rules.entryBuffer)
+	require.NotNil(t, c.byKey["USDCAD"].rules.entryBuffer)
+	assert.Equal(t, px(40), *c.byKey["USDCAD"].rules.entryBuffer)
 	for _, key := range c.keys() {
 		assert.False(t, c.byKey[key].rules.unbounded, key)
+	}
+}
+
+// USDCAD (#771, ADR-096): a USD-base pair quoted and settled in CAD, at 2% margin,
+// with a 15-pip stop spread allowance for shorts. Only it has an allowance.
+func TestDefaultCatalog_HoldsUSDCAD(t *testing.T) {
+	c := boundedMarkets()
+	m, ok := c.lookup("USDCAD")
+	require.True(t, ok)
+
+	assert.Equal(t, instr.CurrencyPairID(usdCurrency, num.MustParseCurrency("CAD")), m.instrument.ID())
+	assert.Equal(t, usdCurrency, m.base)
+	assert.Equal(t, num.MustParseCurrency("CAD"), m.quote)
+	assert.Equal(t, num.MustParseCurrency("CAD"), m.listing.Spec().SettlementCurrency())
+	assert.Equal(t, rateTwoPercent, m.rules.marginRate)
+	assert.Equal(t, px(1), m.tick)
+	require.NotNil(t, m.rules.stopSpreadAllowance)
+	assert.Equal(t, px(150), *m.rules.stopSpreadAllowance)
+	for _, key := range []string{"AUDUSD", "EURUSD", "GBPUSD"} {
+		assert.Nil(t, c.byKey[key].rules.stopSpreadAllowance, key)
+		assert.Equal(t, usdCurrency, c.byKey[key].listing.Spec().SettlementCurrency(), key)
+	}
+}
+
+func TestNewCatalog_ChecksTheStopSpreadAllowance(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		allowance string
+		ok        bool
+	}{
+		{"fifteen pips", "0.0015", true},
+		{"zero", "0", true},
+		{"a fraction of a tick", "0.000015", false},
+		{"above the largest price", "10000.00001", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := goodRaw("USDCAD")
+			r.base, r.quote, r.settle = "USD", "CAD", "CAD"
+			a := num.MustParsePrice(tc.allowance)
+			r.rules.stopSpreadAllowance = &a
+
+			_, err := newCatalog(r.config(t))
+
+			if tc.ok {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, errCatalog)
+		})
 	}
 }

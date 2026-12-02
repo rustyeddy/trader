@@ -95,6 +95,10 @@ type Settings struct {
 	// EntryPolicy says how entry prices are bounded. It is empty in the record of
 	// a run made before there was a bound.
 	EntryPolicy string `json:"entry_policy"`
+	// ConversionPolicy says how amounts in another currency than the account's
+	// are converted (ConversionPolicySide, ADR-096). It is empty in the record of a
+	// run made before there was conversion.
+	ConversionPolicy string `json:"conversion_policy"`
 	// Instruments are the limits of every market the run's engine could size an
 	// order for, in instrument order; it can hold more than the run's instruments.
 	Instruments []InstrumentLimits `json:"instruments"`
@@ -115,6 +119,17 @@ type InstrumentLimits struct {
 	// sizing price. "0" allows none. Absent under EntryPolicyPriceBound means
 	// unset: such entries are refused. A limit entry's buffer is always zero.
 	EntryBuffer *num.Price `json:"entry_buffer,omitempty"`
+	// QuoteCurrency is the currency the instrument's prices are in, and
+	// Conversion how the account values them: ConversionNone when it is the
+	// account's currency, ConversionInverseOwnQuotes for a pair whose base is
+	// (ADR-096). Both are empty in the record of a run made before they were
+	// recorded.
+	QuoteCurrency num.Currency `json:"quote_currency"`
+	Conversion    string       `json:"conversion"`
+	// StopSpreadAllowance is the spread a converted market's short stop is
+	// assumed to fill with when its planned loss is converted (ADR-096). Absent for
+	// a market whose amounts need no conversion.
+	StopSpreadAllowance *num.Price `json:"stop_spread_allowance,omitempty"`
 }
 
 // RunSettings returns the settings of a RunSeries run, read from a broker and
@@ -138,6 +153,7 @@ func settingsOf(br *broker, act *account) Settings {
 		MarginPolicy:        MarginPolicyDefault,
 		EntryPolicy:         EntryPolicyPriceBound,
 		FillPricePolicy:     FillPricePolicyTradingSide,
+		ConversionPolicy:    ConversionPolicySide,
 		Instruments:         []InstrumentLimits{},
 	}
 	if act.leverageUncapped {
@@ -175,6 +191,11 @@ func settingsOf(br *broker, act *account) Settings {
 			copied := *b // a caller cannot change the catalog through the settings
 			buffer = &copied
 		}
+		var allowance *num.Price
+		if a := m.rules.stopSpreadAllowance; a != nil && m.converted(act.currency) {
+			copied := *a
+			allowance = &copied
+		}
 		s.Instruments = append(s.Instruments, InstrumentLimits{
 			Instrument: key,
 			MarginRate: m.rules.marginRate,
@@ -182,7 +203,10 @@ func settingsOf(br *broker, act *account) Settings {
 			UnitStep:   m.unitStep,
 			MaxUnits:   m.rules.maxUnits,
 
-			EntryBuffer: buffer,
+			EntryBuffer:         buffer,
+			QuoteCurrency:       m.quote,
+			Conversion:          m.conversionOf(act.currency),
+			StopSpreadAllowance: allowance,
 		})
 	}
 	return s

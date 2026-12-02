@@ -2,6 +2,7 @@ package trader
 
 import (
 	"context"
+	"math/big"
 	"testing"
 	"time"
 
@@ -2053,4 +2054,231 @@ func TestBroker_OnBar_ABuyLimitWaitsForTheAsk(t *testing.T) {
 	require.Equal(t, stateFilled, o.state)
 	assert.Equal(t, px(109900), o.fillPrice)
 	assert.Equal(t, basisAsk, o.priceBasis)
+}
+
+// USDCAD on a USD account through the broker (ADR-096, #771). cadBar builds the
+// bars: a bid, and an ask that many points above it at the open and elsewhere.
+
+// cadFilled submits o on day 0 and fills it on day 1's bar.
+func cadFilled(t *testing.T, br *broker, o *order, day1 marketdata.Bar) {
+	t.Helper()
+	require.NoError(t, br.submit(context.Background(), o))
+	require.NoError(t, br.onBar(context.Background(), day1))
+	require.Equal(t, stateFilled, o.state, o.history)
+}
+
+// A short's stop that fills exactly at its trigger converts its loss at the bid
+// estimated from the trigger and the bar's opening spread. With an MRV-like stop
+// (66 pips) the price bound is the planned-loss rate, so even an opening spread
+// above the 15-pip allowance stays within the risk at the bound. With a 5-pip stop
+// the allowance is the rate: a 3-pip spread stays within it, and a 25-pip spread
+// overruns the risk at the bound although the stop filled at its trigger, a spread
+// overrun, not a gap.
+func TestBroker_USDCADShortStopAtItsTriggerWithinAndAboveTheAllowance(t *testing.T) {
+	captureLogs(t)
+	for _, tc := range []struct {
+		name       string
+		stop       int64
+		units      int64
+		fillBid    [4]int64
+		exitBid    [4]int64
+		openSpread int64
+		overrun    bool
+		wantLoss   string
+	}{
+		{"MRV stop, exit spread within the allowance", 132660, 18851,
+			[4]int64{131990, 132050, 131950, 132000}, [4]int64{132400, 132700, 132350, 132500}, 30, false, "-95.2286059"},
+		{"MRV stop, exit spread above the allowance", 132660, 18851,
+			[4]int64{131990, 132050, 131950, 132000}, [4]int64{132400, 132700, 132350, 132500}, 250, false, "-95.38682879"},
+		{"tight stop, exit spread within the allowance", 132050, 50000,
+			[4]int64{131960, 132000, 131950, 131980}, [4]int64{132000, 132040, 131990, 132000}, 30, false, "-34.08574458"},
+		{"tight stop, exit spread above the allowance", 132050, 50000,
+			[4]int64{131960, 132000, 131950, 131980}, [4]int64{131700, 132040, 131690, 131800}, 250, true, "-34.14264036"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			br, act := boundedBroker()
+			o := cadOpen(short, 132000, tc.stop)
+			cadFilled(t, br, o, cadBar(1, tc.fillBid, 20, 20))
+			require.Equal(t, qty(tc.units), o.units)
+			atBound := o.risk.atBound
+
+			require.NoError(t, br.onBar(context.Background(), cadBar(2, tc.exitBid, tc.openSpread, 20)))
+
+			x := exitOf(t, br)
+			assert.Equal(t, px(tc.stop), x.fillPrice, "filled exactly at its trigger: no gap")
+			rate := px(tc.stop - tc.openSpread)
+			assert.Equal(t, rate, x.conversion.rate, "the trigger less the opening spread")
+			assert.Equal(t, basisBid, x.conversion.side)
+			assert.True(t, x.conversion.estimated)
+			loss := num.MustParseMoney(tc.wantLoss, usdCurrency)
+			dist := must1(px(tc.stop).Sub(o.fillPrice))
+			assert.Equal(t, mneg(cadToUSD(o.units, dist, rate)), loss, "the reference agrees")
+			assert.Equal(t, loss, act.trades[0].pnl)
+			over := must1(mneg(loss).Cmp(atBound)) > 0
+			assert.Equal(t, tc.overrun, over, "a loss of %s against a risk at the bound of %s", loss, atBound)
+			if tc.overrun {
+				assert.Equal(t, must1(mneg(loss).Sub(o.risk.planned)), x.risk.excess)
+			}
+		})
+	}
+}
+
+// A long market open fills at the ask's open with both sides observed; a stop the
+// next bar gaps through fills at the bid's open and is converted there, never at
+// the bar's close.
+func TestBroker_USDCADGappedStopConvertsAtTheOpenNotTheClose(t *testing.T) {
+	captureLogs(t)
+	br, act := boundedBroker()
+	o := cadOpen(long, 132000, 131500)
+	cadFilled(t, br, o, cadBar(1, [4]int64{131990, 132050, 131950, 132000}, 20, 20))
+	assert.Equal(t, px(132010), o.fillPrice)
+	assert.Equal(t, bidAsk{bid: px(131990), ask: px(132010)}, o.fillQuote, "both sides observed at the open")
+	assert.Equal(t, bidAsk{bid: px(132000), ask: px(132020)}, act.positions["USDCAD"].markQuote, "marked at the close")
+
+	// The bid opens 50 pips through the stop and closes 3.5 figures higher.
+	require.NoError(t, br.onBar(context.Background(), cadBar(2, [4]int64{131000, 135000, 130900, 134900}, 30, 20)))
+
+	x := exitOf(t, br)
+	assert.Equal(t, px(131000), x.fillPrice)
+	assert.Equal(t, conversion{quoteAmount: num.MustParseMoney("-245.9451", cadCurrency),
+		amount: num.MustParseMoney("-187.74435115", usdCurrency), rate: px(131000), side: basisBid}, x.conversion)
+	assert.Equal(t, num.MustParseMoney("-187.74435115", usdCurrency), act.trades[0].pnl)
+}
+
+// A resting short stop entry that triggers inside the bar fills at its trigger on
+// the bid, with the ask estimated; its risk at fill is converted at its entry bid,
+// and the fill is rechecked against the aggregate risk limit in USD.
+func TestBroker_USDCADRestingEntryAndItsFillTimeRecheck(t *testing.T) {
+	captureLogs(t)
+	entry := func() *order {
+		o := cadOpen(short, 131500, 132160)
+		o.orderType = stopOrder
+		return o
+	}
+	bar := cadBar(1, [4]int64{131800, 131850, 131400, 131450}, 20, 20)
+
+	t.Run("filled", func(t *testing.T) {
+		br, act := boundedBroker()
+		o := entry()
+		cadFilled(t, br, o, bar)
+		assert.Equal(t, px(131460), o.risk.rate, "sized at its bound, 4 pips below the trigger")
+		assert.Equal(t, px(131500), o.fillPrice)
+		assert.Equal(t, bidAsk{bid: px(131500), ask: px(131520), estimated: basisAsk}, o.fillQuote)
+		assert.Equal(t, px(131500), o.risk.fillRate)
+		assert.Equal(t, px(150), *o.risk.fillAllowance)
+		assert.Equal(t, cadToUSD(o.units, px(660), px(131500)), o.risk.atFill)
+		assert.Contains(t, act.positions, "USDCAD")
+	})
+	t.Run("rejected at the fill", func(t *testing.T) {
+		br, act := boundedBroker()
+		o := entry()
+		require.NoError(t, br.submit(context.Background(), o))
+		tiny := num.MustParseRate("0.0001") // 1 USD of room
+		act.maxAggregateRisk = &tiny
+
+		require.NoError(t, br.onBar(context.Background(), bar))
+
+		assert.Equal(t, stateRejected, o.state)
+		assert.Contains(t, o.history[len(o.history)-1].reason, "risks")
+		assert.Empty(t, act.positions)
+	})
+}
+
+// A USDCAD bar without a valid bid and ask stops the run before anything moves:
+// its fills and marks would have nothing to convert at, and the mid is never used
+// instead. A EURUSD bar needs no quotes.
+func TestBroker_OnFrame_AUSDCADBarWithoutValidQuotesStopsTheRun(t *testing.T) {
+	captureLogs(t)
+	good := cadBar(1, [4]int64{131990, 132050, 131950, 132000}, 20, 20)
+	for _, tc := range []struct {
+		name    string
+		corrupt func(*marketdata.Bar)
+	}{
+		{"mid only", func(b *marketdata.Bar) { b.Bid, b.Ask = marketdata.OHLC{}, marketdata.OHLC{} }},
+		{"no ask", func(b *marketdata.Bar) { b.Ask = marketdata.OHLC{} }},
+		{"a zero bid low", func(b *marketdata.Bar) { b.Bid.Low = num.Price{} }},
+		{"an ask below the bid", func(b *marketdata.Bar) { b.Ask.Close = px(131999) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			br, act := boundedBroker()
+			o := cadOpen(long, 132000, 131500)
+			require.NoError(t, br.submit(context.Background(), o))
+			b := good
+			tc.corrupt(&b)
+
+			err := br.onBar(context.Background(), b)
+
+			require.ErrorIs(t, err, errNoConversionQuote)
+			assert.False(t, isRejection(err))
+			assert.True(t, br.clock.IsZero(), "nothing moved")
+			assert.Equal(t, stateSubmitted, o.state)
+			assert.Empty(t, act.positions)
+		})
+	}
+	t.Run("a mid-only EURUSD bar is fine", func(t *testing.T) {
+		br, _ := boundedBroker()
+		require.NoError(t, br.onBar(context.Background(), fillBar(1, 110000)))
+	})
+}
+
+// A frame with no new USDCAD bar leaves its position's mark and quote as they were;
+// the account journal lists it as stale.
+func TestBroker_AFrameWithoutUSDCADKeepsItsStaleMark(t *testing.T) {
+	captureLogs(t)
+	br, act := boundedBroker()
+	cadFilled(t, br, cadOpen(long, 132000, 131500), cadBar(1, [4]int64{131990, 132050, 131950, 132000}, 20, 20))
+	pos := act.positions["USDCAD"]
+	mark, q := pos.markPrice, pos.markQuote
+	eur := fillBar(2, 110000)
+
+	require.NoError(t, br.onBar(context.Background(), eur))
+
+	assert.Equal(t, mark, pos.markPrice)
+	assert.Equal(t, q, pos.markQuote)
+	assert.Equal(t, []string{"USDCAD"}, staleInstruments(act, frame{availableAt: eur.AvailableAt, bars: []marketdata.Bar{eur}}))
+}
+
+// A held USDCAD position counts toward the aggregate risk in USD: from its mark to
+// its stop, converted at the stop for a long and at the lower of the latest bid and
+// the stop less the allowance for a short.
+func TestBroker_Reserved_USDCADHeldRiskIsInUSD(t *testing.T) {
+	captureLogs(t)
+	for _, tc := range []struct {
+		name       string
+		o          *order
+		fillBid    [4]int64
+		dist, rate int64
+	}{
+		{"a long, at its stop", cadOpen(long, 132000, 131500), [4]int64{131990, 132050, 131950, 132000}, 132010 - 131500, 131500},
+		{"a short, at the latest bid", cadOpen(short, 132000, 132660), [4]int64{131990, 132050, 131950, 132000}, 132660 - 132010, 132000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			br, act := boundedBroker()
+			cadFilled(t, br, tc.o, cadBar(1, tc.fillBid, 20, 20))
+			require.Equal(t, px(132010), act.positions["USDCAD"].markPrice, "the closing mid")
+
+			r, err := br.reserved(act, nil)
+
+			require.NoError(t, err)
+			assert.Equal(t, cadToUSD(tc.o.units, px(tc.dist), px(tc.rate)), r.heldRisk)
+		})
+	}
+}
+
+// A margin closeout of a USDCAD position fills at its side's close and converts
+// there, with both closing quotes observed.
+func TestBroker_USDCADMarginCloseoutConvertsAtTheClose(t *testing.T) {
+	captureLogs(t)
+	br, act := boundedBroker()
+	// 2,000,000 USD of USDCAD uses 40,000 of margin against 10,000 of equity.
+	act.positions["USDCAD"] = &position{instrument: "USDCAD", direction: long, units: qty(2_000_000),
+		entryPrice: px(132000), markPrice: px(132000), markQuote: bidAsk{bid: px(131990), ask: px(132010)}}
+
+	require.NoError(t, br.onBar(context.Background(), cadBar(1, [4]int64{131990, 132000, 131890, 131900}, 20, 20)))
+
+	cl := br.closeouts()
+	require.Len(t, cl, 1)
+	assert.Equal(t, px(131900), cl[0].fillPrice, "the bid's close")
+	assert.Equal(t, conversion{quoteAmount: num.MustParseMoney("-2000", cadCurrency),
+		amount: usdOf(new(big.Rat).Quo(big.NewRat(-2000, 1), ratP(px(131900)))), rate: px(131900), side: basisBid}, cl[0].conversion)
 }

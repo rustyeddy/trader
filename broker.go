@@ -333,7 +333,8 @@ func (br *broker) reserved(act *account, except *order) (reservation, error) {
 			if r.margin, err = r.margin.Add(m); err != nil {
 				return reservation{}, err
 			}
-			n, err := o.price.MulQuantity(o.units, act.currency)
+			mkt, _ := br.markets.lookup(o.instrument)
+			n, err := mkt.unitNotional(o.price, act.currency).MulQuantity(o.units, act.currency)
 			if err != nil {
 				return reservation{}, err
 			}
@@ -344,7 +345,6 @@ func (br *broker) reserved(act *account, except *order) (reservation, error) {
 			// a price bound must have its risk at the bound (a limit entry's is its
 			// planned risk, with no buffer); the planned risk, which is smaller,
 			// would reserve too little.
-			mkt, _ := br.markets.lookup(o.instrument)
 			risk, what := o.risk.atBound, "risk at its price bound"
 			if mkt.rules.unbounded {
 				risk, what = o.risk.planned, "planned risk"
@@ -374,7 +374,18 @@ func (br *broker) reserved(act *account, except *order) (reservation, error) {
 			}
 			continue
 		}
-		risk, err := riskToStop(pos.direction, pos.units, pos.markPrice, stops[0].price, act.currency)
+		// In a converted market at the planned-loss rate from the mark: a long's
+		// stop, or the lower of the latest bid and a short's stop less the
+		// allowance (ADR-096).
+		m := act.market(sym)
+		rate, err := m.lossRate(act.currency, pos.direction, stops[0].price, pos.markQuote.bid, num.Price{})
+		if err != nil {
+			return reservation{}, fmt.Errorf("risk of the position on %s: %w", sym, err)
+		}
+		risk, err := riskToStop(pos.direction, pos.units, pos.markPrice, stops[0].price, m.quote)
+		if err == nil {
+			risk, err = fromQuote(risk, rate, act.currency)
+		}
 		if err != nil {
 			return reservation{}, fmt.Errorf("risk of the position on %s: %w", sym, err)
 		}
@@ -448,6 +459,9 @@ func (br *broker) onFrame(ctx context.Context, f frame) error {
 	if err := br.markets.checkFrame(f); err != nil {
 		return err
 	}
+	if err := br.checkConversionQuotes(f); err != nil {
+		return err
+	}
 	if f.bars[0].Time.Before(br.clock) {
 		return fmt.Errorf("%w: frame at %s opens at %s, before %s, when the previous frame was available",
 			errFrameOverlap, f.availableAt.Format(time.RFC3339), f.bars[0].Time.Format(time.RFC3339), br.clock.Format(time.RFC3339))
@@ -481,6 +495,29 @@ func (br *broker) onFrame(ctx context.Context, f frame) error {
 	for _, id := range slices.Sorted(maps.Keys(br.accounts)) {
 		if err := br.enforceMargin(ctx, f, br.accounts[id]); err != nil {
 			return fmt.Errorf("margin check %s: %w", id, err)
+		}
+	}
+	return nil
+}
+
+// checkConversionQuotes refuses a frame with a bar of a market some account
+// converts at its own quotes (ADR-096) unless the bar has a valid bid and ask
+// (checkQuotes): its fills, marks and closeouts would have no side to convert at,
+// and the mid is never substituted. It runs before any state moves, so a refused
+// frame changes nothing and stops the run.
+func (br *broker) checkConversionQuotes(f frame) error {
+	for _, b := range f.bars {
+		m, ok := br.markets.lookup(b.Instrument)
+		if !ok {
+			continue // checkFrame has refused it
+		}
+		for _, id := range slices.Sorted(maps.Keys(br.accounts)) {
+			if m.converted(br.accounts[id].currency) {
+				if err := checkQuotes(b); err != nil {
+					return err
+				}
+				break
+			}
 		}
 	}
 	return nil
@@ -713,6 +750,9 @@ func (br *broker) closePosition(b marketdata.Bar, act *account, pos *position, w
 	o.record(stateRequested, b.Time, "")
 	o.record(stateSubmitted, b.Time, "")
 	o.setBasis(b, basis)
+	if quoted(b) {
+		o.barQuote = closingQuote(b) // it fills at the close
+	}
 	err := br.fill(o, p, b.Time)
 	if err == nil || isRejection(err) {
 		br.complete(o) // a rejected closeout is terminal too, and kept
@@ -843,6 +883,13 @@ func (br *broker) fill(o *order, p num.Price, at time.Time) error {
 	p, err := m.executable(p, buys)
 	if err != nil {
 		return fmt.Errorf("fill order %s: %w", o.id, err)
+	}
+	if m.converted(act.currency) {
+		// The quote the fill is valued at (ADR-096): the bar's, or for a fill inside
+		// the bar its own side with the other side estimated from the opening spread.
+		if o.fillQuote, err = o.barQuote.atFill(p, buys); err != nil {
+			return fmt.Errorf("fill order %s: %w", o.id, err)
+		}
 	}
 	var others reservation
 	if o.action == open {

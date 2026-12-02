@@ -3,11 +3,13 @@ package trader
 import (
 	"fmt"
 	"hash/fnv"
+	"math/big"
 	"strconv"
 	"strings"
 	"testing"
 
 	instr "github.com/rustyeddy/trader/instrument"
+	"github.com/rustyeddy/trader/marketdata"
 	"github.com/rustyeddy/trader/num"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -301,4 +303,65 @@ func noOthers() reservation { return reserving(cents(0)) }
 func aboutAnotherLimit(a *account) {
 	a.leverageUncapped = true
 	a.aggregateRiskUnlimited = true
+}
+
+// The independent reference for currency conversion (ADR-096): exact rationals,
+// with the single half-even rounding at 1e-8 the engine makes, so a test compares
+// the production value with arithmetic it does not share.
+
+// ratText is the exact value of a decimal text.
+func ratText(s string) *big.Rat {
+	r, ok := new(big.Rat).SetString(s)
+	if !ok {
+		panic("not a decimal: " + s)
+	}
+	return r
+}
+
+// ratP is a price as an exact rational.
+func ratP(p num.Price) *big.Rat { return ratText(p.String()) }
+
+// ratM is the amount of a Money as an exact rational.
+func ratM(m num.Money) *big.Rat {
+	text, _, _ := strings.Cut(m.String(), " ")
+	return ratText(text)
+}
+
+// ratQ is a quantity as an exact rational.
+func ratQ(q num.Quantity) *big.Rat { return ratText(q.String()) }
+
+// round8 is r rounded half-even to 1e-8, as decimal text.
+func round8(r *big.Rat) string {
+	scaled := new(big.Rat).Mul(r, big.NewRat(100_000_000, 1))
+	q, m := new(big.Int).QuoRem(scaled.Num(), scaled.Denom(), new(big.Int)) // truncated toward zero
+	twice := new(big.Int).Mul(new(big.Int).Abs(m), big.NewInt(2))
+	if c := twice.Cmp(scaled.Denom()); c > 0 || c == 0 && q.Bit(0) == 1 {
+		if scaled.Sign() < 0 {
+			q.Sub(q, big.NewInt(1))
+		} else {
+			q.Add(q, big.NewInt(1))
+		}
+	}
+	return new(big.Rat).SetFrac(q, big.NewInt(100_000_000)).FloatString(8)
+}
+
+// usdOf is r in USD, rounded as the engine rounds a conversion.
+func usdOf(r *big.Rat) num.Money { return num.MustParseMoney(round8(r), usdCurrency) }
+
+// cadToUSD is units x dist (CAD) divided by rate, rounded once: the reference
+// for a converted loss or gain.
+func cadToUSD(units num.Quantity, dist, rate num.Price) num.Money {
+	cad := new(big.Rat).Mul(ratQ(units), ratP(dist))
+	return usdOf(cad.Quo(cad, ratP(rate)))
+}
+
+// cadBar is a USDCAD bar on day d: its bid is bid (open, high, low, close, in
+// points), its ask the bid plus openSpread at the open and plus spread at the
+// high, low and close, and its mid their midpoint.
+func cadBar(d int, bid [4]int64, openSpread, spread int64) marketdata.Bar {
+	b := marketdata.OHLC{Open: px(bid[0]), High: px(bid[1]), Low: px(bid[2]), Close: px(bid[3])}
+	a := marketdata.OHLC{Open: px(bid[0] + openSpread), High: px(bid[1] + spread), Low: px(bid[2] + spread), Close: px(bid[3] + spread)}
+	mid := func(x, y num.Price) num.Price { return must1(must1(x.Add(y)).MulRate(num.Half)) }
+	m := marketdata.OHLC{Open: mid(b.Open, a.Open), High: mid(b.High, a.High), Low: mid(b.Low, a.Low), Close: mid(b.Close, a.Close)}
+	return daily(marketdata.Bar{Instrument: "USDCAD", Time: testStart.AddDate(0, 0, d), Bid: b, Ask: a, Mid: m})
 }

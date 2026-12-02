@@ -32,10 +32,16 @@ func TestRunSeries_SummaryReportsTheSettingsTheRunUsed(t *testing.T) {
 		"margin_closeout_level": "0.5",
 		"entry_policy": "price_bound",
 		"fill_price_policy": "trading_side",
+		"conversion_policy": "inverse_own_quotes_side",
 		"instruments": [
-			{"instrument": "AUDUSD", "margin_rate": "0.05", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0003"},
-			{"instrument": "EURUSD", "margin_rate": "0.02", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0002"},
-			{"instrument": "GBPUSD", "margin_rate": "0.05", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0003"}
+			{"instrument": "AUDUSD", "margin_rate": "0.05", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0003",
+			 "quote_currency": "USD", "conversion": "none"},
+			{"instrument": "EURUSD", "margin_rate": "0.02", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0002",
+			 "quote_currency": "USD", "conversion": "none"},
+			{"instrument": "GBPUSD", "margin_rate": "0.05", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0003",
+			 "quote_currency": "USD", "conversion": "none"},
+			{"instrument": "USDCAD", "margin_rate": "0.02", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0004",
+			 "quote_currency": "CAD", "conversion": "inverse_own_quotes", "stop_spread_allowance": "0.0015"}
 		]
 	}`, string(got))
 }
@@ -69,9 +75,10 @@ func TestSettingsOf_ReportsNonDefaultSettings(t *testing.T) {
 
 	assert.Equal(t, num.MustParseRate("0.002"), got.RiskPerTrade)
 	assert.Equal(t, usd(1_000_000), got.MaxOrderNotional)
-	require.Len(t, got.Instruments, 3) // in key order: AUDUSD, EURUSD, GBPUSD
+	require.Len(t, got.Instruments, 4) // in key order: AUDUSD, EURUSD, GBPUSD, USDCAD
 	assert.Equal(t, InstrumentLimits{Instrument: "EURUSD", MarginRate: rateTwoPercent,
-		MinUnits: oneUnit, UnitStep: oneUnit, MaxUnits: qty(500_000)}, got.Instruments[1])
+		MinUnits: oneUnit, UnitStep: oneUnit, MaxUnits: qty(500_000),
+		QuoteCurrency: usdCurrency, Conversion: ConversionNone}, got.Instruments[1])
 	// 0.2% of 10,000 is 20, and 20 over the 0.011 stop distance is 1818.18 units;
 	// the default 1% would have sized 9090.
 	assert.Equal(t, qty(1818), o.units, "the order was sized by the reported risk")

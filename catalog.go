@@ -12,7 +12,9 @@ import (
 
 // errUnsupportedInstrument reports a catalog entry the engine cannot value yet:
 // a kind other than a currency pair, a settlement currency different from the
-// quote currency, or a contract multiplier other than 1 (ADR-088).
+// quote currency, or a contract multiplier other than 1 (ADR-088). An account
+// values only a pair quoted in its own currency or, converting at the pair's own
+// quotes, one whose base is its currency (ADR-096); account.size refuses others.
 var errUnsupportedInstrument = errors.New("instrument not supported")
 
 // errNotTradable reports an order for a market whose listing is not tradable.
@@ -39,6 +41,14 @@ type tradingRules struct {
 	// alone and fill at any price. It exists for the engine's own tests; no market
 	// a run trades sets it.
 	unbounded bool
+
+	// stopSpreadAllowance is the spread a short's stop is assumed to fill with in
+	// a market whose amounts are converted at its own quotes (ADR-096): a short's
+	// planned loss is converted at no more than its stop less this, the bid when
+	// the stop's ask trades. It is separate from the entry buffer. Nil is unset,
+	// and such a market's shorts are refused; a market that needs no conversion
+	// ignores it.
+	stopSpreadAllowance *num.Price
 }
 
 // marketConfig is what a catalog entry is built from: one engine key, the
@@ -58,6 +68,7 @@ type market struct {
 	listing    instr.Listing
 	rules      tradingRules
 
+	base     num.Currency // the currency one unit is an amount of
 	quote    num.Currency // the currency prices and profit are denominated in
 	tick     num.Price    // from the listing's Spec
 	unitStep num.Quantity // from the listing's Spec
@@ -116,6 +127,7 @@ func newMarket(e marketConfig) (*market, error) {
 	// The supported valuation contract (ADR-088): a currency pair settling in
 	// its quote currency, with a multiplier of 1.
 	quote, ok := e.instrument.Quote()
+	base, _ := e.instrument.Base() // a pair has both
 	spec := e.listing.Spec()
 	if !ok {
 		return nil, fmt.Errorf("%w: %q is a %s; only currency pairs are valued", errUnsupportedInstrument, e.key, e.instrument.Kind())
@@ -147,9 +159,19 @@ func newMarket(e marketConfig) (*market, error) {
 			}
 		}
 	}
+	if a := r.stopSpreadAllowance; a != nil {
+		if a.Cmp(maxPrice) > 0 {
+			return nil, fmt.Errorf("%w: %q has a stop spread allowance of %s, above %s", errCatalog, e.key, a, maxPrice)
+		}
+		if !a.IsZero() {
+			if ok, err := a.DivisibleBy(spec.TickSize()); err != nil || !ok {
+				return nil, fmt.Errorf("%w: %q has a stop spread allowance of %s, not a multiple of its tick %s", errCatalog, e.key, a, spec.TickSize())
+			}
+		}
+	}
 	return &market{
 		key: e.key, instrument: e.instrument, listing: e.listing, rules: r,
-		quote: quote, tick: spec.TickSize(), unitStep: spec.QuantityIncrement(),
+		base: base, quote: quote, tick: spec.TickSize(), unitStep: spec.QuantityIncrement(),
 	}, nil
 }
 
@@ -245,16 +267,17 @@ func (c *catalog) keys() []string {
 	return keys
 }
 
-// marginFor is the margin units of the market under key need at price p:
-// (p * units) * marginRate. The whole-unit product is exact, so the only
-// rounding is the one at the end, on a value of account size (ADR-087). Sizing
-// refuses an unknown market, so only a bug can reach here with one.
+// marginFor is the margin units of the market under key need at price p, in
+// currency: notional * marginRate, where the notional is p * units, or units for
+// a pair whose base is currency (ADR-096). The whole-unit product is exact, so
+// the only rounding is the one at the end, on a value of account size (ADR-087).
+// Sizing refuses an unknown market, so only a bug can reach here with one.
 func (c *catalog) marginFor(key string, units num.Quantity, p num.Price, currency num.Currency) (num.Money, error) {
 	m, ok := c.byKey[key]
 	if !ok {
 		panic(fmt.Sprintf("margin for %q: %v", key, errUnknownInstrument))
 	}
-	notional, err := p.MulQuantity(units, currency)
+	notional, err := m.unitNotional(p, currency).MulQuantity(units, currency)
 	if err != nil {
 		return num.Money{}, fmt.Errorf("margin for %s: %w", key, err)
 	}
@@ -266,16 +289,17 @@ func (c *catalog) marginFor(key string, units num.Quantity, p num.Price, currenc
 }
 
 // defaultCatalog is the simulated broker's markets: EURUSD at 50:1 and GBPUSD at
-// 20:1, the ones the EMAX scenarios were worked out for, and AUDUSD at 20:1, a
-// third USD-quoted pair for research (#770); one unit step, USD.
+// 20:1, the ones the EMAX scenarios were worked out for, AUDUSD at 20:1, a third
+// USD-quoted pair for research (#770), and USDCAD at 50:1, a USD-base pair valued
+// at its own quotes (#771, ADR-096); one unit step, each settling in its quote
+// currency.
 func defaultCatalog() (*catalog, error) {
-	usd := usdCurrency
 	pair := func(base, quote string, margin num.Rate, entryBuffer *num.Price) (marketConfig, error) {
 		ins, err := instr.NewCurrencyPair(num.MustParseCurrency(base), num.MustParseCurrency(quote))
 		if err != nil {
 			return marketConfig{}, err
 		}
-		spec, err := instr.NewSpec(num.MustParsePrice("0.00001"), oneUnit, rateOne, usd)
+		spec, err := instr.NewSpec(num.MustParsePrice("0.00001"), oneUnit, rateOne, num.MustParseCurrency(quote))
 		if err != nil {
 			return marketConfig{}, err
 		}
@@ -309,5 +333,17 @@ func defaultCatalog() (*catalog, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newCatalog(eur, gbp, aud)
+	// USDCAD (#771, ADR-096), valued in a USD account at its own quotes: 4 pips,
+	// which covers 99.17% of 2015-2018 weekday next opens on the trading side;
+	// EURUSD's 2% margin; and a 15-pip stop spread allowance for shorts, which
+	// covers 99.89% of 2015-2018 weekday opening spreads and every one from 2025
+	// on, when OANDA's spreads appear capped at 15 pips (owner decisions, #771).
+	cadBuffer := num.MustParsePrice("0.0004")
+	cad, err := pair("USD", "CAD", rateTwoPercent, &cadBuffer)
+	if err != nil {
+		return nil, err
+	}
+	cadAllowance := num.MustParsePrice("0.0015")
+	cad.rules.stopSpreadAllowance = &cadAllowance
+	return newCatalog(eur, gbp, aud, cad)
 }

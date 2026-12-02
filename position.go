@@ -13,6 +13,9 @@ type position struct {
 	entryPrice num.Price
 	entryTime  time.Time // the bar the open filled on
 	markPrice  num.Price // latest price the position was valued at: the fill, then each bar's close
+	// markQuote is the bid and ask the position was valued with at markPrice: the
+	// fill's, then each bar's close. Only a converted market uses it (ADR-096).
+	markQuote bidAsk
 
 	// openOrder is the id of the open that made the position and plannedRisk what
 	// that order planned to lose when it was sized (see orderRisk); a later amend
