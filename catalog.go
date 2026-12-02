@@ -265,8 +265,9 @@ func (c *catalog) marginFor(key string, units num.Quantity, p num.Price, currenc
 	return margin, nil
 }
 
-// defaultCatalog is the simulated broker's markets, the ones the EMAX scenarios
-// were worked out for: EURUSD at 50:1 and GBPUSD at 20:1, one unit step, USD.
+// defaultCatalog is the simulated broker's markets: EURUSD at 50:1 and GBPUSD at
+// 20:1, the ones the EMAX scenarios were worked out for, and AUDUSD at 20:1, a
+// third USD-quoted pair for research (#770); one unit step, USD.
 func defaultCatalog() (*catalog, error) {
 	usd := usdCurrency
 	pair := func(base, quote string, margin num.Rate, entryBuffer *num.Price) (marketConfig, error) {
@@ -301,5 +302,12 @@ func defaultCatalog() (*catalog, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newCatalog(eur, gbp)
+	// AUDUSD (#770): 3 pips, measured on its trading side as #754 did on the
+	// mid (about 99% of hourly opens), and GBPUSD's 5% margin.
+	audBuffer := num.MustParsePrice("0.0003")
+	aud, err := pair("AUD", "USD", rateFivePercent, &audBuffer)
+	if err != nil {
+		return nil, err
+	}
+	return newCatalog(eur, gbp, aud)
 }
