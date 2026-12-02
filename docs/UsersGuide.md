@@ -278,8 +278,19 @@ instant is absent, never carried forward.
 
 The strategy and account are fixed, the ones the EMAX scenarios use: EMAX (windows 2
 and 4, a 1% stop) on each instrument and a 10,000 USD account. The engine trades the
-instruments it has a market for (EURUSD and GBPUSD today); another instrument is
+instruments it has a market for (AUDUSD, EURUSD and GBPUSD today); another instrument is
 refused with an error naming it.
+
+AUDUSD (#770) is a research market, quoted in USD like the other two, so its profit and
+loss need no conversion. Select it by name; nothing selects it for you:
+
+```sh
+trader backtest --data-root /srv/data --instrument AUDUSD --interval h1 \
+    --from 2015-01-01 --to 2016-01-01
+```
+
+Its canonical H1 data, 2005-01 to 2026-11, audits clean (`trader data audit`: 263 months
+loaded and verified against raw, no unexplained gaps) and every bar has a bid and an ask.
 
 Indicators are prefilled: the bars of the UTC month before `--from`, when they can be
 loaded, only warm the strategy up (they are not traded and not counted). A missing
@@ -344,6 +355,7 @@ and currency are the summary's `initial_balance`.
   "entry_policy": "price_bound",
   "fill_price_policy": "trading_side",
   "instruments": [
+    {"instrument": "AUDUSD", "margin_rate": "0.05", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0003"},
     {"instrument": "EURUSD", "margin_rate": "0.02", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0002"},
     {"instrument": "GBPUSD", "margin_rate": "0.05", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0003"}
   ]
@@ -363,10 +375,15 @@ and currency are the summary's `initial_balance`.
 | `entry_policy` | `price_bound`: entries are sized and limited as in [Entry price bound](#entry-price-bound); `custom`: a market bypasses it, which only the engine's own tests do. Absent from runs made before the bound existed, which had none |
 | `fill_price_policy` | `trading_side`: on bars with both a bid and an ask, every order trades on its side, a buy on the ask and a sell on the bid, as in [Fill prices](#fill-prices). Absent from runs made before it was recorded. Runs between #750 and #761 recorded `exit_price_policy` `exit_side` instead (only stops and targets on their side, everything else on the mid); older runs traded everything on the mid |
 | `instruments[].entry_buffer` | price distance a market or stop entry may fill past its sizing price (`"0.0002"` is 2 pips of EURUSD); `"0"` allows none. Absent means unset: such entries are refused |
-| `instruments` | every market the engine could size an order for, which can be more than the run asked for |
+| `instruments` | every market the engine could size an order for, which can be more than the run asked for, in key order |
 | `instruments[].margin_rate` | fraction of notional held as margin |
 | `instruments[].min_units`, `unit_step` | smallest size of an open, and the step a size is rounded down to |
 | `instruments[].max_units` | largest size of one order; absent when there is no limit |
+
+To read the settings an instrument traded under, find its entry in `instruments` by
+`instrument`, never by position. Runs made since AUDUSD was added (#770) list three
+markets, AUDUSD first; earlier runs list EURUSD and GBPUSD only. The EURUSD and GBPUSD
+entries did not change, and a run without AUDUSD trades exactly as before.
 
 There is no limit on correlated or shared-currency exposure, and no risk policy version
 or settings hash: Trader has none of these. A strategy's own parameters, such as its stop distance, are not
@@ -462,9 +479,9 @@ no longer below it (`margin_policy` `default`).
 - **An illustration of how far away it is,** not a threshold. Assume the
   [leverage caps](#leverage-caps)' full 10x gross exposure, with margin estimated at the
   entry prices: the margin in use is then about 20% of equity on EURUSD (2% margin) and
-  50% on GBPUSD (5%), and equity would have to fall to half of that, a loss of about 90%
-  (EURUSD) or 75% (GBPUSD). The actual level depends on the positions held and their
-  marked notional, which moves with the price.
+  50% on GBPUSD or AUDUSD (5%), and equity would have to fall to half of that, a loss of
+  about 90% (EURUSD) or 75% (GBPUSD, AUDUSD). The actual level depends on the positions
+  held and their marked notional, which moves with the price.
 - It matters more with higher leverage caps, higher margin rates or a higher closeout
   level. The engine's test `TestBroker_OnBar_KnownLimit762_CloseoutIsJudgedAtTheCloseNotTheExtreme`
   pins the behaviour, so a change to it is deliberate.
@@ -491,9 +508,9 @@ budget at its stop. Every open therefore has a **price bound**:
   nothing about the price the stop fills at.
 - A fill better than the sizing price is unaffected, including one at or beyond the
   stop after a gap.
-- The buffer is per instrument: EURUSD 2 pips and GBPUSD 3 pips (#754). Each covers about
-  99% of hourly bar-to-bar moves, but not weekend gaps (half of weekly opens move more than
-  5 pips), so **an entry that fills across a weekend gap is usually rejected** as a missed
+- The buffer is per instrument: EURUSD 2 pips and GBPUSD 3 pips (#754), AUDUSD 3 pips
+  (#770). Each covers about 99% of hourly bar-to-bar moves, but not weekend gaps (half of
+  weekly opens move more than 5 pips), so **an entry that fills across a weekend gap is usually rejected** as a missed
   trade. That is a deliberate choice: a buffer wide enough for weekends would shrink every
   position by about a third. An instrument with no buffer refuses its market and stop
   entries (`no entry buffer set`); its limit entries trade. No option changes a buffer.

@@ -60,7 +60,7 @@ func (r rawMarket) config(t *testing.T) marketConfig {
 func TestDefaultCatalog_HoldsTheSimulatedMarkets(t *testing.T) {
 	c := testMarkets()
 
-	assert.Equal(t, []string{"EURUSD", "GBPUSD"}, c.keys())
+	assert.Equal(t, []string{"AUDUSD", "EURUSD", "GBPUSD"}, c.keys())
 	eur, ok := c.lookup("EURUSD")
 	require.True(t, ok)
 	assert.Equal(t, rateTwoPercent, eur.rules.marginRate)
@@ -72,6 +72,14 @@ func TestDefaultCatalog_HoldsTheSimulatedMarkets(t *testing.T) {
 	gbp, ok := c.lookup("GBPUSD")
 	require.True(t, ok)
 	assert.Equal(t, rateFivePercent, gbp.rules.marginRate)
+	aud, ok := c.lookup("AUDUSD")
+	require.True(t, ok)
+	assert.Equal(t, rateFivePercent, aud.rules.marginRate)
+	assert.Equal(t, px(1), aud.tick)
+	assert.Equal(t, oneUnit, aud.unitStep)
+	assert.Equal(t, usdCurrency, aud.quote)
+	assert.True(t, aud.listing.Tradable())
+	assert.Equal(t, instr.CurrencyPairID(num.MustParseCurrency("AUD"), usdCurrency), aud.instrument.ID())
 }
 
 func TestCatalogs_AreIndependent(t *testing.T) {
@@ -516,7 +524,7 @@ func TestNewCatalog_ChecksTheEntryBuffer(t *testing.T) {
 }
 
 // The simulated markets a run trades: EURUSD allows 2 pips and GBPUSD 3
-// (#754), and neither bypasses the bound.
+// (#754), AUDUSD 3 (#770), and none bypasses the bound.
 func TestDefaultCatalog_EntryBuffers(t *testing.T) {
 	c := boundedMarkets()
 
@@ -524,6 +532,8 @@ func TestDefaultCatalog_EntryBuffers(t *testing.T) {
 	assert.Equal(t, px(20), *c.byKey["EURUSD"].rules.entryBuffer)
 	require.NotNil(t, c.byKey["GBPUSD"].rules.entryBuffer)
 	assert.Equal(t, px(30), *c.byKey["GBPUSD"].rules.entryBuffer)
+	require.NotNil(t, c.byKey["AUDUSD"].rules.entryBuffer)
+	assert.Equal(t, px(30), *c.byKey["AUDUSD"].rules.entryBuffer)
 	for _, key := range c.keys() {
 		assert.False(t, c.byKey[key].rules.unbounded, key)
 	}

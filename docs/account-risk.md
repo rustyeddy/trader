@@ -42,7 +42,7 @@ can do worse. The journal records a realized loss beyond planned risk as
 | Limit (`binding_limit`) | Units it allows | Default |
 |---|---|---|
 | `risk` | equity × risk per trade ÷ (stop distance + entry buffer) | 1% |
-| `margin` | (equity − margin used − margin reserved) ÷ margin rate ÷ price | EURUSD 2%, GBPUSD 5% |
+| `margin` | (equity − margin used − margin reserved) ÷ margin rate ÷ price | EURUSD 2%, GBPUSD and AUDUSD 5% |
 | `notional` | maximum order notional ÷ price | USD 50m |
 | `order_leverage` | equity × cap ÷ (price + entry buffer) | 5x (#747) |
 | `gross_leverage` | (equity × cap − held − pending notional) ÷ (price + entry buffer) | 10x (#747) |
@@ -63,7 +63,7 @@ can do worse. The journal records a realized loss beyond planned risk as
 ## At the fill
 
 - **Entry price bound** (#746). A market or stop entry may fill at most its buffer
-  past its sizing price: EURUSD 2 pips, GBPUSD 3 pips. A limit entry's buffer is
+  past its sizing price: EURUSD 2 pips, GBPUSD and AUDUSD 3 pips. A limit entry's buffer is
   zero, so its limit price is its bound; the sizing formulas above use that zero
   for it. Past the bound, the fill is rejected as a missed trade. The risk to the
   stop at the bound is `risk_at_bound`.
@@ -99,7 +99,7 @@ can do worse. The journal records a realized loss beyond planned risk as
   bars; marks stay on the mid.
 - Margin closeout at a bar's extremes (#762).
 - Per-currency exposure, correlation, daily or drawdown loss limits, and kill
-  switches (#692). The catalog holds EURUSD and GBPUSD, both quoted in the account
+  switches (#692). The catalog holds AUDUSD, EURUSD and GBPUSD, all quoted in the account
   currency, USD.
 
 ## Where it lives

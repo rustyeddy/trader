@@ -33,6 +33,7 @@ func TestRunSeries_SummaryReportsTheSettingsTheRunUsed(t *testing.T) {
 		"entry_policy": "price_bound",
 		"fill_price_policy": "trading_side",
 		"instruments": [
+			{"instrument": "AUDUSD", "margin_rate": "0.05", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0003"},
 			{"instrument": "EURUSD", "margin_rate": "0.02", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0002"},
 			{"instrument": "GBPUSD", "margin_rate": "0.05", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0003"}
 		]
@@ -68,9 +69,9 @@ func TestSettingsOf_ReportsNonDefaultSettings(t *testing.T) {
 
 	assert.Equal(t, num.MustParseRate("0.002"), got.RiskPerTrade)
 	assert.Equal(t, usd(1_000_000), got.MaxOrderNotional)
-	require.Len(t, got.Instruments, 2)
+	require.Len(t, got.Instruments, 3) // in key order: AUDUSD, EURUSD, GBPUSD
 	assert.Equal(t, InstrumentLimits{Instrument: "EURUSD", MarginRate: rateTwoPercent,
-		MinUnits: oneUnit, UnitStep: oneUnit, MaxUnits: qty(500_000)}, got.Instruments[0])
+		MinUnits: oneUnit, UnitStep: oneUnit, MaxUnits: qty(500_000)}, got.Instruments[1])
 	// 0.2% of 10,000 is 20, and 20 over the 0.011 stop distance is 1818.18 units;
 	// the default 1% would have sized 9090.
 	assert.Equal(t, qty(1818), o.units, "the order was sized by the reported risk")
@@ -118,11 +119,11 @@ func TestSettingsOf_ReportsTheEntryPolicy(t *testing.T) {
 	br.markets.byKey["GBPUSD"].rules.entryBuffer = &zero
 	got = settingsOf(br, br.addAccount("a", usd(10000)))
 	assert.Equal(t, EntryPolicyPriceBound, got.EntryPolicy)
-	encoded, err := json.Marshal(got.Instruments[1])
+	encoded, err := json.Marshal(got.Instruments[2]) // GBPUSD
 	require.NoError(t, err)
 	assert.Contains(t, string(encoded), `"entry_buffer":"0"`)
 
-	*got.Instruments[0].EntryBuffer = num.Price{}
+	*got.Instruments[1].EntryBuffer = num.Price{} // EURUSD
 	assert.Equal(t, px(20), *br.markets.byKey["EURUSD"].rules.entryBuffer, "the settings are a copy")
 }
 
