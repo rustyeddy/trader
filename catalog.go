@@ -289,10 +289,10 @@ func (c *catalog) marginFor(key string, units num.Quantity, p num.Price, currenc
 }
 
 // defaultCatalog is the simulated broker's markets: EURUSD at 50:1 and GBPUSD at
-// 20:1, the ones the EMAX scenarios were worked out for, AUDUSD at 20:1, a third
-// USD-quoted pair for research (#770), and USDCAD at 50:1, a USD-base pair valued
-// at its own quotes (#771, ADR-096); one unit step, each settling in its quote
-// currency.
+// 20:1, the ones the EMAX scenarios were worked out for, AUDUSD and NZDUSD at
+// 20:1, USD-quoted pairs for research (#770, #775), and USDCAD at 50:1, a
+// USD-base pair valued at its own quotes (#771, ADR-096); one unit step, each
+// settling in its quote currency.
 func defaultCatalog() (*catalog, error) {
 	pair := func(base, quote string, margin num.Rate, entryBuffer *num.Price) (marketConfig, error) {
 		ins, err := instr.NewCurrencyPair(num.MustParseCurrency(base), num.MustParseCurrency(quote))
@@ -333,6 +333,14 @@ func defaultCatalog() (*catalog, error) {
 	if err != nil {
 		return nil, err
 	}
+	// NZDUSD (#775): 4 pips, which covers 99.12% of 2015-2018 weekday next opens
+	// on the trading side (3 pips: 98.85%), as USDCAD's 4 pips does; AUDUSD's 5%
+	// margin.
+	nzdBuffer := num.MustParsePrice("0.0004")
+	nzd, err := pair("NZD", "USD", rateFivePercent, &nzdBuffer)
+	if err != nil {
+		return nil, err
+	}
 	// USDCAD (#771, ADR-096), valued in a USD account at its own quotes: 4 pips,
 	// which covers 99.17% of 2015-2018 weekday next opens on the trading side;
 	// EURUSD's 2% margin; and a 15-pip stop spread allowance for shorts, which
@@ -345,5 +353,5 @@ func defaultCatalog() (*catalog, error) {
 	}
 	cadAllowance := num.MustParsePrice("0.0015")
 	cad.rules.stopSpreadAllowance = &cadAllowance
-	return newCatalog(eur, gbp, aud, cad)
+	return newCatalog(eur, gbp, aud, nzd, cad)
 }
