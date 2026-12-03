@@ -235,11 +235,12 @@ is the p99 of weekday opening spreads, rounded up to a whole pip.
 | predeclared allowance target | 11 pips: 99.32% in sample, 96.53% in 2025 | 8 pips: 99.37% in sample, 96.56% in 2025 |
 | allowance proposed | 15 pips (0.0015): 99.69% in sample, 100% from 2025 | 10 pips (0.10): 99.90% in sample, 100% from 2025 |
 
-As for USDCAD, the predeclared target misses the out-of-sample target because OANDA's
-later spreads cluster at a cap: from 2025 on no USDCHF opening spread exceeds exactly
-15.0 pips, and no USDJPY one exactly 10.0 pips. The proposed allowances are those caps,
+As for USDCAD, the predeclared target misses the out-of-sample target because the
+archive's later spreads reach a ceiling: no USDCHF spread above 15.0 pips, and no
+USDJPY spread above 10.0 pips, was observed in the archive from 2025 on, while many
+opens sit exactly at those values. The proposed allowances are those observed maxima,
 following the owner's USDCAD decision; *they are chosen after seeing the 2025 results*
-and should be revisited if the caps change. At MRV's stop distances (0.5% of price,
+and should be revisited if later data show wider spreads. At MRV's stop distances (0.5% of price,
 38 pips or more for USDCHF and 50 pips or more for USDJPY) the bound, not the
 allowance, is the lower rate, so neither allowance costs position size.
 

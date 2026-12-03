@@ -365,8 +365,8 @@ func defaultCatalog() (*catalog, error) {
 	//
 	// USDCHF: 4 pips, the smallest whole pip covering 99% of 2015-2018 weekday next
 	// opens on the trading side (99.01%; 98.40% in 2025); 2% margin; a 15-pip
-	// allowance, the cap OANDA's USDCHF spreads show from 2025 on (100% of 2025
-	// opens; 99.69% of 2015-2018 weekday opens).
+	// allowance: no USDCHF spread above 15.0 pips was observed in the archive from
+	// 2025 on (100% of 2025 opens; 99.69% of 2015-2018 weekday opens).
 	chfBuffer := num.MustParsePrice("0.0004")
 	chf, err := pair("USD", "CHF", fiveDecimals, rateTwoPercent, &chfBuffer)
 	if err != nil {
@@ -376,8 +376,8 @@ func defaultCatalog() (*catalog, error) {
 	chf.rules.stopSpreadAllowance = &chfAllowance
 	// USDJPY: a 0.001 tick and a 0.01 pip. 3 pips (0.03), covering 99.37% of
 	// 2015-2018 weekday next opens (98.47% in 2025); 2% margin; a 10-pip (0.10)
-	// allowance, the cap OANDA's USDJPY spreads show from 2025 on (100% of 2025
-	// opens; 99.90% of 2015-2018 weekday opens).
+	// allowance: no USDJPY spread above 10.0 pips was observed in the archive from
+	// 2025 on (100% of 2025 opens; 99.90% of 2015-2018 weekday opens).
 	jpyBuffer := num.MustParsePrice("0.03")
 	jpy, err := pair("USD", "JPY", threeDecimals, rateTwoPercent, &jpyBuffer)
 	if err != nil {
