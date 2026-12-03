@@ -278,7 +278,7 @@ instant is absent, never carried forward.
 
 The strategy and account are fixed, the ones the EMAX scenarios use: EMAX (windows 2
 and 4, a 1% stop) on each instrument and a 10,000 USD account. The engine trades the
-instruments it has a market for (AUDUSD, EURUSD, GBPUSD and USDCAD today); another
+instruments it has a market for (AUDUSD, EURUSD, GBPUSD, NZDUSD and USDCAD today); another
 instrument is refused with an error naming it.
 
 AUDUSD (#770) is a research market, quoted in USD like the other two, so its profit and
@@ -286,6 +286,17 @@ loss need no conversion. Select it by name; nothing selects it for you:
 
 ```sh
 trader backtest --data-root /srv/data --instrument AUDUSD --interval h1 \
+    --from 2015-01-01 --to 2016-01-01
+```
+
+Its canonical H1 data, 2005-01 to 2026-11, audits clean (`trader data audit`: 263 months
+loaded and verified against raw, no unexplained gaps) and every bar has a bid and an ask.
+
+NZDUSD (#775) is a research market quoted in USD too, so its profit and loss need no
+conversion either. Select it by name:
+
+```sh
+trader backtest --data-root /srv/data --instrument NZDUSD --interval h1 \
     --from 2015-01-01 --to 2016-01-01
 ```
 
@@ -374,6 +385,8 @@ and currency are the summary's `initial_balance`.
      "quote_currency": "USD", "conversion": "none"},
     {"instrument": "GBPUSD", "margin_rate": "0.05", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0003",
      "quote_currency": "USD", "conversion": "none"},
+    {"instrument": "NZDUSD", "margin_rate": "0.05", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0004",
+     "quote_currency": "USD", "conversion": "none"},
     {"instrument": "USDCAD", "margin_rate": "0.02", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0004",
      "quote_currency": "CAD", "conversion": "inverse_own_quotes", "stop_spread_allowance": "0.0015"}
   ]
@@ -402,10 +415,11 @@ and currency are the summary's `initial_balance`.
 | `instruments[].stop_spread_allowance` | for a converted market, the spread a short's stop is assumed to fill with when its planned loss is converted (`"0.0015"` is 15 pips); absent for the others |
 
 To read the settings an instrument traded under, find its entry in `instruments` by
-`instrument`, never by position. Runs made since USDCAD was added (#771) list four
-markets; runs since AUDUSD (#770) three; earlier runs list EURUSD and GBPUSD only. The
-entries of the USD-quoted markets gained only `quote_currency` and `conversion`, and a
-run without USDCAD trades exactly as before.
+`instrument`, never by position. Runs made since NZDUSD was added (#775) list five
+markets, NZDUSD between GBPUSD and USDCAD; runs since USDCAD (#771) four; runs since
+AUDUSD (#770) three; earlier runs list EURUSD and GBPUSD only. The entries of the
+USD-quoted markets gained only `quote_currency` and `conversion`, and a run without
+USDCAD or NZDUSD trades exactly as before.
 
 There is no limit on correlated or shared-currency exposure, and no risk policy version
 or settings hash: Trader has none of these. A strategy's own parameters, such as its stop distance, are not
@@ -501,8 +515,8 @@ no longer below it (`margin_policy` `default`).
 - **An illustration of how far away it is,** not a threshold. Assume the
   [leverage caps](#leverage-caps)' full 10x gross exposure, with margin estimated at the
   entry prices: the margin in use is then about 20% of equity on EURUSD (2% margin) and
-  50% on GBPUSD or AUDUSD (5%), and equity would have to fall to half of that, a loss of
-  about 90% (EURUSD) or 75% (GBPUSD, AUDUSD). The actual level depends on the positions
+  50% on GBPUSD, AUDUSD or NZDUSD (5%), and equity would have to fall to half of that, a
+  loss of about 90% (EURUSD) or 75% (GBPUSD, AUDUSD, NZDUSD). The actual level depends on the positions
   held and their marked notional, which moves with the price.
 - It matters more with higher leverage caps, higher margin rates or a higher closeout
   level. The engine's test `TestBroker_OnBar_KnownLimit762_CloseoutIsJudgedAtTheCloseNotTheExtreme`
@@ -531,7 +545,9 @@ budget at its stop. Every open therefore has a **price bound**:
 - A fill better than the sizing price is unaffected, including one at or beyond the
   stop after a gap.
 - The buffer is per instrument: EURUSD 2 pips and GBPUSD 3 pips (#754), AUDUSD 3 pips
-  (#770), USDCAD 4 pips (#771). Each covers about 99% of hourly bar-to-bar moves, but not weekend gaps (half of
+  (#770), USDCAD 4 pips (#771), NZDUSD 4 pips (#775; calibrated on 2015-2018, the years of
+  the WFA-03 test windows, so a strategy test over those dates uses an execution setting
+  informed by them). Each covers about 99% of hourly bar-to-bar moves, but not weekend gaps (half of
   weekly opens move more than 5 pips), so **an entry that fills across a weekend gap is usually rejected** as a missed
   trade. That is a deliberate choice: a buffer wide enough for weekends would shrink every
   position by about a third. An instrument with no buffer refuses its market and stop
@@ -596,7 +612,7 @@ every round trip pays the spread, as it would live.
 
 ### Currency conversion
 
-The account is in USD. EURUSD, GBPUSD and AUDUSD are quoted in USD, so their amounts need
+The account is in USD. EURUSD, GBPUSD, AUDUSD and NZDUSD are quoted in USD, so their amounts need
 no conversion. USDCAD is quoted in CAD: a price is CAD per USD, a stop distance and a
 profit or loss are in CAD. It is valued from its own quotes (ADR-096, #771), so a run
 needs no second series: one CAD is 1/USDCAD USD, and **USD = CAD / USDCAD**. Each CAD

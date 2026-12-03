@@ -60,7 +60,7 @@ func (r rawMarket) config(t *testing.T) marketConfig {
 func TestDefaultCatalog_HoldsTheSimulatedMarkets(t *testing.T) {
 	c := testMarkets()
 
-	assert.Equal(t, []string{"AUDUSD", "EURUSD", "GBPUSD", "USDCAD"}, c.keys())
+	assert.Equal(t, []string{"AUDUSD", "EURUSD", "GBPUSD", "NZDUSD", "USDCAD"}, c.keys())
 	eur, ok := c.lookup("EURUSD")
 	require.True(t, ok)
 	assert.Equal(t, rateTwoPercent, eur.rules.marginRate)
@@ -80,6 +80,14 @@ func TestDefaultCatalog_HoldsTheSimulatedMarkets(t *testing.T) {
 	assert.Equal(t, usdCurrency, aud.quote)
 	assert.True(t, aud.listing.Tradable())
 	assert.Equal(t, instr.CurrencyPairID(num.MustParseCurrency("AUD"), usdCurrency), aud.instrument.ID())
+	nzd, ok := c.lookup("NZDUSD")
+	require.True(t, ok)
+	assert.Equal(t, rateFivePercent, nzd.rules.marginRate)
+	assert.Equal(t, px(1), nzd.tick)
+	assert.Equal(t, oneUnit, nzd.unitStep)
+	assert.Equal(t, usdCurrency, nzd.quote)
+	assert.True(t, nzd.listing.Tradable())
+	assert.Equal(t, instr.CurrencyPairID(num.MustParseCurrency("NZD"), usdCurrency), nzd.instrument.ID())
 }
 
 func TestCatalogs_AreIndependent(t *testing.T) {
@@ -524,7 +532,8 @@ func TestNewCatalog_ChecksTheEntryBuffer(t *testing.T) {
 }
 
 // The simulated markets a run trades: EURUSD allows 2 pips and GBPUSD 3
-// (#754), AUDUSD 3 (#770), USDCAD 4 (#771), and none bypasses the bound.
+// (#754), AUDUSD 3 (#770), NZDUSD 4 (#775), USDCAD 4 (#771), and none bypasses
+// the bound.
 func TestDefaultCatalog_EntryBuffers(t *testing.T) {
 	c := boundedMarkets()
 
@@ -534,6 +543,8 @@ func TestDefaultCatalog_EntryBuffers(t *testing.T) {
 	assert.Equal(t, px(30), *c.byKey["GBPUSD"].rules.entryBuffer)
 	require.NotNil(t, c.byKey["AUDUSD"].rules.entryBuffer)
 	assert.Equal(t, px(30), *c.byKey["AUDUSD"].rules.entryBuffer)
+	require.NotNil(t, c.byKey["NZDUSD"].rules.entryBuffer)
+	assert.Equal(t, px(40), *c.byKey["NZDUSD"].rules.entryBuffer)
 	require.NotNil(t, c.byKey["USDCAD"].rules.entryBuffer)
 	assert.Equal(t, px(40), *c.byKey["USDCAD"].rules.entryBuffer)
 	for _, key := range c.keys() {
@@ -556,7 +567,7 @@ func TestDefaultCatalog_HoldsUSDCAD(t *testing.T) {
 	assert.Equal(t, px(1), m.tick)
 	require.NotNil(t, m.rules.stopSpreadAllowance)
 	assert.Equal(t, px(150), *m.rules.stopSpreadAllowance)
-	for _, key := range []string{"AUDUSD", "EURUSD", "GBPUSD"} {
+	for _, key := range []string{"AUDUSD", "EURUSD", "GBPUSD", "NZDUSD"} {
 		assert.Nil(t, c.byKey[key].rules.stopSpreadAllowance, key)
 		assert.Equal(t, usdCurrency, c.byKey[key].listing.Spec().SettlementCurrency(), key)
 	}

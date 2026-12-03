@@ -43,7 +43,7 @@ can do worse. The journal records a realized loss beyond planned risk as
 | Limit (`binding_limit`) | Units it allows | Default |
 |---|---|---|
 | `risk` | equity × risk per trade ÷ (stop distance + entry buffer) | 1% |
-| `margin` | (equity − margin used − margin reserved) ÷ margin rate ÷ price | EURUSD and USDCAD 2%, GBPUSD and AUDUSD 5% |
+| `margin` | (equity − margin used − margin reserved) ÷ margin rate ÷ price | EURUSD and USDCAD 2%, GBPUSD, AUDUSD and NZDUSD 5% |
 | `notional` | maximum order notional ÷ price | USD 50m |
 | `order_leverage` | equity × cap ÷ (price + entry buffer) | 5x (#747) |
 | `gross_leverage` | (equity × cap − held − pending notional) ÷ (price + entry buffer) | 10x (#747) |
@@ -64,7 +64,9 @@ can do worse. The journal records a realized loss beyond planned risk as
 ## At the fill
 
 - **Entry price bound** (#746). A market or stop entry may fill at most its buffer
-  past its sizing price: EURUSD 2 pips, GBPUSD and AUDUSD 3 pips, USDCAD 4 pips. A limit entry's buffer is
+  past its sizing price: EURUSD 2 pips, GBPUSD and AUDUSD 3 pips, NZDUSD and USDCAD 4 pips.
+  NZDUSD's 4 pips was calibrated on 2015-2018, the years of the WFA-03 test windows, so
+  a strategy test over those dates uses an execution setting informed by them (#775). A limit entry's buffer is
   zero, so its limit price is its bound; the sizing formulas above use that zero
   for it. Past the bound, the fill is rejected as a missed trade. The risk to the
   stop at the bound is `risk_at_bound`.
@@ -127,7 +129,7 @@ at its own quotes (#771):
   bars; marks stay on the mid.
 - Margin closeout at a bar's extremes (#762).
 - Per-currency exposure, correlation, daily or drawdown loss limits, and kill
-  switches (#692). The catalog holds AUDUSD, EURUSD and GBPUSD, quoted in the account
+  switches (#692). The catalog holds AUDUSD, EURUSD, GBPUSD and NZDUSD, quoted in the account
   currency, USD, and USDCAD, converted at its own quotes. A cross that would need a
   separate conversion series (EURGBP) is refused.
 - OANDA's currency conversion charge on realized profit and loss.

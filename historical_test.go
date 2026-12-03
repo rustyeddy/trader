@@ -88,7 +88,7 @@ func TestRunSeries_RefusesWhatItCannotRunWithAClearError(t *testing.T) {
 		is     error
 	}{
 		"no series":           {nil, "no series", nil},
-		"no market":           {[]marketdata.Series{wave("NZDUSD", 1, upThenDown...)}, "NZDUSD", errUnknownInstrument},
+		"no market":           {[]marketdata.Series{wave("EURGBP", 1, upThenDown...)}, "EURGBP", errUnknownInstrument},
 		"invalid series":      {[]marketdata.Series{noSource}, "EURUSD", marketdata.ErrInvalidSeries},
 		"crossed bid and ask": {[]marketdata.Series{crossed}, "EURUSD", marketdata.ErrCrossed},
 		"mixed intervals":     {[]marketdata.Series{wave("EURUSD", 1, upThenDown...), daily}, "one interval", nil},
@@ -635,6 +635,91 @@ func TestRunSeriesWith_AnAUDUSDRoundTripTradesOnItsSidesInUSD(t *testing.T) {
 	assert.Equal(t, px(70693), stateOf(orders[4], "sized").Price, "sized at the bid close")
 
 	s, orders = run(70381) // the ask opens at 0.70388, a point past the bound
+
+	assert.Equal(t, "rejected", orders[1][len(orders[1])-1].State)
+	assert.Equal(t, 1, s.Orders.OutsideBound)
+	assert.Equal(t, 0, s.Trades)
+}
+
+// NZDUSD end to end through the public entry point (#775), on bid/ask bars with a
+// 7-point half spread. EMAX decides long on the 14:00 close, mid 0.60300, so the
+// open is sized at the ask close, 0.60307, against its stop 0.59697 and NZDUSD's
+// 4-pip buffer: 1% of 10,000 USD over 0.00650 is 15,384 units, which risk
+// 93.8424 USD to the stop at the sizing price and 99.996 at the bound, 0.60347,
+// both within the 100 USD budget. The next bar opens 2 pips higher, so the fill is
+// at the ask open, 0.60327, inside the bound, risking 96.9192. EMAX closes on the
+// bid open, 0.60893: 15,384 x 0.00566 = 87.07344 USD, booked in USD with no
+// conversion. A gap of 4.1 pips is past the bound, and the open is rejected.
+func TestRunSeriesWith_AnNZDUSDRoundTripTradesOnItsSidesInUSD(t *testing.T) {
+	captureLogs(t)
+	run := func(fillOpen int64) (Summary, map[int][]journalLine) {
+		mids := wave("NZDUSD", 1, 60000, 60000, 60000, 60000, 60300, 60600, 60900, 61200, 61500, 61200, 60900, 60600)
+		mids.Bars[5].Mid.Open = px(fillOpen) // the bar the long fills on
+		var journal bytes.Buffer
+		res, err := RunSeriesWith(context.Background(), RunOptions{Journal: &journal}, "x", time.Time{}, quote(mids, 7))
+		require.NoError(t, err)
+		byOrder := map[int][]journalLine{}
+		for _, line := range bytes.Split(bytes.TrimSpace(journal.Bytes()), []byte("\n")) {
+			var l journalLine
+			require.NoError(t, json.Unmarshal(line, &l))
+			byOrder[l.Order] = append(byOrder[l.Order], l)
+		}
+		return res.Summary(), byOrder
+	}
+	money := func(s string) *num.Money { m := num.MustParseMoney(s, usdCurrency); return &m }
+	stateOf := func(lines []journalLine, state string) journalLine {
+		t.Helper()
+		for _, l := range lines {
+			if l.State == state {
+				return l
+			}
+		}
+		require.Failf(t, "no line", "state %s in %+v", state, lines)
+		return journalLine{}
+	}
+
+	s, orders := run(60320)
+
+	open := orders[1]
+	require.Equal(t, "requested", open[0].State)
+	assert.Equal(t, "NZDUSD", open[0].Instrument)
+	assert.Equal(t, "long", open[0].Direction)
+	assert.Equal(t, px(59697), open[0].StopLoss)
+	sized := stateOf(open, "sized")
+	assert.Equal(t, px(60307), sized.Price, "sized at the ask close")
+	assert.Equal(t, qty(15384), sized.Units)
+	assert.Equal(t, "risk", sized.BindingLimit)
+	assert.Equal(t, px(40), *sized.EntryBuffer)
+	assert.Equal(t, px(60347), sized.PriceBound)
+	assert.Equal(t, money("93.8424"), sized.PlannedRisk)
+	assert.Equal(t, money("99.996"), sized.RiskAtBound)
+	budget := num.MustParseMoney("100", usdCurrency) // 1% of 10,000
+	for _, risk := range []*num.Money{sized.PlannedRisk, sized.RiskAtBound} {
+		c, err := risk.Cmp(budget)
+		require.NoError(t, err)
+		assert.LessOrEqual(t, c, 0, "%s is within the budget", risk)
+	}
+	filled := stateOf(open, "filled")
+	assert.Equal(t, px(60327), filled.FillPrice)
+	assert.Equal(t, basisAsk, filled.PriceBasis)
+	assert.Equal(t, px(14), filled.Spread)
+	assert.Equal(t, money("96.9192"), filled.RiskAtFill)
+
+	closed := stateOf(orders[3], "filled")
+	assert.Equal(t, "close", closed.Action)
+	assert.Equal(t, px(60893), closed.FillPrice)
+	assert.Equal(t, basisBid, closed.PriceBasis)
+	assert.Equal(t, "sim-1", closed.OpenOrder)
+	assert.Nil(t, closed.ExcessLoss)
+	assert.True(t, closed.ConversionRate.IsZero(), "NZDUSD is quoted in USD: no conversion")
+	assert.Equal(t, 1, s.Wins)
+	assert.Equal(t, num.MustParseMoney("87.07344", usdCurrency), s.Realized)
+	assert.Equal(t, num.MustParseMoney("10087.07344", usdCurrency), s.Balance)
+	assert.Equal(t, []PriceSeries{{Instrument: "NZDUSD", Bars: 12, QuotedBars: 12}}, s.PriceSeries)
+	assert.Equal(t, "short", orders[4][0].Direction, "the crossover down opens a short")
+	assert.Equal(t, px(60593), stateOf(orders[4], "sized").Price, "sized at the bid close")
+
+	s, orders = run(60341) // the ask opens at 0.60348, a point past the bound
 
 	assert.Equal(t, "rejected", orders[1][len(orders[1])-1].State)
 	assert.Equal(t, 1, s.Orders.OutsideBound)
