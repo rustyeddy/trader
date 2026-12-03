@@ -343,6 +343,21 @@ as `failed` with the events recorded until then, and the server goes on. Interru
 [`examples/emax`](../examples/emax/README.md) is the canonical client (the same EMAX,
 written against the public SDK); its README says how to run it and read the journal.
 
+A strategy client can also manage its protective stop (#776). An open may carry
+`trail`, a price distance the broker's stop then trails the market by, and an `amend`
+order tightens the stop of the position it holds: a new `stop_loss` (a long's only up,
+a short's only down, still on the losing side of the latest mark), a shorter `trail`,
+or both. Levels and trails must be whole ticks; an off-tick one fails the run, as for an
+open. An amend decided on a group is in force from the next group's bars, so the bars
+it was decided on can never trigger it, and a gap past it fills at the next bar's open.
+It is journaled as an order of its own, and the client is told with the next group:
+`accepted` then `filled` (applied) or `rejected` with the reason (no position, a
+loosening, the wrong side), in which case nothing changed. The trail's later moves are
+not reported; the exit is. Trader still sizes from the open's `stop_loss`, and an ATR or
+Chandelier stop is the strategy's own calculation, sent as an amend. These need a server
+newer than v0.6.0, which refuses them and fails the run. The `strategy.Order` GoDoc is
+the full contract.
+
 ### Run settings
 
 `run.json` has a `settings` object from the moment the run exists: the risk and account
