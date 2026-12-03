@@ -290,16 +290,20 @@ func (c *catalog) marginFor(key string, units num.Quantity, p num.Price, currenc
 
 // defaultCatalog is the simulated broker's markets: EURUSD at 50:1 and GBPUSD at
 // 20:1, the ones the EMAX scenarios were worked out for, AUDUSD and NZDUSD at
-// 20:1, USD-quoted pairs for research (#770, #775), and USDCAD at 50:1, a
-// USD-base pair valued at its own quotes (#771, ADR-096); one unit step, each
-// settling in its quote currency.
+// 20:1, USD-quoted pairs for research (#770, #775), and USDCAD, USDCHF and USDJPY
+// at 50:1, USD-base pairs valued at their own quotes (#771, #775, ADR-096); one
+// unit step, each settling in its quote currency. A pair's tick is its quotes'
+// resolution: 0.00001, or 0.001 for USDJPY, whose OANDA quotes have three
+// decimals. Its entry buffer and stop spread allowance are price distances in its
+// own quote currency, so USDJPY's pip is 0.01, not 0.0001.
 func defaultCatalog() (*catalog, error) {
-	pair := func(base, quote string, margin num.Rate, entryBuffer *num.Price) (marketConfig, error) {
+	fiveDecimals, threeDecimals := num.MustParsePrice("0.00001"), num.MustParsePrice("0.001")
+	pair := func(base, quote string, tick num.Price, margin num.Rate, entryBuffer *num.Price) (marketConfig, error) {
 		ins, err := instr.NewCurrencyPair(num.MustParseCurrency(base), num.MustParseCurrency(quote))
 		if err != nil {
 			return marketConfig{}, err
 		}
-		spec, err := instr.NewSpec(num.MustParsePrice("0.00001"), oneUnit, rateOne, num.MustParseCurrency(quote))
+		spec, err := instr.NewSpec(tick, oneUnit, rateOne, num.MustParseCurrency(quote))
 		if err != nil {
 			return marketConfig{}, err
 		}
@@ -317,19 +321,19 @@ func defaultCatalog() (*catalog, error) {
 	// opens, so an entry that fills across a weekend gap is usually rejected.
 	// EURUSD 2 pips, GBPUSD 3 pips.
 	eurBuffer := num.MustParsePrice("0.0002")
-	eur, err := pair("EUR", "USD", rateTwoPercent, &eurBuffer)
+	eur, err := pair("EUR", "USD", fiveDecimals, rateTwoPercent, &eurBuffer)
 	if err != nil {
 		return nil, err
 	}
 	gbpBuffer := num.MustParsePrice("0.0003")
-	gbp, err := pair("GBP", "USD", rateFivePercent, &gbpBuffer)
+	gbp, err := pair("GBP", "USD", fiveDecimals, rateFivePercent, &gbpBuffer)
 	if err != nil {
 		return nil, err
 	}
 	// AUDUSD (#770): 3 pips, measured on its trading side as #754 did on the
 	// mid (about 99% of hourly opens), and GBPUSD's 5% margin.
 	audBuffer := num.MustParsePrice("0.0003")
-	aud, err := pair("AUD", "USD", rateFivePercent, &audBuffer)
+	aud, err := pair("AUD", "USD", fiveDecimals, rateFivePercent, &audBuffer)
 	if err != nil {
 		return nil, err
 	}
@@ -339,7 +343,7 @@ func defaultCatalog() (*catalog, error) {
 	// windows, so a strategy test over those dates runs with an execution setting
 	// informed by them (on 2010-2014 alone, 3 pips covers 99.66%).
 	nzdBuffer := num.MustParsePrice("0.0004")
-	nzd, err := pair("NZD", "USD", rateFivePercent, &nzdBuffer)
+	nzd, err := pair("NZD", "USD", fiveDecimals, rateFivePercent, &nzdBuffer)
 	if err != nil {
 		return nil, err
 	}
@@ -349,11 +353,37 @@ func defaultCatalog() (*catalog, error) {
 	// covers 99.89% of 2015-2018 weekday opening spreads and every one from 2025
 	// on, when OANDA's spreads appear capped at 15 pips (owner decisions, #771).
 	cadBuffer := num.MustParsePrice("0.0004")
-	cad, err := pair("USD", "CAD", rateTwoPercent, &cadBuffer)
+	cad, err := pair("USD", "CAD", fiveDecimals, rateTwoPercent, &cadBuffer)
 	if err != nil {
 		return nil, err
 	}
 	cadAllowance := num.MustParsePrice("0.0015")
 	cad.rules.stopSpreadAllowance = &cadAllowance
-	return newCatalog(eur, gbp, aud, nzd, cad)
+	// USDCHF and USDJPY (#775, ADR-096), measured as USDCAD was on OANDA canonical
+	// H1, calibrated on 2015-2018 and checked on 2025. The owner approved these
+	// values on #775: https://github.com/rustyeddy/trader/issues/775#issuecomment-7377114638
+	//
+	// USDCHF: 4 pips, the smallest whole pip covering 99% of 2015-2018 weekday next
+	// opens on the trading side (99.01%; 98.40% in 2025); 2% margin; a 15-pip
+	// allowance: no USDCHF spread above 15.0 pips was observed in the archive from
+	// 2025 on (100% of 2025 opens; 99.69% of 2015-2018 weekday opens).
+	chfBuffer := num.MustParsePrice("0.0004")
+	chf, err := pair("USD", "CHF", fiveDecimals, rateTwoPercent, &chfBuffer)
+	if err != nil {
+		return nil, err
+	}
+	chfAllowance := num.MustParsePrice("0.0015")
+	chf.rules.stopSpreadAllowance = &chfAllowance
+	// USDJPY: a 0.001 tick and a 0.01 pip. 3 pips (0.03), covering 99.37% of
+	// 2015-2018 weekday next opens (98.47% in 2025); 2% margin; a 10-pip (0.10)
+	// allowance: no USDJPY spread above 10.0 pips was observed in the archive from
+	// 2025 on (100% of 2025 opens; 99.90% of 2015-2018 weekday opens).
+	jpyBuffer := num.MustParsePrice("0.03")
+	jpy, err := pair("USD", "JPY", threeDecimals, rateTwoPercent, &jpyBuffer)
+	if err != nil {
+		return nil, err
+	}
+	jpyAllowance := num.MustParsePrice("0.10")
+	jpy.rules.stopSpreadAllowance = &jpyAllowance
+	return newCatalog(eur, gbp, aud, nzd, cad, chf, jpy)
 }

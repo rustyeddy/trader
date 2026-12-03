@@ -1794,36 +1794,56 @@ func TestAccount_Side(t *testing.T) {
 // the lower of the price bound and the stop less the 15-pip allowance for a short.
 
 // cadOpen is a USDCAD market open sized from price with the given stop.
-func cadOpen(d direction, price, stop int64) *order {
-	return &order{Time: testStart, accountID: "a", instrument: "USDCAD", direction: d, action: open,
+func cadOpen(d direction, price, stop int64) *order { return usdBaseOpen("USDCAD", d, price, stop) }
+
+// usdBaseOpen is cadOpen for any instrument, prices in points of 1e-5.
+func usdBaseOpen(key string, d direction, price, stop int64) *order {
+	return &order{Time: testStart, accountID: "a", instrument: key, direction: d, action: open,
 		orderType: marketOrder, price: px(price), stopLoss: px(stop)}
 }
 
-// The risk budget is converted into CAD at the planned-loss rate and divided by
-// the stop distance plus the buffer; the rounded size is then checked in USD. The
-// units, planned risk and risk at the bound agree with an exact rational reference.
-func TestAccount_Size_USDCADConvertsTheRiskBudgetAtThePlannedLossRate(t *testing.T) {
+// The risk budget is converted into the quote currency at the planned-loss rate
+// and divided by the stop distance plus the buffer; the rounded size is then
+// checked in USD. The units, planned risk and risk at the bound agree with an
+// exact rational reference, for USDCAD, USDCHF and USDJPY (a 0.001 tick and a
+// 0.01 pip, so its 3-pip buffer is 0.03 and its 10-pip allowance 0.10). Prices
+// are in points of 1e-5.
+func TestAccount_Size_USDBasePairsConvertTheRiskBudgetAtThePlannedLossRate(t *testing.T) {
 	captureLogs(t)
-	buffer := px(40)
 	for _, tc := range []struct {
 		name              string
+		key               string
+		buffer            int64
 		d                 direction
 		price, stop, rate int64
 		binding           string
 		units             int64 // 0: the risk limit's reference size
 	}{
-		{"a long converts at its stop", long, 132000, 131500, 131500, "risk", 0},
-		{"a long at another price", long, 116000, 115420, 115420, "risk", 0},
-		{"a short with an MRV stop converts at its bound", short, 132000, 132660, 131960, "risk", 0},
-		{"a short with a wide stop", short, 147000, 148470, 146960, "risk", 0},
+		{"a long converts at its stop", "USDCAD", 40, long, 132000, 131500, 131500, "risk", 0},
+		{"a long at another price", "USDCAD", 40, long, 116000, 115420, 115420, "risk", 0},
+		{"a short with an MRV stop converts at its bound", "USDCAD", 40, short, 132000, 132660, 131960, "risk", 0},
+		{"a short with a wide stop", "USDCAD", 40, short, 147000, 148470, 146960, "risk", 0},
 		// 5 pips: the stop less the allowance, 1.31900, is below the bound. The 5x
 		// per-order cap on 10,000 USD of equity allows 50,000 units, whose notional is
 		// their units.
-		{"a short with a tight stop converts at its stop less the allowance", short, 132000, 132050, 131900, "order_leverage", 50_000},
+		{"a short with a tight stop converts at its stop less the allowance", "USDCAD", 40, short, 132000, 132050, 131900, "order_leverage", 50_000},
+		// USDCHF: 4-pip buffer, 15-pip allowance.
+		{"a USDCHF long converts at its stop", "USDCHF", 40, long, 90000, 89550, 89550, "risk", 0},
+		{"a USDCHF short with an MRV stop converts at its bound", "USDCHF", 40, short, 90000, 90450, 89960, "risk", 0},
+		{"a USDCHF short with a tight stop converts at its stop less the allowance", "USDCHF", 40, short, 90000, 90050, 89900, "order_leverage", 50_000},
+		// USDJPY: 150.000 is 15000000 points; a pip is 1000.
+		{"a USDJPY long converts at its stop", "USDJPY", 3000, long, 15000000, 14925000, 14925000, "risk", 0},
+		{"a USDJPY long at 80 yen", "USDJPY", 3000, long, 8000000, 7960000, 7960000, "risk", 0},
+		{"a USDJPY long at 160 yen", "USDJPY", 3000, long, 16012300, 15932200, 15932200, "risk", 0},
+		{"a USDJPY short with an MRV stop converts at its bound", "USDJPY", 3000, short, 15000000, 15075000, 14997000, "risk", 0},
+		{"a USDJPY short at 76 yen", "USDJPY", 3000, short, 7612300, 7650400, 7609300, "risk", 0},
+		{"a USDJPY short with a tight stop converts at its stop less the allowance", "USDJPY", 3000, short, 15000000, 15005000, 14995000, "order_leverage", 50_000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newAccount("a", usd(10000), boundedMarkets())
-			o := cadOpen(tc.d, tc.price, tc.stop)
+			o := usdBaseOpen(tc.key, tc.d, tc.price, tc.stop)
+			buffer := px(tc.buffer)
+			require.Equal(t, buffer, *a.market(tc.key).rules.entryBuffer)
 
 			require.NoError(t, a.size(o, noOthers()))
 
@@ -1856,6 +1876,22 @@ func TestAccount_Size_USDCADConvertsTheRiskBudgetAtThePlannedLossRate(t *testing
 		assert.Equal(t, qty(24351), o.units)
 		assert.Equal(t, num.MustParseMoney("99.9965019", usdCurrency), o.risk.atBound)
 		assert.Equal(t, num.MustParseMoney("92.58935361", usdCurrency), o.risk.planned)
+	})
+	t.Run("the worked USDJPY long: 19,134 units risk 99.99678392 USD at the bound and lose 97.43276382 at the stop", func(t *testing.T) {
+		a := newAccount("a", usd(10000), boundedMarkets())
+		o := usdBaseOpen("USDJPY", long, 15000000, 14925000) // 150.000, stop 149.250
+		require.NoError(t, a.size(o, noOthers()))
+		assert.Equal(t, qty(19134), o.units, "100 x 149.25 / 0.78 = 19,134.6")
+		assert.Equal(t, num.MustParseMoney("99.99678392", usdCurrency), o.risk.atBound, "14,924.52 JPY / 149.25")
+		assert.Equal(t, num.MustParseMoney("96.15075377", usdCurrency), o.risk.planned)
+
+		a.positions["USDJPY"] = &position{instrument: "USDJPY", direction: long, units: o.units,
+			entryPrice: px(15001000), markPrice: px(15001000), plannedRisk: o.risk.planned}
+		cl := &order{accountID: "a", instrument: "USDJPY", action: close, orderType: stopOrder, reason: reasonStopLoss,
+			fillQuote: bidAsk{bid: px(14925000), ask: px(14926800), estimated: basisAsk}}
+		require.NoError(t, a.applyFill(cl, px(14925000), testStart, noOthers()))
+		assert.Equal(t, num.MustParseMoney("-14541.84", num.MustParseCurrency("JPY")), cl.conversion.quoteAmount)
+		assert.Equal(t, num.MustParseMoney("-97.43276382", usdCurrency), a.trades[0].pnl)
 	})
 	t.Run("a short with no allowance is refused as a configuration error", func(t *testing.T) {
 		cat := boundedMarkets()
@@ -1926,14 +1962,20 @@ func TestAccount_UnrealizedOf_USDCADConvertsAtTheMarkQuote(t *testing.T) {
 	})
 }
 
-// A USDCAD close's profit or loss is in CAD at the fill, converted at the fill's
-// quote: a gain at the ask and a loss at the bid, the side recorded and whether it
-// was estimated from the fill and the bar's opening spread. The balance and the
-// trade are in USD.
-func TestAccount_ApplyFill_USDCADCloseConvertsAtTheFillsQuote(t *testing.T) {
+// A USD-base pair's close books its profit or loss in its quote currency at the
+// fill, converted at the fill's quote: a gain at the ask and a loss at the bid,
+// the side recorded and whether it was estimated from the fill and the bar's
+// opening spread. The balance and the trade are in USD. USDCHF and USDJPY book as
+// USDCAD does; USDJPY's amounts are in yen, about a hundred times larger in
+// number, and its rates are 75 to 165.
+func TestAccount_ApplyFill_AUSDBasePairCloseConvertsAtTheFillsQuote(t *testing.T) {
 	captureLogs(t)
+	q := func(bid, ask int64, estimated string) bidAsk {
+		return bidAsk{bid: px(bid), ask: px(ask), estimated: estimated}
+	}
 	for _, tc := range []struct {
 		name        string
+		key         string
 		d           direction
 		entry, exit int64
 		q           bidAsk
@@ -1941,35 +1983,57 @@ func TestAccount_ApplyFill_USDCADCloseConvertsAtTheFillsQuote(t *testing.T) {
 		side        string
 		estimated   bool
 	}{
-		{"a long's gain inside the bar, at the estimated ask", long, 132010, 133000,
-			bidAsk{bid: px(133000), ask: px(133020), estimated: basisAsk}, 133020, basisAsk, true},
-		{"a long's loss at its stop, at the observed bid", long, 132010, 131500,
-			bidAsk{bid: px(131500), ask: px(131520), estimated: basisAsk}, 131500, basisBid, false},
-		{"a long's loss at the open, both sides observed", long, 132010, 131000,
-			bidAsk{bid: px(131000), ask: px(131150)}, 131000, basisBid, false},
-		{"a short's gain inside the bar, at the observed ask", short, 131990, 131000,
-			bidAsk{bid: px(130980), ask: px(131000), estimated: basisBid}, 131000, basisAsk, false},
-		{"a short's loss at its stop, at the estimated bid", short, 131990, 132660,
-			bidAsk{bid: px(132630), ask: px(132660), estimated: basisBid}, 132630, basisBid, true},
-		{"a short's gain at the open, both sides observed", short, 131990, 131000,
-			bidAsk{bid: px(130970), ask: px(131000)}, 131000, basisAsk, false},
+		{"a long's gain inside the bar, at the estimated ask", "USDCAD", long, 132010, 133000,
+			q(133000, 133020, basisAsk), 133020, basisAsk, true},
+		{"a long's loss at its stop, at the observed bid", "USDCAD", long, 132010, 131500,
+			q(131500, 131520, basisAsk), 131500, basisBid, false},
+		{"a long's loss at the open, both sides observed", "USDCAD", long, 132010, 131000,
+			q(131000, 131150, ""), 131000, basisBid, false},
+		{"a short's gain inside the bar, at the observed ask", "USDCAD", short, 131990, 131000,
+			q(130980, 131000, basisBid), 131000, basisAsk, false},
+		{"a short's loss at its stop, at the estimated bid", "USDCAD", short, 131990, 132660,
+			q(132630, 132660, basisBid), 132630, basisBid, true},
+		{"a short's gain at the open, both sides observed", "USDCAD", short, 131990, 131000,
+			q(130970, 131000, ""), 131000, basisAsk, false},
+		{"a USDCHF long's gain inside the bar, at the estimated ask", "USDCHF", long, 90010, 90900,
+			q(90900, 90920, basisAsk), 90920, basisAsk, true},
+		{"a USDCHF long's loss at its stop", "USDCHF", long, 90010, 89550,
+			q(89550, 89570, basisAsk), 89550, basisBid, false},
+		{"a USDCHF short's loss at its stop, at the estimated bid", "USDCHF", short, 89990, 90450,
+			q(90420, 90450, basisBid), 90420, basisBid, true},
+		{"a USDCHF short's gain at the open", "USDCHF", short, 89990, 89100,
+			q(89080, 89100, ""), 89100, basisAsk, false},
+		{"a USDJPY long's gain inside the bar, at the estimated ask", "USDJPY", long, 15001500, 15100000,
+			q(15100000, 15101800, basisAsk), 15101800, basisAsk, true},
+		{"a USDJPY long's loss at its stop", "USDJPY", long, 15001500, 14925000,
+			q(14925000, 14926800, basisAsk), 14925000, basisBid, false},
+		{"a USDJPY long's gapped loss at the open", "USDJPY", long, 15001500, 14850000,
+			q(14850000, 14860000, ""), 14850000, basisBid, false},
+		{"a USDJPY short's loss at its stop, at the estimated bid", "USDJPY", short, 14998500, 15075000,
+			q(15073200, 15075000, basisBid), 15073200, basisBid, true},
+		{"a USDJPY short's gain at the open", "USDJPY", short, 14998500, 14900000,
+			q(14898200, 14900000, ""), 14900000, basisAsk, false},
+		{"a USDJPY long's gain at 76 yen", "USDJPY", long, 7612300, 7700100,
+			q(7700100, 7701200, basisAsk), 7701200, basisAsk, true},
+		{"a USDJPY short's loss at 160 yen", "USDJPY", short, 15998500, 16070900,
+			q(16068100, 16070900, basisBid), 16068100, basisBid, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newAccount("a", usd(10000), boundedMarkets())
-			a.positions["USDCAD"] = &position{instrument: "USDCAD", direction: tc.d, units: qty(24351),
+			a.positions[tc.key] = &position{instrument: tc.key, direction: tc.d, units: qty(24351),
 				entryPrice: px(tc.entry), markPrice: px(tc.entry), markQuote: tc.q, plannedRisk: usd(100)}
-			o := &order{accountID: "a", instrument: "USDCAD", action: close, orderType: marketOrder, fillQuote: tc.q}
+			o := &order{accountID: "a", instrument: tc.key, action: close, orderType: marketOrder, fillQuote: tc.q}
 
 			require.NoError(t, a.applyFill(o, px(tc.exit), testStart, noOthers()))
 
 			dist, up, err := priceDiff(px(tc.exit), px(tc.entry))
 			require.NoError(t, err)
-			cad := must1(dist.MulQuantity(qty(24351), cadCurrency))
+			quoted := must1(dist.MulQuantity(qty(24351), a.market(tc.key).quote))
 			want := cadToUSD(qty(24351), dist, px(tc.rate))
 			if up != (tc.d == long) {
-				cad, want = mneg(cad), mneg(want)
+				quoted, want = mneg(quoted), mneg(want)
 			}
-			assert.Equal(t, conversion{quoteAmount: cad, amount: want, rate: px(tc.rate), side: tc.side, estimated: tc.estimated}, o.conversion)
+			assert.Equal(t, conversion{quoteAmount: quoted, amount: want, rate: px(tc.rate), side: tc.side, estimated: tc.estimated}, o.conversion)
 			assert.Equal(t, madd(usd(10000), want), a.balance)
 			require.Len(t, a.trades, 1)
 			assert.Equal(t, want, a.trades[0].pnl)
@@ -2096,6 +2160,53 @@ func TestAccount_ApplyFill_AWiderEntrySpreadCannotRiskMoreThanTheBound(t *testin
 			require.ErrorIs(t, err, errRiskOverBound)
 			assert.True(t, isRejection(err))
 			assert.Contains(t, err.Error(), "100.07581501")
+			assert.Empty(t, a.positions)
+		})
+	}
+}
+
+// The same ceiling for USDCHF and USDJPY (#775): a short sized at the bid less the
+// buffer, filled at its bound, is rejected when the spread its fill observed
+// lowers the rate below the bound and so raises its risk at the fill above its
+// risk at the bound, and admitted when the spread is the allowance. USDJPY is in
+// yen: a 0.03 buffer, a 0.10 allowance and a 0.40 spread.
+func TestAccount_ApplyFill_TheRiskAtTheBoundIsACeilingForUSDCHFAndUSDJPY(t *testing.T) {
+	captureLogs(t)
+	for _, tc := range []struct {
+		name                  string
+		key                   string
+		bid, bound, stop, ask int64
+		admitted              bool
+	}{
+		{"USDCHF with a 40-pip spread", "USDCHF", 90040, 90000, 90300, 90400, false},
+		{"USDCHF with the 15-pip allowance's spread", "USDCHF", 90040, 90000, 90300, 90150, true},
+		{"USDJPY with a 40-pip spread", "USDJPY", 15004000, 15001000, 15030000, 15041000, false},
+		{"USDJPY with the 10-pip allowance's spread", "USDJPY", 15004000, 15001000, 15030000, 15011000, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAccount("a", usd(10000), boundedMarkets())
+			o := usdBaseOpen(tc.key, short, tc.bid, tc.stop)
+			require.NoError(t, a.size(o, noOthers()))
+			require.Equal(t, px(tc.bound), o.priceBound)
+			require.Equal(t, px(tc.bound), o.risk.rate, "sized at the bound")
+			dist := must1(px(tc.stop).Sub(px(tc.bound)))
+			require.Equal(t, cadToUSD(o.units, dist, px(tc.bound)), o.risk.atBound)
+			o.fillQuote = bidAsk{bid: px(tc.bound), ask: px(tc.ask)}
+
+			err := a.applyFill(o, px(tc.bound), testStart, noOthers())
+
+			rate := num.Min(px(tc.bound), must1(px(tc.stop).Sub(num.Max(*a.market(tc.key).rules.stopSpreadAllowance, must1(px(tc.ask).Sub(px(tc.bound)))))))
+			atFill := cadToUSD(o.units, dist, rate)
+			if tc.admitted {
+				require.NoError(t, err)
+				assert.Equal(t, o.risk.atBound, o.risk.atFill)
+				assert.Equal(t, atFill, o.risk.atFill)
+				assert.Contains(t, a.positions, tc.key)
+				return
+			}
+			require.Greater(t, must1(atFill.Cmp(o.risk.atBound)), 0, "the reference risks more than the bound")
+			require.ErrorIs(t, err, errRiskOverBound)
+			assert.True(t, isRejection(err))
 			assert.Empty(t, a.positions)
 		})
 	}

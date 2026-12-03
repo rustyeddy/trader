@@ -278,8 +278,8 @@ instant is absent, never carried forward.
 
 The strategy and account are fixed, the ones the EMAX scenarios use: EMAX (windows 2
 and 4, a 1% stop) on each instrument and a 10,000 USD account. The engine trades the
-instruments it has a market for (AUDUSD, EURUSD, GBPUSD, NZDUSD and USDCAD today); another
-instrument is refused with an error naming it.
+instruments it has a market for (AUDUSD, EURUSD, GBPUSD, NZDUSD, USDCAD, USDCHF and
+USDJPY today); another instrument is refused with an error naming it.
 
 AUDUSD (#770) is a research market, quoted in USD like the other two, so its profit and
 loss need no conversion. Select it by name; nothing selects it for you:
@@ -314,6 +314,21 @@ trader backtest --data-root /srv/data --instrument USDCAD --interval h1 \
 
 Its canonical H1 data for 2015-2018 and 2025 audits clean, and every bar has a bid and an
 ask, which a USDCAD run requires.
+
+USDCHF and USDJPY (#775) are converted the same way, from their own quotes:
+
+```sh
+trader backtest --data-root /srv/data --instrument USDCHF --interval h1 \
+    --from 2018-01-01 --to 2018-04-01
+trader backtest --data-root /srv/data --instrument USDJPY --interval h1 \
+    --from 2018-01-01 --to 2018-04-01
+```
+
+USDJPY quotes to three decimals: its tick is 0.001 and its pip 0.01, so its prices,
+stops, entry buffer (0.03, 3 pips) and stop spread allowance (0.10, 10 pips) are in yen
+at that scale. A strategy's stop for USDJPY must be a whole number of 0.001 ticks; a
+five-decimal stop is refused (see [Ticks](#ticks)). Their canonical H1 data for
+2010-2018 and 2025 audits clean, and every bar has a bid and an ask.
 
 Indicators are prefilled: the bars of the UTC month before `--from`, when they can be
 loaded, only warm the strategy up (they are not traded and not counted). A missing
@@ -388,7 +403,11 @@ and currency are the summary's `initial_balance`.
     {"instrument": "NZDUSD", "margin_rate": "0.05", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0004",
      "quote_currency": "USD", "conversion": "none"},
     {"instrument": "USDCAD", "margin_rate": "0.02", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0004",
-     "quote_currency": "CAD", "conversion": "inverse_own_quotes", "stop_spread_allowance": "0.0015"}
+     "quote_currency": "CAD", "conversion": "inverse_own_quotes", "stop_spread_allowance": "0.0015"},
+    {"instrument": "USDCHF", "margin_rate": "0.02", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0004",
+     "quote_currency": "CHF", "conversion": "inverse_own_quotes", "stop_spread_allowance": "0.0015"},
+    {"instrument": "USDJPY", "margin_rate": "0.02", "min_units": "1", "unit_step": "1", "entry_buffer": "0.03",
+     "quote_currency": "JPY", "conversion": "inverse_own_quotes", "stop_spread_allowance": "0.1"}
   ]
 }
 ```
@@ -405,21 +424,21 @@ and currency are the summary's `initial_balance`.
 | `margin_closeout_level` | equity as a fraction of margin in use below which positions are liquidated; absent if the broker decides that by a custom policy |
 | `entry_policy` | `price_bound`: entries are sized and limited as in [Entry price bound](#entry-price-bound); `custom`: a market bypasses it, which only the engine's own tests do. Absent from runs made before the bound existed, which had none |
 | `fill_price_policy` | `trading_side`: on bars with both a bid and an ask, every order trades on its side, a buy on the ask and a sell on the bid, as in [Fill prices](#fill-prices). Absent from runs made before it was recorded. Runs between #750 and #761 recorded `exit_price_policy` `exit_side` instead (only stops and targets on their side, everything else on the mid); older runs traded everything on the mid |
-| `instruments[].entry_buffer` | price distance a market or stop entry may fill past its sizing price (`"0.0002"` is 2 pips of EURUSD); `"0"` allows none. Absent means unset: such entries are refused |
+| `instruments[].entry_buffer` | price distance a market or stop entry may fill past its sizing price, in the instrument's own price units (`"0.0002"` is 2 pips of EURUSD, `"0.03"` 3 pips of USDJPY); `"0"` allows none. Absent means unset: such entries are refused |
 | `instruments` | every market the engine could size an order for, which can be more than the run asked for, in key order |
 | `instruments[].margin_rate` | fraction of notional held as margin |
 | `instruments[].min_units`, `unit_step` | smallest size of an open, and the step a size is rounded down to |
 | `instruments[].max_units` | largest size of one order; absent when there is no limit |
 | `conversion_policy` | `inverse_own_quotes_side`: amounts in another currency than the account's are converted as in [Currency conversion](#currency-conversion). Absent from runs made before it was recorded |
 | `instruments[].quote_currency`, `conversion` | the currency the instrument's prices and profit are in, and how the account values them: `none` (quoted in the account currency) or `inverse_own_quotes` (a pair whose base is the account currency, converted at its own quotes). Absent from runs made before they were recorded |
-| `instruments[].stop_spread_allowance` | for a converted market, the spread a short's stop is assumed to fill with when its planned loss is converted (`"0.0015"` is 15 pips); absent for the others |
+| `instruments[].stop_spread_allowance` | for a converted market, the spread a short's stop is assumed to fill with when its planned loss is converted, in its own price units (`"0.0015"` is 15 pips of USDCAD, `"0.1"` 10 pips of USDJPY); absent for the others |
 
 To read the settings an instrument traded under, find its entry in `instruments` by
-`instrument`, never by position. Runs made since NZDUSD was added (#775) list five
-markets, NZDUSD between GBPUSD and USDCAD; runs since USDCAD (#771) four; runs since
-AUDUSD (#770) three; earlier runs list EURUSD and GBPUSD only. The entries of the
-USD-quoted markets gained only `quote_currency` and `conversion`, and a run without
-USDCAD or NZDUSD trades exactly as before.
+`instrument`, never by position. Runs made since USDCHF and USDJPY were added (#775)
+list seven markets; runs since NZDUSD (#775) five, NZDUSD between GBPUSD and USDCAD;
+runs since USDCAD (#771) four; runs since AUDUSD (#770) three; earlier runs list EURUSD
+and GBPUSD only. The entries of the USD-quoted markets gained only `quote_currency` and
+`conversion`, and a run without a converted market trades exactly as before.
 
 There is no limit on correlated or shared-currency exposure, and no risk policy version
 or settings hash: Trader has none of these. A strategy's own parameters, such as its stop distance, are not
@@ -547,7 +566,7 @@ budget at its stop. Every open therefore has a **price bound**:
 - The buffer is per instrument: EURUSD 2 pips and GBPUSD 3 pips (#754), AUDUSD 3 pips
   (#770), USDCAD 4 pips (#771), NZDUSD 4 pips (#775; calibrated on 2015-2018, the years of
   the WFA-03 test windows, so a strategy test over those dates uses an execution setting
-  informed by them). Each covers about 99% of hourly bar-to-bar moves, but not weekend gaps (half of
+  informed by them), USDCHF 4 pips and USDJPY 3 pips, 0.03 (#775). Each covers about 99% of hourly bar-to-bar moves, but not weekend gaps (half of
   weekly opens move more than 5 pips), so **an entry that fills across a weekend gap is usually rejected** as a missed
   trade. That is a deliberate choice: a buffer wide enough for weekends would shrink every
   position by about a third. An instrument with no buffer refuses its market and stop
@@ -617,7 +636,9 @@ no conversion. USDCAD is quoted in CAD: a price is CAD per USD, a stop distance 
 profit or loss are in CAD. It is valued from its own quotes (ADR-096, #771), so a run
 needs no second series: one CAD is 1/USDCAD USD, and **USD = CAD / USDCAD**. Each CAD
 amount is converted when it arises, once, on the side that gives the account less. The
-account never holds CAD.
+account never holds CAD. USDCHF and USDJPY (#775) follow the same rules in CHF and JPY,
+with USD = CHF / USDCHF and USD = JPY / USDJPY; below, read CAD as the pair's quote
+currency.
 
 | Amount | Converted at |
 |---|---|
@@ -625,7 +646,7 @@ account never holds CAD.
 | a gain (realized or unrealized) | the ask at that moment |
 | a loss (realized or unrealized) | the bid at that moment |
 | a long's planned loss (`planned_risk`, `risk_at_bound`, `risk_at_fill`, the risk of a held position) | its stop: the stop sells at the bid at that price |
-| a short's planned loss at sizing | the lower of the price bound (the sizing bid less the entry buffer) and the stop less the stop spread allowance, 15 pips |
+| a short's planned loss at sizing | the lower of the price bound (the sizing bid less the entry buffer) and the stop less the stop spread allowance: 15 pips for USDCAD and USDCHF, 10 pips (0.10) for USDJPY |
 | a short's `risk_at_fill` | the lower of the entry bid and the stop less the allowance, or less the fill's own opening spread when that is wider. A fill whose `risk_at_fill` is then above its `risk_at_bound` is rejected (`risk at the fill over the risk at the bound`), as a fill past the bound is |
 | a held short's risk | the lower of the latest bid and the stop less the allowance |
 
@@ -642,10 +663,10 @@ Which quote, when:
 - **A mark**: the price stays the mid close; the profit or loss is converted at the
   closing bid (a loss) or ask (a gain). `account.jsonl` lists the quotes as `quotes`.
 
-Every USDCAD bar must have a bid and an ask, positive, with the ask not below the bid; a
-bar without them stops the run with an error (`no conversion quote`): the mid is never
-used instead, and no rate is made up or carried over. A frame with no USDCAD bar leaves a
-USDCAD position at its last mark and quotes, listed in `stale`.
+Every bar of a converted market must have a bid and an ask, positive, with the ask not
+below the bid; a bar without them stops the run with an error (`no conversion quote`):
+the mid is never used instead, and no rate is made up or carried over. A frame with no
+bar for the pair leaves its position at its last mark and quotes, listed in `stale`.
 
 Each conversion is one division at 1e-8, ties to even (ADR-087). Sizing converts the risk
 budget into CAD at the planned-loss rate, divides it by the distance, rounds the units
@@ -657,6 +678,14 @@ risk 131.4954 CAD / 1.315 = 99.99650190 USD at the bound. Filled at 1.32010 and 
 1.31500 on the bid, it loses 124.1901 CAD / 1.31500 = 94.44114068 USD; had the bid gapped
 to 1.31000, 245.9451 CAD / 1.31000 = 187.74435115 USD.
 
+The same in yen: a USDJPY long decided at an ask close of 150.000 with its stop at
+149.250 and the 0.03 buffer: 100 x 149.25 / 0.78 = 19,134.6, so 19,134 units, which risk
+14,924.52 JPY / 149.25 = 99.99678392 USD at the bound. Filled at 150.010 and stopped at
+149.250 on the bid, it loses 14,541.84 JPY / 149.25 = 97.43276382 USD; had the bid gapped
+to 149.000, 19,325.34 JPY / 149.000 = 129.70026846 USD. Yen amounts are about a hundred
+times larger in number than CAD ones, but the conversion is the same single rounding,
+so each USD amount is within 0.5e-8 USD of the exact quotient at any rate.
+
 A short's stop fills on the ask, and its loss is converted at the bid then. A stop that
 fills exactly at its trigger with an opening spread wider than the allowance can lose a
 little more than `risk_at_bound` (a spread overrun, not a gap); `excess_loss` shows it,
@@ -664,7 +693,7 @@ and the stop and fill prices tell it from a gap. With stops of 50 pips or more, 
 bound is the lower rate and this cannot happen on the data seen so far.
 
 To recompute a close from its `filled` line: `pnl_quote` is units x (exit fill - entry
-fill) for a long, (entry - exit) for a short, in CAD, and `pnl` is `pnl_quote` /
+fill) for a long, (entry - exit) for a short, in the quote currency (CAD, CHF or JPY), and `pnl` is `pnl_quote` /
 `conversion_rate`, rounded to 1e-8. Commission, financing and OANDA's currency
 conversion charge are not modelled.
 
@@ -673,7 +702,9 @@ conversion charge are not modelled.
 A bar is an observation: its prices are kept exactly as the data has them, and a mid
 between two ticks (bid and ask an odd number of ticks apart) is a normal price. An
 order is not: what it is sized and filled at must be a price the market can trade, a
-whole number of its ticks. One rule rounds every such price, **against the order**: a
+whole number of its ticks. The tick is the instrument's own: 0.00001 for the
+five-decimal pairs and 0.001 for USDJPY, whose OANDA quotes have three decimals (#775).
+One rule rounds every such price, **against the order**: a
 buy rounds up and a sell rounds down, so rounding never makes a fill better than the
 bar it came from (#750).
 
@@ -744,7 +775,7 @@ missing). Three files are enough to read a run:
   bar then. An open position whose instrument has none is not marked again, and its
   instrument is listed in `stale` (omitted when empty), so an unchanged value is told
   from a fresh one; no mark is made up. `quotes` names, for each open position of a
-  converted market such as USDCAD, the bid and ask its profit or loss was last
+  converted market such as USDCAD, USDCHF or USDJPY, the bid and ask its profit or loss was last
   converted at (omitted when there is none; see
   [Currency conversion](#currency-conversion)).
 

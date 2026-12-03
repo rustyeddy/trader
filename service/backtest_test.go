@@ -219,17 +219,17 @@ func TestRunBacktest_RefusesWhatCannotBeRun(t *testing.T) {
 
 func TestRunBacktest_AnInstrumentTheEngineHasNoMarketForIsRefusedByTheEngine(t *testing.T) {
 	storetest.Root(t)
-	month(t, "USDJPY", time.January, 14000000, wave...)
-	buildCanonical(t, janToMar("USDJPY"))
+	month(t, "EURJPY", time.January, 14000000, wave...)
+	buildCanonical(t, janToMar("EURJPY"))
 
-	res, err := RunBacktest(context.Background(), nil, backtestReq(t, "USDJPY"))
+	res, err := RunBacktest(context.Background(), nil, backtestReq(t, "EURJPY"))
 
 	require.Error(t, err)
 	if res != nil { // a run that failed after it was made comes back with its RunID, never a result
 		assert.Nil(t, res.Result)
 	}
-	assert.Contains(t, err.Error(), "USDJPY")
-	assert.Contains(t, err.Error(), "oanda USDJPY h1")
+	assert.Contains(t, err.Error(), "EURJPY")
+	assert.Contains(t, err.Error(), "oanda EURJPY h1")
 }
 
 func TestRunBacktest_ACancelledContextStopsTheRun(t *testing.T) {
@@ -455,7 +455,7 @@ func TestRunBacktest_JournalsTheRunInADirectoryNamedByItsRunID(t *testing.T) {
 	assert.Equal(t, "0.01", settings["risk_per_trade"], "run.json says what sized the orders")
 	assert.Equal(t, "0.5", settings["margin_closeout_level"])
 	assert.Equal(t, map[string]any{"amount": "50000000", "currency": "USD"}, settings["max_order_notional"])
-	assert.Len(t, settings["instruments"], 5, "every market in the catalog: AUDUSD, EURUSD, GBPUSD, NZDUSD, USDCAD")
+	assert.Len(t, settings["instruments"], 7, "every market in the catalog: AUDUSD, EURUSD, GBPUSD, NZDUSD, USDCAD, USDCHF, USDJPY")
 	var submitted float64
 	for _, e := range run.events {
 		if e["state"] == "submitted" {

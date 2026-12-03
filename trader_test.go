@@ -1192,7 +1192,7 @@ func (s *fixedAnswer) onBars(context.Context, []marketdata.Bar) ([]*order, error
 func TestTrader_OnFrame_AnUnknownInstrumentIsStillAnError(t *testing.T) {
 	captureLogs(t)
 	o := marketOpen(long, 110000, 109450)
-	o.instrument, o.Time = "USDJPY", testStart
+	o.instrument, o.Time = "EURJPY", testStart
 	tr := newTestTraderWithBalance(usd(10000))
 	tr.strategy = &fixedAnswer{o}
 

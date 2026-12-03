@@ -349,7 +349,8 @@ func round8(r *big.Rat) string {
 func usdOf(r *big.Rat) num.Money { return num.MustParseMoney(round8(r), usdCurrency) }
 
 // cadToUSD is units x dist (CAD) divided by rate, rounded once: the reference
-// for a converted loss or gain.
+// for a converted loss or gain. Nothing in it is CAD's: it is the reference for
+// CHF and JPY too.
 func cadToUSD(units num.Quantity, dist, rate num.Price) num.Money {
 	cad := new(big.Rat).Mul(ratQ(units), ratP(dist))
 	return usdOf(cad.Quo(cad, ratP(rate)))
@@ -359,9 +360,15 @@ func cadToUSD(units num.Quantity, dist, rate num.Price) num.Money {
 // points), its ask the bid plus openSpread at the open and plus spread at the
 // high, low and close, and its mid their midpoint.
 func cadBar(d int, bid [4]int64, openSpread, spread int64) marketdata.Bar {
+	return quotedBar("USDCAD", d, bid, openSpread, spread)
+}
+
+// quotedBar is cadBar for any instrument. Points are 1e-5 whatever the pair's
+// tick: a USDJPY price of 150.123 is 15012300.
+func quotedBar(instrument string, d int, bid [4]int64, openSpread, spread int64) marketdata.Bar {
 	b := marketdata.OHLC{Open: px(bid[0]), High: px(bid[1]), Low: px(bid[2]), Close: px(bid[3])}
 	a := marketdata.OHLC{Open: px(bid[0] + openSpread), High: px(bid[1] + spread), Low: px(bid[2] + spread), Close: px(bid[3] + spread)}
 	mid := func(x, y num.Price) num.Price { return must1(must1(x.Add(y)).MulRate(num.Half)) }
 	m := marketdata.OHLC{Open: mid(b.Open, a.Open), High: mid(b.High, a.High), Low: mid(b.Low, a.Low), Close: mid(b.Close, a.Close)}
-	return daily(marketdata.Bar{Instrument: "USDCAD", Time: testStart.AddDate(0, 0, d), Bid: b, Ask: a, Mid: m})
+	return daily(marketdata.Bar{Instrument: instrument, Time: testStart.AddDate(0, 0, d), Bid: b, Ask: a, Mid: m})
 }
