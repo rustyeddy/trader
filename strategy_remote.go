@@ -114,7 +114,8 @@ func orderTime(instrument string, bars []marketdata.Bar) time.Time {
 
 // toOrder maps one request onto an order and validates it. It sets only what the
 // worker may say: the trader stamps the account and decision time, and the
-// broker the id, size and state.
+// broker the id, size and state. An amend with a take profit is refused here:
+// a worker amends the stop and the trail, not the target.
 func toOrder(q remotestrat.Order, at time.Time) (*order, error) {
 	act, err := parseAction(q.Action)
 	if err != nil {
@@ -127,6 +128,11 @@ func toOrder(q remotestrat.Order, at time.Time) (*order, error) {
 	typ, err := parseOrderType(q.Type)
 	if err != nil {
 		return nil, err
+	}
+	// A worker's amend is about the protective stop only (#776); the engine's
+	// target amend is not part of the protocol.
+	if act == amend && !q.TakeProfit.IsZero() {
+		return nil, fmt.Errorf("%w: a worker's amend carries no take profit; it moves the stop or the trail", errInvalidOrder)
 	}
 	o := &order{
 		instrument: q.Instrument,

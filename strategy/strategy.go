@@ -48,11 +48,11 @@
 //	            "price":"1.10000","stop_loss":"1.09000","trail":"0.00800"}]}
 //	{"orders":[{"instrument":"EURUSD","action":"amend","stop_loss":"1.09500"}]}
 //
-// Trail and amend need a Trader server that has them: the first release after
-// v0.6.0. An older server refuses "trail" as a field it does not define and
-// "amend" as an unsupported action, and the run fails on that answer with none of
-// its orders processed, so such a request is never silently dropped. A request
-// without them means what it always did.
+// Trader v0.6.0 and earlier do not support trail or amend: they refuse "trail"
+// as a field they do not define and "amend" as an unsupported action, and the run
+// fails on that answer with none of its orders processed, so such a request is
+// never silently dropped. A server that contains #776 (any release after v0.6.0)
+// supports both. A request without them means what it always did on any server.
 //
 // The run ends with a last message from Trader, after which it closes the
 // connection (see Result):
@@ -179,17 +179,23 @@ type ordersMessage struct {
 // units, nor name an id, account, state or fill; such a field is refused.
 //
 // Prices are decimal strings. Action and Direction use the trader's own words.
-// Every price, and a trail, is in the instrument's price units and must be a
-// whole number of its ticks: an off-tick one is an invalid order, refused rather
-// than rounded, and like any invalid order it fails the run.
+// Prices and trails are in the instrument's price units. A protective level
+// (StopLoss, TakeProfit), a Trail and the trigger Price of a limit or stop order
+// must be a whole number of the instrument's ticks: an off-tick one is an invalid
+// order, refused rather than rounded, and like any invalid order it fails the
+// run. The Price of a market open is the exception: it is only a reference, which
+// Trader replaces with the decision close rounded to a tick (see Price), so it
+// may be off-tick.
 //
 // # Amend
 //
 // An amend changes the protective exits of the position the strategy holds in
-// Instrument, which the broker keeps and executes. It carries a new StopLoss,
-// Trail or TakeProfit, or more than one, and no Direction, Price or Type other
-// than market: it names levels, it does not trade. The trader only ever tightens
-// the stop, because it sized the position from it:
+// Instrument, which the broker keeps and executes. It carries a new StopLoss, a
+// new Trail, or both, and no Direction, Price, TakeProfit or Type other than
+// market: it names the stop, it does not trade. A worker cannot set or move a
+// target with an amend; an amend with TakeProfit is an invalid order and fails the
+// run. The trader only ever tightens the stop, because it sized the position from
+// it:
 //
 //   - StopLoss moves the stop toward the market: a long's only up, a short's only
 //     down. It must also be on the losing side of the position's latest mark (the
@@ -197,9 +203,8 @@ type ordersMessage struct {
 //     already have triggered.
 //   - Trail makes the stop trail, or a trailing stop trail closer: it must be
 //     shorter than the stop's present trail. A fixed stop given a trail keeps its
-//     level and starts to trail.
-//   - TakeProfit sets or moves the target anywhere on the winning side of the
-//     latest mark.
+//     level and starts to trail. A zero or omitted Trail leaves the stop's trail
+//     as it is: an amend cannot turn trailing off.
 //
 // All of an amend's changes are checked before any is made: a refused amend
 // changes nothing. An amend decided on a group is in force from the next group's
@@ -215,11 +220,14 @@ type ordersMessage struct {
 // nothing was executed, and the event has no Units or Price), or Rejected, with
 // the Reason, when it is refused: there is no position (it never filled, or a
 // stop, target, close or closeout has ended it), the stop or trail would not
-// tighten, or the level is on the wrong side of the mark. After Filled the stop is
-// at the requested StopLoss and keeps the requested Trail; after Rejected it is as
-// it was. A trailing stop then moves with the market without an event, only
-// toward profit, so the last applied level is the least it can be. The exit is
-// reported as a Filled event with Cause "stop loss" or "take profit".
+// tighten, or the level is on the wrong side of the mark. Filled says the
+// requested StopLoss and Trail were applied when the amend was processed, on the
+// group it was decided on; after Rejected the stop is as it was. By the time the
+// event arrives with the next group, a trailing stop may have tightened the stop
+// further, or the stop may have filled (reported in the same events). A trailing
+// stop's moves have no event of their own; they only go toward profit, so the
+// last applied level is the least the stop can be. The exit is reported as a
+// Filled event with Cause "stop loss" or "take profit".
 type Order struct {
 	Instrument string `json:"instrument"`
 	Action     string `json:"action"`              // Action is "open", "add", "close", "reduce" or "amend".
@@ -247,10 +255,17 @@ type Order struct {
 	// on a quoted bar), rounded to a tick away from the market, and never back. A
 	// bar's executions use the level from before the bar, so a bar cannot both move
 	// a stop and hit the moved level. An open's stop starts at StopLoss and trails
-	// from the bar the open fills on. Zero, the default, is a fixed stop. Trader
-	// sizes from StopLoss alone; the trail never changes the size. A stop from an
-	// ATR, a Chandelier or any other indicator is the strategy's to work out and
-	// send as an amend's StopLoss.
+	// from the bar the open fills on. On an open, zero (the default) is a fixed
+	// stop; on an amend, zero leaves the trail as it is. Trader sizes from
+	// StopLoss alone; the trail never changes the size. A stop from an ATR, a
+	// Chandelier or any other indicator is the strategy's to work out and send as
+	// an amend's StopLoss.
+	//
+	// The simulator knows a bar's range, not its path, so a limit or stop entry
+	// that fills inside a bar trails from that whole bar's high (a long) or low (a
+	// short), even if the extreme came before the fill. That is an approximation:
+	// it can start the trail tighter than a real broker would. A market entry fills
+	// at the bar's open, before any of its range.
 	Trail num.Price `json:"trail,omitzero"`
 	// Ref is the worker's own label for the order. The trader echoes it on the
 	// order's events so the worker can tell which request an event is about. It

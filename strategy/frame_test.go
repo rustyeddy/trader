@@ -90,3 +90,19 @@ func TestEvent_WireForm(t *testing.T) {
 		{"time":"2010-01-06T00:00:00Z","kind":"filled","id":"sim-2","instrument":"EURUSD","action":"close","direction":"long","units":"1000","price":"1.09","cause":"stop loss"}]}`,
 		buf.String()[4:], "empty fields are left out; prices and sizes are decimal strings")
 }
+
+// "trail":"0" on the wire is the zero Trail, the same request as no trail: on an
+// amend it leaves the stop's trail as it is.
+func TestOrder_ZeroTrailIsNoTrail(t *testing.T) {
+	read := func(body string) ordersMessage {
+		var v ordersMessage
+		frame := append(binary.BigEndian.AppendUint32(nil, uint32(len(body))), body...)
+		require.NoError(t, readMessage(bytes.NewReader(frame), &v))
+		return v
+	}
+	withZero := read(`{"orders":[{"instrument":"EURUSD","action":"amend","stop_loss":"1.09900","trail":"0"}]}`)
+	without := read(`{"orders":[{"instrument":"EURUSD","action":"amend","stop_loss":"1.09900"}]}`)
+	require.Len(t, withZero.Orders, 1)
+	assert.True(t, withZero.Orders[0].Trail.IsZero())
+	assert.Equal(t, without, withZero)
+}

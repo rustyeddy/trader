@@ -74,13 +74,18 @@ func TestToOrder(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, px(500), o.trail)
 	})
-	t.Run("an amend maps its stop, trail and target and nothing else", func(t *testing.T) {
-		o, err := toOrder(remotestrat.Order{Instrument: "EURUSD", Action: "amend", StopLoss: px(109500), Trail: px(300), TakeProfit: px(112000)}, at)
+	t.Run("an amend maps its stop and trail and nothing else", func(t *testing.T) {
+		o, err := toOrder(remotestrat.Order{Instrument: "EURUSD", Action: "amend", StopLoss: px(109500), Trail: px(300)}, at)
 		require.NoError(t, err)
 		assert.Equal(t, &order{
 			instrument: "EURUSD", action: amend, orderType: marketOrder,
-			stopLoss: px(109500), trail: px(300), takeProfit: px(112000), Time: at,
+			stopLoss: px(109500), trail: px(300), Time: at,
 		}, o)
+	})
+	t.Run("an amend with a take profit is refused", func(t *testing.T) {
+		_, err := toOrder(remotestrat.Order{Instrument: "EURUSD", Action: "amend", StopLoss: px(109500), TakeProfit: px(112000)}, at)
+		require.ErrorIs(t, err, errInvalidOrder)
+		assert.ErrorContains(t, err, "carries no take profit")
 	})
 	t.Run("a close needs no direction, price or stop", func(t *testing.T) {
 		o, err := toOrder(remotestrat.Order{Instrument: "EURUSD", Action: "close"}, at)
@@ -509,6 +514,8 @@ func TestRemoteStrategy_InvalidAmendFailsTheRun(t *testing.T) {
 		{"nothing to change", remotestrat.Order{Instrument: "EURUSD", Action: "amend"}, "amend requires a new stop loss, take profit or trail"},
 		{"a limit type", remotestrat.Order{Instrument: "EURUSD", Action: "amend", Type: "limit", StopLoss: px(109900)}, "a limit order can only open"},
 		{"a trail on a close", remotestrat.Order{Instrument: "EURUSD", Action: "close", Trail: px(200)}, "only an open or an amend carries one"},
+		{"a take profit", remotestrat.Order{Instrument: "EURUSD", Action: "amend", TakeProfit: px(112000)}, "a worker's amend carries no take profit"},
+		{"a take profit with a stop", remotestrat.Order{Instrument: "EURUSD", Action: "amend", StopLoss: px(109900), TakeProfit: px(112000)}, "a worker's amend carries no take profit"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -521,6 +528,42 @@ func TestRemoteStrategy_InvalidAmendFailsTheRun(t *testing.T) {
 			for _, s := range stopHistory(lines) {
 				assert.NotContains(t, s, "amended", "the stop is left as it was")
 			}
+		})
+	}
+}
+
+// On an amend a zero trail is no change, not a fixed stop: an amend that tightens
+// the stop with a zero trail leaves the trail as it was, and the stop goes on
+// trailing from the amended level. "trail":"0" on the wire decodes to this same
+// zero trail (strategy's TestOrder_ZeroTrailIsNoTrail).
+func TestRemoteStrategy_AnAmendWithAZeroTrailKeepsTrailing(t *testing.T) {
+	for _, short := range []mirror{false, true} {
+		t.Run(short.direction(), func(t *testing.T) {
+			m := short
+			by := func(points int64) string { return m.px(points).String() }
+			bars := entryBars(m,
+				[4]int64{110100, 110700, 110000, 110600}, // 3: the stop, amended to 1.09900 on 2, trails 0.005 to 1.10200
+				[4]int64{110600, 110650, 110150, 110200}, // 4: through 1.10200: out there
+			)
+			lines, events, err := runStops(t, bars, map[int][]remotestrat.Order{
+				1: {entry(m)},
+				2: {{Instrument: "EURUSD", Action: "amend", StopLoss: m.px(109900), Trail: num.MustParsePrice("0"), Ref: "tighten"}},
+			})
+			require.NoError(t, err)
+
+			assert.Equal(t, []string{
+				"2: accepted open strategy entry", "2: filled open strategy entry @1.1",
+				"3: accepted amend strategy tighten", "3: filled amend strategy tighten",
+				"4: filled close stop loss  @" + by(110200),
+			}, told(events))
+			assert.Equal(t, []string{
+				"requested",
+				"submitted",
+				"submitted trailed to " + by(109700),
+				"submitted stop amended from " + by(109700) + " to " + by(109900) + " by sim-3",
+				"submitted trailed to " + by(110200),
+				"filled @" + by(110200),
+			}, stopHistory(lines), "no trail amendment: the trail stayed 0.005")
 		})
 	}
 }
