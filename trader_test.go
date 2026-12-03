@@ -650,7 +650,7 @@ func TestRemoteStrategy_BadOrdersFailTheRunAndProcessNone(t *testing.T) {
 		want   string
 	}{
 		{"open without a stop", []remotestrat.Order{{Instrument: "EURUSD", Action: "open", Direction: "long", Price: px(110000)}}, "stop loss"},
-		{"unsupported action", []remotestrat.Order{{Instrument: "EURUSD", Action: "amend", StopLoss: px(109000)}}, `unsupported action "amend"`},
+		{"unsupported action", []remotestrat.Order{{Instrument: "EURUSD", Action: "hedge", StopLoss: px(109000)}}, `unsupported action "hedge"`},
 		{"a bad order after a good one", []remotestrat.Order{valid, {Instrument: "EURUSD", Action: "frobnicate"}}, "requested order 2"},
 	}
 	for _, tt := range tests {

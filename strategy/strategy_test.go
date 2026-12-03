@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/rustyeddy/trader/marketdata"
+	"github.com/rustyeddy/trader/num"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -62,6 +63,13 @@ func TestMessages_WireShape(t *testing.T) {
 		`{"result":{"run_id":"run_X","status":"completed","summary":{"bars":3}}}`: resultMessage{Result: Result{RunID: "run_X", Status: StatusCompleted, Summary: []byte(`{"bars":3}`)}},
 		`{"result":{"run_id":"run_X","status":"failed","error":"boom"}}`:          resultMessage{Result: Result{RunID: "run_X", Status: StatusFailed, Error: "boom"}},
 		`{"bars":[],"events":[]}`: barsMessage{Bars: []marketdata.Bar{}, Events: []Event{}},
+		// An order without a trail is written as before #776: no "trail" key.
+		`{"orders":[{"instrument":"EURUSD","action":"open","direction":"long","price":"1.1","stop_loss":"1.09"}]}`: ordersMessage{Orders: []Order{
+			{Instrument: "EURUSD", Action: "open", Direction: "long", Price: num.MustParsePrice("1.10000"), StopLoss: num.MustParsePrice("1.09000")}}},
+		`{"orders":[{"instrument":"EURUSD","action":"open","direction":"long","price":"1.1","stop_loss":"1.09","trail":"0.008"}]}`: ordersMessage{Orders: []Order{
+			{Instrument: "EURUSD", Action: "open", Direction: "long", Price: num.MustParsePrice("1.10000"), StopLoss: num.MustParsePrice("1.09000"), Trail: num.MustParsePrice("0.00800")}}},
+		`{"orders":[{"instrument":"EURUSD","action":"amend","stop_loss":"1.095"}]}`: ordersMessage{Orders: []Order{
+			{Instrument: "EURUSD", Action: "amend", StopLoss: num.MustParsePrice("1.09500")}}},
 	} {
 		got, err := json.Marshal(v)
 		require.NoError(t, err)

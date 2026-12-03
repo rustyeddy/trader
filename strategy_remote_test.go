@@ -1,7 +1,9 @@
 package trader
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -65,6 +67,21 @@ func TestToOrder(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, marketOrder, o.orderType)
 	})
+	t.Run("an open maps its trail", func(t *testing.T) {
+		q := req
+		q.Trail = px(500)
+		o, err := toOrder(q, at)
+		require.NoError(t, err)
+		assert.Equal(t, px(500), o.trail)
+	})
+	t.Run("an amend maps its stop, trail and target and nothing else", func(t *testing.T) {
+		o, err := toOrder(remotestrat.Order{Instrument: "EURUSD", Action: "amend", StopLoss: px(109500), Trail: px(300), TakeProfit: px(112000)}, at)
+		require.NoError(t, err)
+		assert.Equal(t, &order{
+			instrument: "EURUSD", action: amend, orderType: marketOrder,
+			stopLoss: px(109500), trail: px(300), takeProfit: px(112000), Time: at,
+		}, o)
+	})
 	t.Run("a close needs no direction, price or stop", func(t *testing.T) {
 		o, err := toOrder(remotestrat.Order{Instrument: "EURUSD", Action: "close"}, at)
 		require.NoError(t, err)
@@ -83,7 +100,11 @@ func TestToOrder(t *testing.T) {
 			{"open without a direction", func(q *remotestrat.Order) { q.Direction = "" }, "direction"},
 			{"open without an instrument", func(q *remotestrat.Order) { q.Instrument = "" }, "instrument"},
 			{"close with a direction", func(q *remotestrat.Order) { q.Action, q.StopLoss = "close", num.Price{} }, "direction"},
-			{"unsupported action", func(q *remotestrat.Order) { q.Action = "amend" }, `unsupported action "amend"`},
+			{"unsupported action", func(q *remotestrat.Order) { q.Action = "frobnicate" }, `unsupported action "frobnicate"`},
+			{"amend with a direction", func(q *remotestrat.Order) { q.Action, q.Price = "amend", num.Price{} }, "amend takes no direction"},
+			{"trail on a reduce", func(q *remotestrat.Order) {
+				q.Action, q.Direction, q.StopLoss, q.Trail = "reduce", "", num.Price{}, px(500)
+			}, "only an open or an amend carries one"},
 			{"no action", func(q *remotestrat.Order) { q.Action = "" }, "unsupported action"},
 			{"unknown direction", func(q *remotestrat.Order) { q.Direction = "sideways" }, "unknown direction"},
 			{"unknown type", func(q *remotestrat.Order) { q.Type = "iceberg" }, "unknown order type"},
@@ -190,4 +211,316 @@ func TestRemoteStrategy_Feedback(t *testing.T) {
 	assert.Equal(t, "entry", w.events[1][1].Ref)
 	assert.Empty(t, w.events[1][2].Ref, "the broker's own stop was not the worker's order")
 	assert.Equal(t, "stop loss", w.events[1][2].Cause)
+}
+
+// stopScript is a worker that asks for the orders given for each group (from 1)
+// and ignores what it is told, so a test decides exactly what reaches the trader.
+func stopScript(orders map[int][]remotestrat.Order) workerOpts {
+	return workerOpts{decide: func(n int, _ []marketdata.Bar, _ []remotestrat.Event) ([]remotestrat.Order, error) {
+		return orders[n], nil
+	}}
+}
+
+// stopBars is hourly EURUSD mid bars, one a group, from open, high, low and close
+// in points.
+func stopBars(ohlc ...[4]int64) marketdata.Series {
+	t0 := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
+	s := marketdata.Series{Source: "oanda", Instrument: "EURUSD", Interval: "h1"}
+	for i, p := range ohlc {
+		at := t0.Add(time.Duration(i) * time.Hour)
+		s.Bars = append(s.Bars, marketdata.Bar{
+			Instrument: "EURUSD", Time: at, AvailableAt: at.Add(time.Hour), Volume: 100,
+			Mid: marketdata.OHLC{Open: px(p[0]), High: px(p[1]), Low: px(p[2]), Close: px(p[3])},
+		})
+	}
+	return s
+}
+
+// mirror reflects a long script into the short one about 1.10000: a price p
+// becomes 2.20000 - p, so a bar's high becomes its low, a stop below an entry one
+// above it, and a trail, a distance, stays as it is. long returns the script
+// unchanged.
+type mirror bool
+
+func (short mirror) p(points int64) int64 {
+	if short {
+		return 220000 - points
+	}
+	return points
+}
+
+func (short mirror) px(points int64) num.Price { return px(short.p(points)) }
+
+func (short mirror) bars(ohlc ...[4]int64) marketdata.Series {
+	out := make([][4]int64, len(ohlc))
+	for i, b := range ohlc {
+		out[i] = [4]int64{short.p(b[0]), short.p(b[1]), short.p(b[2]), short.p(b[3])}
+		if short {
+			out[i][1], out[i][2] = out[i][2], out[i][1]
+		}
+	}
+	return stopBars(out...)
+}
+
+func (short mirror) direction() string {
+	if short {
+		return "short"
+	}
+	return "long"
+}
+
+// runStops runs the bars with the scripted worker, journaled, and returns the
+// journal, what the worker was told with each group, and the run's error.
+func runStops(t *testing.T, bars marketdata.Series, orders map[int][]remotestrat.Order) ([]line, [][]remotestrat.Event, error) {
+	t.Helper()
+	captureLogs(t)
+	w := startWorker(t, stopScript(orders))
+	var buf bytes.Buffer
+	_, err := RunSeriesWith(context.Background(), RunOptions{Remote: w.client(), Journal: &buf}, "stops", time.Time{}, bars)
+	w.finish()
+	return readJournal(t, &buf), w.events, err
+}
+
+// told is every event of every group as "group: kind action cause ref", with
+// " @price" for a fill that has one and " (reason)" for a refusal.
+func told(groups [][]remotestrat.Event) []string {
+	var out []string
+	for i, events := range groups {
+		for _, e := range events {
+			s := fmt.Sprintf("%d: %s %s %s %s", i+1, e.Kind, e.Action, e.Cause, e.Ref)
+			if !e.Price.IsZero() {
+				s += " @" + e.Price.String()
+			}
+			if e.Reason != "" {
+				s += " (" + e.Reason + ")"
+			}
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// stopHistory is the protective stop's journal: each line's state and reason, and
+// its fill price when it filled.
+func stopHistory(lines []line) []string {
+	var out []string
+	stop := 0
+	for _, l := range lines {
+		if l.str("cause") == "stop loss" && l.str("state") == "requested" {
+			stop = int(l["order"].(float64))
+		}
+		if stop == 0 || int(l["order"].(float64)) != stop {
+			continue
+		}
+		s := l.str("state")
+		if r := l.str("reason"); r != "" {
+			s += " " + r
+		}
+		if f := l.str("fill_price"); f != "" {
+			s += " @" + f
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// The whole path a worker manages a stop by: an open with a trail, an amend that
+// tightens the stop to a level inside the bar it was decided on, an amend that
+// shortens the trail, and the exit at the level the trail took it to, for a long
+// and its mirror image, a short.
+func TestRemoteStrategy_TrailAndAmendEndToEnd(t *testing.T) {
+	for _, short := range []mirror{false, true} {
+		t.Run(short.direction(), func(t *testing.T) {
+			m := short
+			bars := m.bars(
+				[4]int64{110000, 110050, 109950, 110000}, // 1: the worker opens, stop 1.09000, trail 0.00500
+				[4]int64{110000, 110200, 109850, 110100}, // 2: fills at the open; the stop trails to 1.10200 - 0.00500
+				[4]int64{110100, 110300, 110000, 110200}, // 3: 1.09900, from the amend on 2, holds although 2's low was under it
+				[4]int64{110200, 110600, 110150, 110500}, // 4: the trail, shortened on 3 to 0.00200, takes the stop to 1.10400
+				[4]int64{110450, 110500, 110300, 110350}, // 5: through 1.10400: out at the stop
+				[4]int64{110350, 110400, 110300, 110350}, // 6
+			)
+			lines, events, err := runStops(t, bars, map[int][]remotestrat.Order{
+				1: {{Instrument: "EURUSD", Action: "open", Direction: m.direction(), Price: m.px(110000), StopLoss: m.px(109000), Trail: px(500), Ref: "entry"}},
+				2: {{Instrument: "EURUSD", Action: "amend", StopLoss: m.px(109900), Ref: "tighten"}},
+				3: {{Instrument: "EURUSD", Action: "amend", Trail: px(200), Ref: "trail"}},
+			})
+			require.NoError(t, err)
+
+			// The worker is told every outcome, each with the group after its request.
+			assert.Equal(t, []string{
+				"2: accepted open strategy entry", "2: filled open strategy entry @1.1",
+				"3: accepted amend strategy tighten", "3: filled amend strategy tighten",
+				"4: accepted amend strategy trail", "4: filled amend strategy trail",
+				"5: filled close stop loss  @" + m.px(110400).String(),
+			}, told(events))
+
+			// The journal rebuilds the effective stop at every bar.
+			by := func(points int64) string { return m.px(points).String() }
+			assert.Equal(t, []string{
+				"requested",
+				"submitted",
+				"submitted trailed to " + by(109700),
+				"submitted stop amended from " + by(109700) + " to " + by(109900) + " by sim-3",
+				"submitted trail amended from 0.005 to 0.002 by sim-4",
+				"submitted trailed to " + by(110400),
+				"filled @" + by(110400),
+			}, stopHistory(lines))
+			for _, l := range lines {
+				if l.str("action") == "amend" && l.str("state") == "filled" {
+					assert.Empty(t, l["fill_price"], "an amend is applied, not executed")
+				}
+				if l.str("action") == "open" && l.str("state") == "requested" {
+					assert.Equal(t, "0.005", l.str("trail"), "the open's trail is journaled as asked")
+				}
+			}
+		})
+	}
+}
+
+// entryBars opens on group 1 and fills on bar 2 at 1.10000, with a fixed stop at
+// 1.09000 for a long (1.11000 for a short); the bars after it are given.
+func entryBars(m mirror, after ...[4]int64) marketdata.Series {
+	return m.bars(append([][4]int64{
+		{110000, 110050, 109950, 110000},
+		{110000, 110200, 109850, 110100},
+	}, after...)...)
+}
+
+func entry(m mirror) remotestrat.Order {
+	return remotestrat.Order{Instrument: "EURUSD", Action: "open", Direction: m.direction(), Price: m.px(110000), StopLoss: m.px(109000), Trail: px(500), Ref: "entry"}
+}
+
+// A refused amend reaches the worker as rejected with the reason, and changes
+// nothing: the stop stays where it was and the position runs on to it.
+func TestRemoteStrategy_RefusedAmendsChangeNothing(t *testing.T) {
+	for _, short := range []mirror{false, true} {
+		t.Run(short.direction(), func(t *testing.T) {
+			m := short
+			by := func(points int64) string { return m.px(points).String() }
+			bars := entryBars(m,
+				[4]int64{110100, 110150, 110000, 110100}, // 3
+				[4]int64{110100, 110150, 110000, 110100}, // 4
+				[4]int64{110100, 110150, 109650, 109700}, // 5: through the stop trailed to 1.09700 on 2
+			)
+			_, events, err := runStops(t, bars, map[int][]remotestrat.Order{
+				1: {entry(m)},
+				2: {{Instrument: "EURUSD", Action: "amend", StopLoss: m.px(109500), Ref: "widen"}},
+				3: {{Instrument: "EURUSD", Action: "amend", Trail: px(800), Ref: "longer"}},
+				4: {{Instrument: "EURUSD", Action: "amend", StopLoss: m.px(110200), Trail: px(100), Ref: "wrong side"}},
+			})
+			require.NoError(t, err, "a refusal is a trading outcome, not a failure")
+
+			assert.Equal(t, []string{
+				"2: accepted open strategy entry", "2: filled open strategy entry @1.1",
+				"3: rejected amend strategy widen (amend does not tighten: stop " + by(109500) + " does not tighten the stop " + by(109700) + ")",
+				"4: rejected amend strategy longer (amend does not tighten: trail 0.008 does not shorten the trail 0.005)",
+				"5: rejected amend strategy wrong side (amend is on the wrong side of the price: stop " + by(110200) + " is not beyond the latest price " + by(110100) + ")",
+				"5: filled close stop loss  @" + by(109700),
+			}, told(events), "the trail in the refused amend of 4 was not applied either: the stop is still 0.005 behind")
+		})
+	}
+}
+
+// A stop that triggers on a bar closes the position before the worker sees the
+// bar, and it is told so with that bar; an amend it sends anyway, or one in the
+// same answer as its open, finds no position and is refused, not an error.
+func TestRemoteStrategy_AmendRacingAStopOut(t *testing.T) {
+	for _, short := range []mirror{false, true} {
+		t.Run(short.direction(), func(t *testing.T) {
+			m := short
+			by := func(points int64) string { return m.px(points).String() }
+			amendTo := remotestrat.Order{Instrument: "EURUSD", Action: "amend", StopLoss: m.px(109500), Ref: "late"}
+			bars := entryBars(m,
+				[4]int64{110100, 110100, 109600, 109650}, // 3: through the stop trailed to 1.09700 on 2
+				[4]int64{109650, 109700, 109600, 109650}, // 4
+			)
+			early := amendTo
+			early.Ref = "early"
+			_, events, err := runStops(t, bars, map[int][]remotestrat.Order{
+				1: {entry(m), early},
+				3: {amendTo},
+			})
+			require.NoError(t, err)
+
+			assert.Equal(t, []string{
+				"2: accepted open strategy entry",
+				"2: rejected amend strategy early (no position to close: amend on EURUSD)",
+				"2: filled open strategy entry @1.1",
+				"3: filled close stop loss  @" + by(109700),
+				"4: rejected amend strategy late (no position to close: amend on EURUSD)",
+			}, told(events))
+		})
+	}
+}
+
+// An amend is in force from the bar after the one it was decided on. The range of
+// that bar cannot trigger it, though it reaches the new level; the next bar can,
+// at the level, or at its open when it opens past it.
+func TestRemoteStrategy_AnAmendNeverTriggersOnTheBarItWasDecidedOn(t *testing.T) {
+	tests := []struct {
+		name string
+		next [4]int64 // bar 3, after the amend to 1.09900 decided on bar 2, whose low was 1.09850
+		want int64    // the stop's fill on bar 3
+	}{
+		{"the next bar reaches it", [4]int64{110000, 110050, 109800, 109850}, 109900},
+		{"the next bar gaps past it", [4]int64{109800, 109850, 109700, 109750}, 109800},
+	}
+	for _, short := range []mirror{false, true} {
+		for _, tt := range tests {
+			t.Run(short.direction()+"/"+tt.name, func(t *testing.T) {
+				m := short
+				lines, events, err := runStops(t, entryBars(m, tt.next), map[int][]remotestrat.Order{
+					1: {{Instrument: "EURUSD", Action: "open", Direction: m.direction(), Price: m.px(110000), StopLoss: m.px(109000), Ref: "entry"}},
+					2: {{Instrument: "EURUSD", Action: "amend", StopLoss: m.px(109900), Ref: "tighten"}},
+				})
+				require.NoError(t, err)
+
+				assert.Equal(t, []string{
+					"2: accepted open strategy entry", "2: filled open strategy entry @1.1",
+					"3: accepted amend strategy tighten", "3: filled amend strategy tighten",
+					"3: filled close stop loss  @" + m.px(tt.want).String(),
+				}, told(events), "applied on bar 2, filled on bar 3")
+				h := stopHistory(lines)
+				require.NotEmpty(t, h)
+				assert.Equal(t, "filled @"+m.px(tt.want).String(), h[len(h)-1])
+				for _, l := range lines {
+					if l.str("cause") == "stop loss" && l.str("state") == "filled" {
+						assert.Equal(t, "2024-01-02T02:00:00Z", l.str("time"), "on bar 3, not bar 2")
+					}
+				}
+			})
+		}
+	}
+}
+
+// An off-tick or malformed amend is an invalid order, as an off-tick open is: the
+// run fails with the reason, and the stop is left as it was.
+func TestRemoteStrategy_InvalidAmendFailsTheRun(t *testing.T) {
+	tests := []struct {
+		name  string
+		amend remotestrat.Order
+		want  string
+	}{
+		{"an off-tick stop", remotestrat.Order{Instrument: "EURUSD", Action: "amend", StopLoss: num.MustParsePrice("1.099005")}, "stop loss 1.099005 is not a multiple of EURUSD's tick"},
+		{"an off-tick trail", remotestrat.Order{Instrument: "EURUSD", Action: "amend", Trail: num.MustParsePrice("0.000025")}, "trail 0.000025 is not a multiple of EURUSD's tick"},
+		{"a direction", remotestrat.Order{Instrument: "EURUSD", Action: "amend", Direction: "long", StopLoss: px(109900)}, "amend takes no direction"},
+		{"a price", remotestrat.Order{Instrument: "EURUSD", Action: "amend", Price: px(110000), StopLoss: px(109900)}, "amend takes no price"},
+		{"nothing to change", remotestrat.Order{Instrument: "EURUSD", Action: "amend"}, "amend requires a new stop loss, take profit or trail"},
+		{"a limit type", remotestrat.Order{Instrument: "EURUSD", Action: "amend", Type: "limit", StopLoss: px(109900)}, "a limit order can only open"},
+		{"a trail on a close", remotestrat.Order{Instrument: "EURUSD", Action: "close", Trail: px(200)}, "only an open or an amend carries one"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			lines, _, err := runStops(t, entryBars(false, [4]int64{110100, 110150, 110000, 110100}), map[int][]remotestrat.Order{
+				1: {entry(false)},
+				2: {tt.amend},
+			})
+			require.ErrorIs(t, err, errInvalidOrder)
+			assert.ErrorContains(t, err, tt.want)
+			for _, s := range stopHistory(lines) {
+				assert.NotContains(t, s, "amended", "the stop is left as it was")
+			}
+		})
+	}
 }

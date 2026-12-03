@@ -136,6 +136,7 @@ func toOrder(q remotestrat.Order, at time.Time) (*order, error) {
 		price:      q.Price,
 		stopLoss:   q.StopLoss,
 		takeProfit: q.TakeProfit,
+		trail:      q.Trail,
 		Time:       at,
 	}
 	if err := o.validate(); err != nil {
@@ -144,8 +145,7 @@ func toOrder(q remotestrat.Order, at time.Time) (*order, error) {
 	return o, nil
 }
 
-// parseAction accepts the actions a worker may request. amend is not one of them
-// yet.
+// parseAction accepts the actions a worker may request.
 func parseAction(s string) (action, error) {
 	switch s {
 	case "open":
@@ -156,6 +156,8 @@ func parseAction(s string) (action, error) {
 		return close, nil
 	case "reduce":
 		return reduce, nil
+	case "amend":
+		return amend, nil
 	}
 	return noAction, fmt.Errorf("unsupported action %q", s)
 }
