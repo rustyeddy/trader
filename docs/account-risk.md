@@ -64,7 +64,9 @@ can do worse. The journal records a realized loss beyond planned risk as
 ## At the fill
 
 - **Entry price bound** (#746). A market or stop entry may fill at most its buffer
-  past its sizing price: EURUSD 2 pips, GBPUSD and AUDUSD 3 pips, NZDUSD and USDCAD 4 pips. A limit entry's buffer is
+  past its sizing price: EURUSD 2 pips, GBPUSD and AUDUSD 3 pips, NZDUSD and USDCAD 4 pips.
+  NZDUSD's 4 pips was calibrated on 2015-2018, the years of the WFA-03 test windows, so
+  a strategy test over those dates uses an execution setting informed by them (#775). A limit entry's buffer is
   zero, so its limit price is its bound; the sizing formulas above use that zero
   for it. Past the bound, the fill is rejected as a missed trade. The risk to the
   stop at the bound is `risk_at_bound`.

@@ -335,7 +335,9 @@ func defaultCatalog() (*catalog, error) {
 	}
 	// NZDUSD (#775): 4 pips, which covers 99.12% of 2015-2018 weekday next opens
 	// on the trading side (3 pips: 98.85%), as USDCAD's 4 pips does; AUDUSD's 5%
-	// margin.
+	// margin. The buffer was calibrated on 2015-2018, the years of the WFA-03 test
+	// windows, so a strategy test over those dates runs with an execution setting
+	// informed by them (on 2010-2014 alone, 3 pips covers 99.66%).
 	nzdBuffer := num.MustParsePrice("0.0004")
 	nzd, err := pair("NZD", "USD", rateFivePercent, &nzdBuffer)
 	if err != nil {

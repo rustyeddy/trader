@@ -545,7 +545,9 @@ budget at its stop. Every open therefore has a **price bound**:
 - A fill better than the sizing price is unaffected, including one at or beyond the
   stop after a gap.
 - The buffer is per instrument: EURUSD 2 pips and GBPUSD 3 pips (#754), AUDUSD 3 pips
-  (#770), USDCAD 4 pips (#771), NZDUSD 4 pips (#775). Each covers about 99% of hourly bar-to-bar moves, but not weekend gaps (half of
+  (#770), USDCAD 4 pips (#771), NZDUSD 4 pips (#775; calibrated on 2015-2018, the years of
+  the WFA-03 test windows, so a strategy test over those dates uses an execution setting
+  informed by them). Each covers about 99% of hourly bar-to-bar moves, but not weekend gaps (half of
   weekly opens move more than 5 pips), so **an entry that fills across a weekend gap is usually rejected** as a missed
   trade. That is a deliberate choice: a buffer wide enough for weekends would shrink every
   position by about a third. An instrument with no buffer refuses its market and stop
