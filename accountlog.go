@@ -40,6 +40,16 @@ type accountLine struct {
 	Equity     num.Money `json:"equity"`
 	Open       int       `json:"open"`            // open positions
 	Stale      []string  `json:"stale,omitempty"` // open positions not marked in this frame, by instrument
+	// Quotes are the bid and ask each open position of a market valued at its own
+	// quotes (ADR-096) was last marked with, by instrument: what its unrealized
+	// profit or loss was converted at. Absent when there is none.
+	Quotes map[string]quoteLine `json:"quotes,omitempty"`
+}
+
+// quoteLine is the bid and ask a converted position was marked with.
+type quoteLine struct {
+	Bid num.Price `json:"bid"`
+	Ask num.Price `json:"ask"`
 }
 
 // accountLog records the account after each traded frame and, from the same
@@ -76,8 +86,18 @@ func (l *accountLog) observe(kind string, t time.Time, act *account, stale []str
 	l.seq++
 	t = t.UTC()
 	if l.w != nil {
+		var quotes map[string]quoteLine
+		for _, sym := range act.positionSymbols() {
+			if pos := act.positions[sym]; act.market(sym).converted(act.currency) {
+				if quotes == nil {
+					quotes = map[string]quoteLine{}
+				}
+				quotes[sym] = quoteLine{Bid: pos.markQuote.bid, Ask: pos.markQuote.ask}
+			}
+		}
 		line, err := json.Marshal(accountLine{Seq: l.seq, Time: t, Kind: kind, Account: act.id,
-			Balance: act.balance, Unrealized: unrealized, Equity: equity, Open: len(act.positions), Stale: stale})
+			Balance: act.balance, Unrealized: unrealized, Equity: equity, Open: len(act.positions), Stale: stale,
+			Quotes: quotes})
 		if err != nil {
 			return fmt.Errorf("account journal: %w", err)
 		}

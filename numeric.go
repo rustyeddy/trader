@@ -14,8 +14,9 @@ import (
 // num leaves on purpose: ordering and signed differences of the non-negative
 // Price, and presentation (cents) of Money.
 
-// usdCurrency is the account and quote currency of every instrument for now.
-// Converting other quote currencies is out of scope (ADR-087).
+// usdCurrency is the account currency of every run, and the quote currency of
+// every market but USDCAD, whose amounts are converted at its own quotes
+// (ADR-096).
 var usdCurrency = num.MustParseCurrency("USD")
 
 // barPriceDecimals is the number of decimals a price has in the bars file

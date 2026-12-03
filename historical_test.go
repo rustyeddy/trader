@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io/fs"
+	"math/big"
 	"os"
 	"path/filepath"
 	"slices"
@@ -638,4 +639,82 @@ func TestRunSeriesWith_AnAUDUSDRoundTripTradesOnItsSidesInUSD(t *testing.T) {
 	assert.Equal(t, "rejected", orders[1][len(orders[1])-1].State)
 	assert.Equal(t, 1, s.Orders.OutsideBound)
 	assert.Equal(t, 0, s.Trades)
+}
+
+// USDCAD end to end through the public entry point (#771, ADR-096): EMAX trades a
+// quoted USDCAD wave on the USD account. Every amount the journal and the summary
+// give is in USD, and each close's can be recomputed from its own line: its CAD
+// profit or loss is its units times the move from the entry fill to the exit fill,
+// and its USD is that divided by the recorded rate, rounded once at 1e-8. The
+// account journal names the quotes each open USDCAD position was marked with. A
+// EURUSD run's journal has none of the conversion fields.
+func TestRunSeriesWith_AUSDCADRunIsInUSDAndReproducibleFromItsJournal(t *testing.T) {
+	captureLogs(t)
+	mids := wave("USDCAD", 1, 132000, 132000, 132000, 132000, 132350, 132700, 133050, 133400, 133750, 133400, 133050, 132700, 132350, 132000)
+	var journal, accounts bytes.Buffer
+	res, err := RunSeriesWith(context.Background(), RunOptions{Journal: &journal, Account: &accounts}, "x", time.Time{}, quote(mids, 7))
+	require.NoError(t, err)
+	s := res.Summary()
+
+	var lines []journalLine
+	for _, line := range bytes.Split(bytes.TrimSpace(journal.Bytes()), []byte("\n")) {
+		var l journalLine
+		require.NoError(t, json.Unmarshal(line, &l))
+		lines = append(lines, l)
+	}
+	entries := map[string]journalLine{} // filled opens, by id
+	realized := zeroMoney(usdCurrency)
+	closes := 0
+	for _, l := range lines {
+		switch {
+		case l.State == "sized" && l.PlannedRisk != nil:
+			assert.False(t, l.RiskRate.IsZero(), "a sized open records its risk rate")
+		case l.State == "filled" && l.Action == "open":
+			assert.False(t, l.RiskRate.IsZero(), "the filled open records its risk rate")
+			entries[l.ID] = l
+		case l.State == "filled" && l.Action == "close":
+			closes++
+			entry, ok := entries[l.OpenOrder]
+			require.True(t, ok)
+			require.NotNil(t, l.PnLQuote)
+			require.NotNil(t, l.PnL)
+			dist, up, err := priceDiff(l.FillPrice, entry.FillPrice)
+			require.NoError(t, err)
+			cad := must1(dist.MulQuantity(l.Units, cadCurrency))
+			if up != (entry.Direction == "long") {
+				cad = mneg(cad)
+			}
+			assert.Equal(t, cad, *l.PnLQuote, "units x the move, in CAD")
+			assert.Equal(t, usdOf(new(big.Rat).Quo(ratM(cad), ratP(l.ConversionRate))), *l.PnL, "divided by the recorded rate")
+			want := basisAsk // a gain at the ask, a loss at the bid
+			if sign, _ := moneySign(cad); sign < 0 {
+				want = basisBid
+			}
+			assert.Equal(t, want, l.ConversionSide)
+			realized = madd(realized, *l.PnL)
+		}
+	}
+	require.Positive(t, closes, "the run closed at least one position")
+	assert.Equal(t, realized, s.Realized, "the summary's realized is the journal's USD")
+	assert.Equal(t, usdCurrency, s.Balance.Currency())
+
+	var withQuotes int
+	for _, line := range bytes.Split(bytes.TrimSpace(accounts.Bytes()), []byte("\n")) {
+		var l accountLine
+		require.NoError(t, json.Unmarshal(line, &l))
+		if l.Open > 0 {
+			require.Contains(t, l.Quotes, "USDCAD", "an open USDCAD position names its mark quote")
+			withQuotes++
+		} else {
+			assert.Empty(t, l.Quotes)
+		}
+	}
+	assert.Positive(t, withQuotes)
+
+	var eurJournal bytes.Buffer
+	_, err = RunSeriesWith(context.Background(), RunOptions{Journal: &eurJournal}, "x", time.Time{}, quote(wave("EURUSD", 1, upThenDown...), 7))
+	require.NoError(t, err)
+	for _, field := range []string{"risk_rate", "spread_allowance", "pnl_quote", `"pnl"`, "conversion_"} {
+		assert.NotContains(t, eurJournal.String(), field, "a market in the account currency converts nothing")
+	}
 }

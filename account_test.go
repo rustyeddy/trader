@@ -655,7 +655,7 @@ func TestPosition_UnrealizedPnL(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			p := &position{direction: tt.dir, units: qty(10000), entryPrice: px(110000), markPrice: tt.mark}
 
-			got := must1(p.unrealizedPnL(usdCurrency))
+			got := must1(p.pnlAt(p.markPrice, usdCurrency))
 			assert.Equal(t, tt.want, got)
 		})
 	}
@@ -1429,7 +1429,7 @@ func TestAccount_Size_TheOrderLeverageCapIsExact(t *testing.T) {
 	room, err := a.leverageRoom(usd(11000), cents(0))
 	require.NoError(t, err)
 	for units, want := range map[int64]bool{50000: false, 50001: true} {
-		over, err := a.overBudget(o, a.markets.byKey["EURUSD"], qty(units), px(11), usd(1_000_000), usd(1_000_000), room, riskRoom{}, eurusd1_10)
+		over, err := a.overBudget(o, a.markets.byKey["EURUSD"], qty(units), px(11), num.Price{}, usd(1_000_000), usd(1_000_000), room, riskRoom{}, eurusd1_10)
 		require.NoError(t, err)
 		assert.Equal(t, want, over, "%d units", units)
 	}
@@ -1662,7 +1662,7 @@ func TestAccount_Size_TheAggregateRiskLimitBindsExactly(t *testing.T) {
 	room, err := a.riskRoom(usd(10000), others)
 	require.NoError(t, err)
 	for units, want := range map[int64]bool{5000: false, 5001: true} {
-		over, err := a.overBudget(o, a.markets.byKey["GBPUSD"], qty(units), px(1000), usd(100), usd(1_000_000),
+		over, err := a.overBudget(o, a.markets.byKey["GBPUSD"], qty(units), px(1000), num.Price{}, usd(100), usd(1_000_000),
 			leverageRoom{}, room, px(130000))
 		require.NoError(t, err)
 		assert.Equal(t, want, over, "%d units", units)
@@ -1785,6 +1785,318 @@ func TestAccount_Side(t *testing.T) {
 			buys, sided := a.side(tc.o)
 			assert.Equal(t, tc.buys, buys)
 			assert.Equal(t, tc.sided, sided)
+		})
+	}
+}
+
+// USDCAD in a USD account (ADR-096). The default catalog's USDCAD sizes with a
+// 4-pip entry buffer; its planned loss is converted at the stop for a long and at
+// the lower of the price bound and the stop less the 15-pip allowance for a short.
+
+// cadOpen is a USDCAD market open sized from price with the given stop.
+func cadOpen(d direction, price, stop int64) *order {
+	return &order{Time: testStart, accountID: "a", instrument: "USDCAD", direction: d, action: open,
+		orderType: marketOrder, price: px(price), stopLoss: px(stop)}
+}
+
+// The risk budget is converted into CAD at the planned-loss rate and divided by
+// the stop distance plus the buffer; the rounded size is then checked in USD. The
+// units, planned risk and risk at the bound agree with an exact rational reference.
+func TestAccount_Size_USDCADConvertsTheRiskBudgetAtThePlannedLossRate(t *testing.T) {
+	captureLogs(t)
+	buffer := px(40)
+	for _, tc := range []struct {
+		name              string
+		d                 direction
+		price, stop, rate int64
+		binding           string
+		units             int64 // 0: the risk limit's reference size
+	}{
+		{"a long converts at its stop", long, 132000, 131500, 131500, "risk", 0},
+		{"a long at another price", long, 116000, 115420, 115420, "risk", 0},
+		{"a short with an MRV stop converts at its bound", short, 132000, 132660, 131960, "risk", 0},
+		{"a short with a wide stop", short, 147000, 148470, 146960, "risk", 0},
+		// 5 pips: the stop less the allowance, 1.31900, is below the bound. The 5x
+		// per-order cap on 10,000 USD of equity allows 50,000 units, whose notional is
+		// their units.
+		{"a short with a tight stop converts at its stop less the allowance", short, 132000, 132050, 131900, "order_leverage", 50_000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAccount("a", usd(10000), boundedMarkets())
+			o := cadOpen(tc.d, tc.price, tc.stop)
+
+			require.NoError(t, a.size(o, noOthers()))
+
+			rate := px(tc.rate)
+			dist, _, err := priceDiff(o.price, o.stopLoss)
+			require.NoError(t, err)
+			riskDist := must1(dist.Add(buffer))
+			want := tc.units
+			if want == 0 { // floor(100 x rate / riskDist), then down while over 100 in USD
+				exact := new(big.Rat).Quo(new(big.Rat).Mul(big.NewRat(100, 1), ratP(rate)), ratP(riskDist))
+				want = new(big.Int).Quo(exact.Num(), exact.Denom()).Int64()
+				for must1(cadToUSD(qty(want), riskDist, rate).Cmp(usd(100))) > 0 {
+					want--
+				}
+			}
+			assert.Equal(t, qty(want), o.units)
+			assert.Equal(t, tc.binding, o.risk.bindingLimit)
+			assert.Equal(t, rate, o.risk.rate)
+			assert.Equal(t, cadToUSD(o.units, dist, rate), o.risk.planned)
+			assert.Equal(t, cadToUSD(o.units, riskDist, rate), o.risk.atBound)
+			c, err := o.risk.atBound.Cmp(usd(100))
+			require.NoError(t, err)
+			assert.LessOrEqual(t, c, 0, "the risk at the bound is within 1%% of equity")
+		})
+	}
+	t.Run("the worked long: 24,351 units risk 99.99650190 USD at the bound", func(t *testing.T) {
+		a := newAccount("a", usd(10000), boundedMarkets())
+		o := cadOpen(long, 132000, 131500)
+		require.NoError(t, a.size(o, noOthers()))
+		assert.Equal(t, qty(24351), o.units)
+		assert.Equal(t, num.MustParseMoney("99.9965019", usdCurrency), o.risk.atBound)
+		assert.Equal(t, num.MustParseMoney("92.58935361", usdCurrency), o.risk.planned)
+	})
+	t.Run("a short with no allowance is refused as a configuration error", func(t *testing.T) {
+		cat := boundedMarkets()
+		cat.byKey["USDCAD"].rules.stopSpreadAllowance = nil
+		err := newAccount("a", usd(10000), cat).size(cadOpen(short, 132000, 132660), noOthers())
+		require.ErrorIs(t, err, errNoSpreadAllowance)
+		assert.False(t, isRejection(err))
+	})
+}
+
+// A USDCAD position's notional is its units in USD at any price, so its margin,
+// the order notional limit and the leverage caps count units.
+func TestAccount_USDCADExposureIsItsUnitsInUSD(t *testing.T) {
+	captureLogs(t)
+	a := newAccount("a", usd(10000), boundedMarkets())
+	a.positions["USDCAD"] = &position{instrument: "USDCAD", direction: long, units: qty(20000),
+		entryPrice: px(132000), markPrice: px(140000), markQuote: bidAsk{bid: px(139990), ask: px(140010)}}
+
+	assert.Equal(t, usd(20000), must1(a.grossNotional()))
+	assert.Equal(t, usd(400), must1(a.usedMargin()), "2% of 20,000 USD")
+	assert.Equal(t, usd(400), must1(a.markets.marginFor("USDCAD", qty(20000), px(90000), usdCurrency)), "at any price")
+
+	t.Run("margin", func(t *testing.T) {
+		a := newAccount("a", usd(10000), boundedMarkets())
+		o := cadOpen(long, 132000, 131500)
+		require.NoError(t, a.size(o, reserving(usd(9900)))) // 100 USD of margin left, 5,000 units at 2%
+		assert.Equal(t, qty(5000), o.units)
+		assert.Equal(t, "margin", o.risk.bindingLimit)
+	})
+	t.Run("notional", func(t *testing.T) {
+		a := newAccount("a", usd(10000), boundedMarkets())
+		a.maxOrderNotional = usd(3000)
+		o := cadOpen(long, 132000, 131500)
+		require.NoError(t, a.size(o, noOthers()))
+		assert.Equal(t, qty(3000), o.units)
+		assert.Equal(t, "notional", o.risk.bindingLimit)
+	})
+	t.Run("gross leverage", func(t *testing.T) {
+		a := newAccount("a", usd(10000), boundedMarkets())
+		a.positions["USDCAD"] = &position{instrument: "USDCAD", direction: long, units: qty(99000),
+			entryPrice: px(132000), markPrice: px(132000), markQuote: bidAsk{bid: px(131990), ask: px(132010)}}
+		room := must1(a.leverageRoom(must1(a.equity()), usd(0)))
+		assert.Equal(t, usd(1000), room.gross, "10x of 10,000 less 99,000 held")
+	})
+}
+
+// A USDCAD position's unrealized profit or loss is in CAD at its mark, converted at
+// the bid or ask it was marked with: a gain at the ask, a loss at the bid.
+func TestAccount_UnrealizedOf_USDCADConvertsAtTheMarkQuote(t *testing.T) {
+	a := newAccount("a", usd(10000), boundedMarkets())
+	q := bidAsk{bid: px(131790), ask: px(131810)}
+	long1 := &position{instrument: "USDCAD", direction: long, units: qty(24351), entryPrice: px(132010), markPrice: px(131800), markQuote: q}
+	short1 := &position{instrument: "USDCAD", direction: short, units: qty(24351), entryPrice: px(132010), markPrice: px(131800), markQuote: q}
+
+	loss := must1(a.unrealizedOf(long1))
+	gain := must1(a.unrealizedOf(short1))
+
+	assert.Equal(t, mneg(cadToUSD(qty(24351), px(210), px(131790))), loss, "at the bid")
+	assert.Equal(t, num.MustParseMoney("-38.80195766", usdCurrency), loss)
+	assert.Equal(t, cadToUSD(qty(24351), px(210), px(131810)), gain, "at the ask")
+	a.positions["USDCAD"] = long1
+	assert.Equal(t, loss, must1(a.unrealizedPnL()))
+	assert.Equal(t, madd(usd(10000), loss), must1(a.equity()))
+	t.Run("a position with no quote is an error, never valued at zero", func(t *testing.T) {
+		long1.markQuote = bidAsk{}
+		_, err := a.unrealizedPnL()
+		assert.ErrorIs(t, err, errNoConversionQuote)
+	})
+}
+
+// A USDCAD close's profit or loss is in CAD at the fill, converted at the fill's
+// quote: a gain at the ask and a loss at the bid, the side recorded and whether it
+// was estimated from the fill and the bar's opening spread. The balance and the
+// trade are in USD.
+func TestAccount_ApplyFill_USDCADCloseConvertsAtTheFillsQuote(t *testing.T) {
+	captureLogs(t)
+	for _, tc := range []struct {
+		name        string
+		d           direction
+		entry, exit int64
+		q           bidAsk
+		rate        int64
+		side        string
+		estimated   bool
+	}{
+		{"a long's gain inside the bar, at the estimated ask", long, 132010, 133000,
+			bidAsk{bid: px(133000), ask: px(133020), estimated: basisAsk}, 133020, basisAsk, true},
+		{"a long's loss at its stop, at the observed bid", long, 132010, 131500,
+			bidAsk{bid: px(131500), ask: px(131520), estimated: basisAsk}, 131500, basisBid, false},
+		{"a long's loss at the open, both sides observed", long, 132010, 131000,
+			bidAsk{bid: px(131000), ask: px(131150)}, 131000, basisBid, false},
+		{"a short's gain inside the bar, at the observed ask", short, 131990, 131000,
+			bidAsk{bid: px(130980), ask: px(131000), estimated: basisBid}, 131000, basisAsk, false},
+		{"a short's loss at its stop, at the estimated bid", short, 131990, 132660,
+			bidAsk{bid: px(132630), ask: px(132660), estimated: basisBid}, 132630, basisBid, true},
+		{"a short's gain at the open, both sides observed", short, 131990, 131000,
+			bidAsk{bid: px(130970), ask: px(131000)}, 131000, basisAsk, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAccount("a", usd(10000), boundedMarkets())
+			a.positions["USDCAD"] = &position{instrument: "USDCAD", direction: tc.d, units: qty(24351),
+				entryPrice: px(tc.entry), markPrice: px(tc.entry), markQuote: tc.q, plannedRisk: usd(100)}
+			o := &order{accountID: "a", instrument: "USDCAD", action: close, orderType: marketOrder, fillQuote: tc.q}
+
+			require.NoError(t, a.applyFill(o, px(tc.exit), testStart, noOthers()))
+
+			dist, up, err := priceDiff(px(tc.exit), px(tc.entry))
+			require.NoError(t, err)
+			cad := must1(dist.MulQuantity(qty(24351), cadCurrency))
+			want := cadToUSD(qty(24351), dist, px(tc.rate))
+			if up != (tc.d == long) {
+				cad, want = mneg(cad), mneg(want)
+			}
+			assert.Equal(t, conversion{quoteAmount: cad, amount: want, rate: px(tc.rate), side: tc.side, estimated: tc.estimated}, o.conversion)
+			assert.Equal(t, madd(usd(10000), want), a.balance)
+			require.Len(t, a.trades, 1)
+			assert.Equal(t, want, a.trades[0].pnl)
+		})
+	}
+	t.Run("the worked gapped long loses 187.74435115 USD", func(t *testing.T) {
+		a := newAccount("a", usd(10000), boundedMarkets())
+		a.positions["USDCAD"] = &position{instrument: "USDCAD", direction: long, units: qty(24351),
+			entryPrice: px(132010), markPrice: px(132010), plannedRisk: num.MustParseMoney("92.58935361", usdCurrency)}
+		o := &order{accountID: "a", instrument: "USDCAD", action: close, orderType: stopOrder, reason: reasonStopLoss,
+			fillQuote: bidAsk{bid: px(131000), ask: px(131150)}}
+		require.NoError(t, a.applyFill(o, px(131000), testStart, noOthers()))
+		assert.Equal(t, num.MustParseMoney("-187.74435115", usdCurrency), a.trades[0].pnl)
+		assert.Equal(t, num.MustParseMoney("95.15499754", usdCurrency), o.risk.excess)
+	})
+	t.Run("a close with no quote is an error and changes nothing", func(t *testing.T) {
+		a := newAccount("a", usd(10000), boundedMarkets())
+		a.positions["USDCAD"] = &position{instrument: "USDCAD", direction: long, units: qty(1000), entryPrice: px(132010), markPrice: px(132010)}
+		o := &order{accountID: "a", instrument: "USDCAD", action: close, orderType: marketOrder}
+		err := a.applyFill(o, px(131000), testStart, noOthers())
+		require.ErrorIs(t, err, errNoConversionQuote)
+		assert.False(t, isRejection(err))
+		assert.Contains(t, a.positions, "USDCAD")
+		assert.Equal(t, usd(10000), a.balance)
+	})
+}
+
+// A USDCAD open's risk at fill is converted at the planned-loss rate from the fill:
+// a long's stop, or for a short the lower of its entry bid and its stop less the
+// allowance, raised to the spread the fill observed when that is wider.
+func TestAccount_ApplyFill_USDCADOpenRiskAtFill(t *testing.T) {
+	captureLogs(t)
+	for _, tc := range []struct {
+		name               string
+		d                  direction
+		fill, stop, spread int64
+		rate, allowance    int64 // allowance 0: none recorded
+	}{
+		{"a long at its stop", long, 132010, 131500, 20, 131500, 0},
+		{"a short with a far stop at its entry bid", short, 131990, 132660, 20, 131990, 150},
+		{"a short with a tight stop at its stop less the allowance", short, 131990, 132050, 20, 131900, 150},
+		{"a short whose fill saw a wider spread", short, 131990, 132050, 250, 131800, 250},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAccount("a", usd(10000), boundedMarkets())
+			o := cadOpen(tc.d, tc.fill, tc.stop)
+			o.units = qty(10000)
+			q := bidAsk{bid: px(tc.fill), ask: px(tc.fill + tc.spread)}
+			if tc.d == long {
+				q = bidAsk{bid: px(tc.fill - tc.spread), ask: px(tc.fill)}
+			}
+			o.fillQuote = q
+
+			require.NoError(t, a.applyFill(o, px(tc.fill), testStart, noOthers()))
+
+			dist, _, err := priceDiff(px(tc.fill), px(tc.stop))
+			require.NoError(t, err)
+			assert.Equal(t, px(tc.rate), o.risk.fillRate)
+			assert.Equal(t, cadToUSD(qty(10000), dist, px(tc.rate)), o.risk.atFill)
+			if tc.allowance == 0 {
+				assert.Nil(t, o.risk.fillAllowance)
+			} else {
+				assert.Equal(t, px(tc.allowance), *o.risk.fillAllowance)
+			}
+			assert.Equal(t, q, a.positions["USDCAD"].markQuote, "marked with its fill's quote")
+		})
+	}
+}
+
+// EURGBP is neither quoted in USD nor based in it: a USD account cannot value it.
+func TestAccount_Size_RefusesACrossOfTwoOtherCurrencies(t *testing.T) {
+	cfg := rawMarket{key: "EURGBP", symbol: "EURGBP", base: "EUR", quote: "GBP", settle: "GBP",
+		multiplier: rateOne, tick: "0.00001", step: oneUnit, tradable: true,
+		rules: tradingRules{marginRate: rateTwoPercent, minUnits: oneUnit, unbounded: true}}.config(t)
+	cat, err := newCatalog(cfg)
+	require.NoError(t, err, "the catalog holds it")
+	o := openOrderAt("EURGBP", long, px(86000))
+
+	err = newAccount("a", usd(10000), cat).size(o, noOthers())
+
+	require.ErrorIs(t, err, num.ErrCurrencyMismatch)
+	assert.False(t, isRejection(err))
+	assert.True(t, o.units.IsZero())
+}
+
+// Rusty's example on #774 (r4772677393): 44,000 units of a short sized at the bid
+// 1.32040, bound 1.32000 and stop 1.32300 risk exactly the USD 100 budget at the
+// bound (132 CAD / 1.32000). Filled at the bound with a 40-pip opening spread its
+// risk at the fill is 132 CAD / 1.31900 = 100.07581501 USD: inside the price bound,
+// with room under the 3% aggregate limit, but over the risk at the bound, so it is
+// rejected. With the 15-pip allowance's spread it is admitted at exactly 100.
+func TestAccount_ApplyFill_AWiderEntrySpreadCannotRiskMoreThanTheBound(t *testing.T) {
+	captureLogs(t)
+	for _, tc := range []struct {
+		name     string
+		ask      int64
+		admitted bool
+		atFill   string
+	}{
+		{"a 40-pip spread is over the bound's risk", 132400, false, "100.07581501"},
+		{"a 15-pip spread is within it", 132150, true, "100"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAccount("a", usd(10000), boundedMarkets())
+			o := cadOpen(short, 132040, 132300)
+			require.NoError(t, a.size(o, noOthers()))
+			require.Equal(t, qty(44000), o.units)
+			require.Equal(t, px(132000), o.priceBound)
+			require.Equal(t, usd(100), o.risk.atBound)
+			room := must1(a.riskRoom(must1(a.equity()), noOthers()))
+			require.Equal(t, usd(300), room.room, "the aggregate check has room")
+			o.fillQuote = bidAsk{bid: px(132000), ask: px(tc.ask)}
+
+			err := a.applyFill(o, px(132000), testStart, noOthers())
+
+			want := num.MustParseMoney(tc.atFill, usdCurrency)
+			assert.Equal(t, want, cadToUSD(qty(44000), px(300), must1(a.market("USDCAD").lossRate(usdCurrency, short, px(132300), px(132000), must1(o.fillQuote.spread())))))
+			if tc.admitted {
+				require.NoError(t, err)
+				assert.Equal(t, want, o.risk.atFill)
+				assert.Contains(t, a.positions, "USDCAD")
+				return
+			}
+			require.ErrorIs(t, err, errRiskOverBound)
+			assert.True(t, isRejection(err))
+			assert.Contains(t, err.Error(), "100.07581501")
+			assert.Empty(t, a.positions)
 		})
 	}
 }

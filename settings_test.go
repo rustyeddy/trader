@@ -32,10 +32,16 @@ func TestRunSeries_SummaryReportsTheSettingsTheRunUsed(t *testing.T) {
 		"margin_closeout_level": "0.5",
 		"entry_policy": "price_bound",
 		"fill_price_policy": "trading_side",
+		"conversion_policy": "inverse_own_quotes_side",
 		"instruments": [
-			{"instrument": "AUDUSD", "margin_rate": "0.05", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0003"},
-			{"instrument": "EURUSD", "margin_rate": "0.02", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0002"},
-			{"instrument": "GBPUSD", "margin_rate": "0.05", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0003"}
+			{"instrument": "AUDUSD", "margin_rate": "0.05", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0003",
+			 "quote_currency": "USD", "conversion": "none"},
+			{"instrument": "EURUSD", "margin_rate": "0.02", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0002",
+			 "quote_currency": "USD", "conversion": "none"},
+			{"instrument": "GBPUSD", "margin_rate": "0.05", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0003",
+			 "quote_currency": "USD", "conversion": "none"},
+			{"instrument": "USDCAD", "margin_rate": "0.02", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0004",
+			 "quote_currency": "CAD", "conversion": "inverse_own_quotes", "stop_spread_allowance": "0.0015"}
 		]
 	}`, string(got))
 }
@@ -69,9 +75,10 @@ func TestSettingsOf_ReportsNonDefaultSettings(t *testing.T) {
 
 	assert.Equal(t, num.MustParseRate("0.002"), got.RiskPerTrade)
 	assert.Equal(t, usd(1_000_000), got.MaxOrderNotional)
-	require.Len(t, got.Instruments, 3) // in key order: AUDUSD, EURUSD, GBPUSD
+	require.Len(t, got.Instruments, 4) // in key order: AUDUSD, EURUSD, GBPUSD, USDCAD
 	assert.Equal(t, InstrumentLimits{Instrument: "EURUSD", MarginRate: rateTwoPercent,
-		MinUnits: oneUnit, UnitStep: oneUnit, MaxUnits: qty(500_000)}, got.Instruments[1])
+		MinUnits: oneUnit, UnitStep: oneUnit, MaxUnits: qty(500_000),
+		QuoteCurrency: usdCurrency, Conversion: ConversionNone}, got.Instruments[1])
 	// 0.2% of 10,000 is 20, and 20 over the 0.011 stop distance is 1818.18 units;
 	// the default 1% would have sized 9090.
 	assert.Equal(t, qty(1818), o.units, "the order was sized by the reported risk")
@@ -172,4 +179,24 @@ func TestSettingsOf_ReportsTheAggregateRiskLimit(t *testing.T) {
 
 	act.aggregateRiskUnlimited = true
 	assert.Equal(t, AggregateRiskPolicyUnlimited, settingsOf(br, act).AggregateRiskPolicy)
+}
+
+// A settings record made before conversion was recorded (#771), exactly as
+// RunSettings encoded it on main at cedc0f7, decodes and encodes back byte for
+// byte: no field is gained, and the absent quote currency is not an error.
+func TestSettings_APreConversionRecordRoundTrips(t *testing.T) {
+	const legacy = `{"risk_per_trade":"0.01","max_order_notional":{"amount":"50000000","currency":"USD"},` +
+		`"leverage_policy":"caps","max_order_leverage":"5","max_gross_leverage":"10","aggregate_risk_policy":"limit",` +
+		`"max_aggregate_risk":"0.03","margin_policy":"default","margin_closeout_level":"0.5",` +
+		`"fill_price_policy":"trading_side","entry_policy":"price_bound","instruments":[` +
+		`{"instrument":"AUDUSD","margin_rate":"0.05","min_units":"1","unit_step":"1","entry_buffer":"0.0003"},` +
+		`{"instrument":"EURUSD","margin_rate":"0.02","min_units":"1","unit_step":"1","entry_buffer":"0.0002"},` +
+		`{"instrument":"GBPUSD","margin_rate":"0.05","min_units":"1","unit_step":"1","entry_buffer":"0.0003"}]}`
+	var s Settings
+	require.NoError(t, json.Unmarshal([]byte(legacy), &s))
+
+	got, err := json.Marshal(s)
+
+	require.NoError(t, err)
+	assert.Equal(t, legacy, string(got))
 }

@@ -113,6 +113,12 @@ type orderRisk struct {
 	// the fill price to its stop on the losing side, zero when it filled at or
 	// beyond the stop.
 	atFill num.Money
+	// rate is the rate a sized open's planned risk and risk at the bound were
+	// converted at, and fillRate the one its risk at fill was; fillAllowance is the
+	// stop spread allowance a short's fillRate used. All are zero (nil) in a market
+	// that needs no conversion (ADR-096).
+	rate, fillRate num.Price
+	fillAllowance  *num.Price
 	// openOrder is, on a filled close, the id of the open that made the position
 	// it closed.
 	openOrder string
@@ -197,14 +203,25 @@ type order struct {
 	// it traded on a side, zero otherwise. Both are set at the fill.
 	priceBasis string
 	spread     num.Price
+
+	// barQuote is the bid and ask of the bar the order fills on, at its open, or at
+	// its close for a closeout there, and fillQuote the quote at the fill itself
+	// (quote.atFill), which a converted market's fill is valued at (ADR-096).
+	// conversion is how a filled close's profit or loss became account currency.
+	// All are set by the broker at the fill.
+	barQuote, fillQuote bidAsk
+	conversion          conversion
 }
 
 // setBasis records that o trades on the series named basis of bar b, and b's
 // opening spread when that series is one side of a quoted bar.
 func (o *order) setBasis(b marketdata.Bar, basis string) {
-	o.priceBasis, o.spread = basis, num.Price{}
-	if quoted(b) && (basis == basisBid || basis == basisAsk) {
-		o.spread = spreadOf(b)
+	o.priceBasis, o.spread, o.barQuote = basis, num.Price{}, bidAsk{}
+	if quoted(b) {
+		o.barQuote = openingQuote(b)
+		if basis == basisBid || basis == basisAsk {
+			o.spread = spreadOf(b)
+		}
 	}
 }
 

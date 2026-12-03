@@ -70,6 +70,12 @@ var errNoEntryBuffer = errors.New("no entry buffer set")
 // the bound it was sized with. It is never resized.
 var errPriceBound = errors.New("fill price outside the entry bound")
 
+// errRiskOverBound is an expected outcome: an open whose risk at the fill, valued
+// with what the fill observed, is more than the risk at the bound it was sized
+// for. In a market converted at its own quotes (ADR-096) a short's wider opening
+// spread at the fill can do that inside the price bound. It is never resized.
+var errRiskOverBound = errors.New("risk at the fill over the risk at the bound")
+
 // errNoOrder is an expected outcome: a cancel names an order that is not
 // waiting, usually because it already filled, expired or was cancelled.
 var errNoOrder = errors.New("no such pending order")

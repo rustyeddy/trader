@@ -79,6 +79,21 @@ type journalLine struct {
 	RiskAtFill   *num.Money `json:"risk_at_fill,omitempty"`  // an open's filled line
 	OpenOrder    string     `json:"open_order,omitempty"`    // a close's filled line: the id of the open it closed
 	ExcessLoss   *num.Money `json:"excess_loss,omitempty"`   // a close's filled line, only when it lost more than planned
+
+	// Conversion (ADR-096), only for a market valued at its own quotes in another
+	// currency than the account's. RiskRate is the rate the sized line's planned
+	// risk and risk at the bound, or the filled line's risk at fill, were converted
+	// at; SpreadAllowance the stop spread allowance a short's risk at fill used. A
+	// close's filled line has its profit or loss in the quote currency (PnLQuote)
+	// and in the account's (PnL), the rate and side it was converted at, and
+	// whether that side was estimated from the fill and the bar's opening spread.
+	RiskRate            num.Price  `json:"risk_rate,omitzero"`
+	SpreadAllowance     *num.Price `json:"spread_allowance,omitempty"`
+	PnLQuote            *num.Money `json:"pnl_quote,omitempty"`
+	PnL                 *num.Money `json:"pnl,omitempty"`
+	ConversionRate      num.Price  `json:"conversion_rate,omitzero"`
+	ConversionSide      string     `json:"conversion_side,omitempty"`
+	ConversionEstimated bool       `json:"conversion_estimated,omitempty"`
 }
 
 // record writes the transition e, which order.record has just applied to o.
@@ -115,7 +130,7 @@ func (j *journal) record(o *order, e orderEvent) {
 	}
 	switch e.state {
 	case stateSized:
-		l.BindingLimit, l.PlannedRisk = o.risk.bindingLimit, knownMoney(o.risk.planned)
+		l.BindingLimit, l.PlannedRisk, l.RiskRate = o.risk.bindingLimit, knownMoney(o.risk.planned), o.risk.rate
 		if !o.priceBound.IsZero() {
 			buffer := o.entryBuffer // zero is a setting, so it is written
 			l.EntryBuffer, l.PriceBound, l.RiskAtBound = &buffer, o.priceBound, knownMoney(o.risk.atBound)
@@ -129,6 +144,13 @@ func (j *journal) record(o *order, e orderEvent) {
 		l.FillPrice, l.PriceBasis, l.Spread = o.fillPrice, o.priceBasis, o.spread
 		l.RiskAtFill = knownMoney(o.risk.atFill)
 		l.OpenOrder, l.ExcessLoss = o.risk.openOrder, knownMoney(o.risk.excess)
+		if o.action == open {
+			l.RiskRate, l.SpreadAllowance = o.risk.fillRate, o.risk.fillAllowance
+		}
+		if c := o.conversion; !c.rate.IsZero() {
+			l.PnLQuote, l.PnL = knownMoney(c.quoteAmount), knownMoney(c.amount)
+			l.ConversionRate, l.ConversionSide, l.ConversionEstimated = c.rate, c.side, c.estimated
+		}
 	}
 	line, err := json.Marshal(l)
 	if err == nil {

@@ -32,8 +32,9 @@ can do worse. The journal records a realized loss beyond planned risk as
 4. **Fill** (`broker.fill`, `account.applyFill`). An entry is rechecked at its
    actual fill price and rejected, never resized, when it is past the entry price
    bound (#746), needs more margin than is available, exceeds the maximum order
-   notional, or would breach the leverage caps or the aggregate risk limit. A
-   filled open places its stop and target as resting exits.
+   notional, would breach the leverage caps or the aggregate risk limit, or would
+   risk more at the fill than at its bound (a converted short whose fill saw a wider
+   spread, ADR-096). A filled open places its stop and target as resting exits.
 5. **Every frame** (`broker.enforceMargin`). The margin level is judged on the
    positions' closing marks; below the closeout level the broker liquidates.
 
@@ -42,7 +43,7 @@ can do worse. The journal records a realized loss beyond planned risk as
 | Limit (`binding_limit`) | Units it allows | Default |
 |---|---|---|
 | `risk` | equity × risk per trade ÷ (stop distance + entry buffer) | 1% |
-| `margin` | (equity − margin used − margin reserved) ÷ margin rate ÷ price | EURUSD 2%, GBPUSD and AUDUSD 5% |
+| `margin` | (equity − margin used − margin reserved) ÷ margin rate ÷ price | EURUSD and USDCAD 2%, GBPUSD and AUDUSD 5% |
 | `notional` | maximum order notional ÷ price | USD 50m |
 | `order_leverage` | equity × cap ÷ (price + entry buffer) | 5x (#747) |
 | `gross_leverage` | (equity × cap − held − pending notional) ÷ (price + entry buffer) | 10x (#747) |
@@ -63,7 +64,7 @@ can do worse. The journal records a realized loss beyond planned risk as
 ## At the fill
 
 - **Entry price bound** (#746). A market or stop entry may fill at most its buffer
-  past its sizing price: EURUSD 2 pips, GBPUSD and AUDUSD 3 pips. A limit entry's buffer is
+  past its sizing price: EURUSD 2 pips, GBPUSD and AUDUSD 3 pips, USDCAD 4 pips. A limit entry's buffer is
   zero, so its limit price is its bound; the sizing formulas above use that zero
   for it. Past the bound, the fill is rejected as a missed trade. The risk to the
   stop at the bound is `risk_at_bound`.
@@ -71,6 +72,28 @@ can do worse. The journal records a realized loss beyond planned risk as
   ask and a sell at the bid (#750, #761); otherwise on the bar's own series. Fills
   are rounded to whole ticks against the order. See "Fill prices" and "Ticks" in
   the Users Guide.
+
+## Currency (ADR-096)
+
+Every amount above is in the account's currency, USD. USDCAD is quoted in CAD and valued
+at its own quotes (#771):
+
+- Its notional is its units in USD at any price, so in `margin`, `notional` and the
+  leverage limits "price" and "price + entry buffer" are 1 (2% margin: 10,000 units hold
+  200 USD).
+- The `risk` and `aggregate_risk` budgets are converted into CAD at the planned-loss
+  rate before they are divided by the distance: a long's stop; for a short the lower of
+  the price bound and the stop less a 15-pip stop spread allowance. Planned risk, risk at
+  the bound, risk at fill and held risk are converted back at that rate.
+- Realized and unrealized profit and loss are converted when they arise: a gain at the
+  ask and a loss at the bid, at the fill (inside a bar, the other side is the fill plus or
+  minus the bar's opening spread) or at the mark's close.
+- At the entry fill a short's risk is valued with the spread the fill observed; when
+  that puts `risk_at_fill` above `risk_at_bound` the fill is rejected, as one past the
+  bound is.
+- A USDCAD bar without a valid bid and ask stops the run. A short's stop that fills at its
+  trigger with an opening spread wider than the allowance can exceed `risk_at_bound`;
+  `excess_loss` reports it. See "Currency conversion" in the Users Guide.
 
 ## While positions are open
 
@@ -89,8 +112,13 @@ can do worse. The journal records a realized loss beyond planned risk as
   `aggregate_risk_policy`, `margin_policy`, `entry_policy`, `fill_price_policy`)
   and each instrument's margin rate, units and entry buffer.
 - Each open's `sized` line: `binding_limit`, `planned_risk`, `price_bound` and
-  `risk_at_bound`. Its `filled` line: `risk_at_fill`, `price_basis` and `spread`.
-- A close's `filled` line: `excess_loss` when it lost more than planned.
+  `risk_at_bound`. Its `filled` line: `risk_at_fill`, `price_basis` and `spread`. A
+  converted market's also `risk_rate`, and a short's `spread_allowance`.
+- A close's `filled` line: `excess_loss` when it lost more than planned; a converted
+  market's also `pnl_quote`, `pnl`, `conversion_rate`, `conversion_side` and
+  `conversion_estimated`.
+- `settings` names each instrument's `quote_currency` and `conversion`, the
+  `conversion_policy` and USDCAD's `stop_spread_allowance`.
 - See "Order risk record" in the Users Guide.
 
 ## Not modelled
@@ -99,8 +127,10 @@ can do worse. The journal records a realized loss beyond planned risk as
   bars; marks stay on the mid.
 - Margin closeout at a bar's extremes (#762).
 - Per-currency exposure, correlation, daily or drawdown loss limits, and kill
-  switches (#692). The catalog holds AUDUSD, EURUSD and GBPUSD, all quoted in the account
-  currency, USD.
+  switches (#692). The catalog holds AUDUSD, EURUSD and GBPUSD, quoted in the account
+  currency, USD, and USDCAD, converted at its own quotes. A cross that would need a
+  separate conversion series (EURGBP) is refused.
+- OANDA's currency conversion charge on realized profit and loss.
 
 ## Where it lives
 
@@ -113,6 +143,7 @@ can do worse. The journal records a realized loss beyond planned risk as
 | Price side and ticks | `prices.go` (`seriesFor`, `executable`), `account.go` (`side`) |
 | Margin and closeout | `margin.go`, `broker.go` (`enforceMargin`), `account.go` (`usedMargin`) |
 | Defaults and settings | `numeric.go`, `catalog.go`, `settings.go` |
+| Currency conversion | `conversion.go` (`lossRate`, `toAccount`, `bidAsk.atFill`), `account.go` (`pnlAt`, `unrealizedOf`) |
 
 This document replaces an earlier primer that described the archived
 `internal/risk` pipeline (`risk.Sizer`, `risk.Engine`) and the Account Margin

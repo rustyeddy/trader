@@ -98,7 +98,7 @@ func closeWorstLoser(a *account) (*position, error) {
 	var worstPnL num.Money
 	for _, sym := range a.positionSymbols() {
 		pos := a.positions[sym]
-		pnl, err := pos.unrealizedPnL(a.currency)
+		pnl, err := a.unrealizedOf(pos)
 		if err != nil {
 			return nil, err
 		}

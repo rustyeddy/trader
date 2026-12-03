@@ -144,8 +144,8 @@ func (r riskRoom) over(risk num.Money) (bool, error) {
 }
 
 // grossNotional is the notional of every open position at its latest mark, in
-// the account currency: units times mark, whatever the direction, so nothing
-// offsets.
+// the account currency: units times mark, or units for a pair whose base is the
+// account currency (ADR-096), whatever the direction, so nothing offsets.
 func (act *account) grossNotional() (num.Money, error) {
 	total, err := zeroMoneyOf(act.currency)
 	if err != nil {
@@ -153,7 +153,7 @@ func (act *account) grossNotional() (num.Money, error) {
 	}
 	for _, sym := range act.positionSymbols() {
 		pos := act.positions[sym]
-		n, err := pos.markPrice.MulQuantity(pos.units, act.currency)
+		n, err := act.market(sym).unitNotional(pos.markPrice, act.currency).MulQuantity(pos.units, act.currency)
 		if err != nil {
 			return num.Money{}, err
 		}
@@ -259,7 +259,7 @@ func (act *account) unrealizedPnL() (num.Money, error) {
 		return num.Money{}, err
 	}
 	for _, sym := range act.positionSymbols() {
-		pnl, err := act.positions[sym].unrealizedPnL(act.currency)
+		pnl, err := act.unrealizedOf(act.positions[sym])
 		if err != nil {
 			return num.Money{}, err
 		}
@@ -327,9 +327,9 @@ func (act *account) size(o *order, reserved reservation) error {
 	if !ok {
 		return fmt.Errorf("size %s: %w: %q", o.action, errUnknownInstrument, o.instrument)
 	}
-	if !m.quote.Equal(act.currency) {
-		return fmt.Errorf("size %s: %w: %s is quoted in %s, the account holds %s",
-			o.action, num.ErrCurrencyMismatch, m.key, m.quote, act.currency)
+	if !m.valuedIn(act.currency) {
+		return fmt.Errorf("size %s: %w: %s is quoted in %s and its base is %s, the account holds %s",
+			o.action, num.ErrCurrencyMismatch, m.key, m.quote, m.base, act.currency)
 	}
 	if o.action == open && !m.listing.Tradable() {
 		return fmt.Errorf("size %s: %w: %s", o.action, errNotTradable, m.key)
@@ -394,6 +394,14 @@ func entryBound(o *order, m *market) (buffer, bound num.Price, bounded bool, err
 //	gross_leverage = (equity * maxGrossLeverage - held - pending) / (price + entryBuffer)
 //	aggregate_risk = (equity * maxAggregateRisk - heldRisk - pendingRisk) / (stopDistance + entryBuffer)
 //	marginAvailable = equity - usedMargin - reserved.margin
+//
+// In a pair whose base is the account currency (ADR-096) the notional of a unit is
+// 1, so price and price + entryBuffer are 1 in the margin, notional and leverage
+// limits, and the risk and aggregate risk budgets are converted into the quote
+// currency at the planned-loss rate (market.lossRate: the stop for a long, the
+// lower of the price bound and the stop less the spread allowance for a short)
+// before they are divided by the distance. Planned risk and the risk at the bound
+// are converted back at that rate, which the sized line records.
 //
 // held is the notional of the open positions at their marks and pending that of
 // the account's pending opens at their reference prices (reserved.notional). An
@@ -497,6 +505,20 @@ func (act *account) sizeOpen(o *order, m *market, reserved reservation) error {
 	if err != nil {
 		return fmt.Errorf("size open: %w", err)
 	}
+	// The lowest bid the entry may fill at: its price bound, or its price in a
+	// market that bypasses the bound.
+	lowestBid := o.price
+	if bounded {
+		lowestBid = bound
+	}
+	riskRate, err := m.lossRate(act.currency, o.direction, o.stopLoss, lowestBid, num.Price{})
+	if err != nil {
+		return fmt.Errorf("size open: %w", err)
+	}
+	quoteBudget, err := toQuote(riskBudget, riskRate, m.quote)
+	if err != nil {
+		return fmt.Errorf("size open: %w", err)
+	}
 	// The leverage caps are judged at the fill too, on the fill's notional, so
 	// they size at the sizing price plus the entry buffer: a fill up to the
 	// buffer above the price, a long's worst accepted or a short's better than
@@ -505,6 +527,8 @@ func (act *account) sizeOpen(o *order, m *market, reserved reservation) error {
 	if err != nil {
 		return fmt.Errorf("size open: %w", err)
 	}
+	capPrice = m.unitNotional(capPrice, act.currency)
+	unitPrice := m.unitNotional(o.price, act.currency)
 	// A limit too large for a Money or a Quantity does not bind: another limit
 	// is smaller. If none fits, the order is refused with the overflow, never
 	// wrapped.
@@ -517,12 +541,12 @@ func (act *account) sizeOpen(o *order, m *market, reserved reservation) error {
 		budget func() (num.Money, error)
 		per    num.Price
 	}{
-		{"risk", func() (num.Money, error) { return riskBudget, nil }, riskDist},
-		{"margin", func() (num.Money, error) { return margin.DivRate(m.rules.marginRate) }, o.price},
-		{"notional", func() (num.Money, error) { return act.maxOrderNotional, nil }, o.price},
+		{"risk", func() (num.Money, error) { return quoteBudget, nil }, riskDist},
+		{"margin", func() (num.Money, error) { return margin.DivRate(m.rules.marginRate) }, unitPrice},
+		{"notional", func() (num.Money, error) { return act.maxOrderNotional, nil }, unitPrice},
 		{"order_leverage", func() (num.Money, error) { return room.order, nil }, capPrice},
 		{"gross_leverage", func() (num.Money, error) { return room.gross, nil }, capPrice},
-		{"aggregate_risk", func() (num.Money, error) { return risky.room, nil }, riskDist},
+		{"aggregate_risk", func() (num.Money, error) { return toQuote(risky.room, riskRate, m.quote) }, riskDist},
 	} {
 		if !room.capped && (l.name == "order_leverage" || l.name == "gross_leverage") ||
 			!risky.limited && l.name == "aggregate_risk" {
@@ -556,7 +580,7 @@ func (act *account) sizeOpen(o *order, m *market, reserved reservation) error {
 		return fmt.Errorf("size open: %w", err)
 	}
 	for !units.IsZero() {
-		over, err := act.overBudget(o, m, units, riskDist, riskBudget, margin, room, risky, capPrice)
+		over, err := act.overBudget(o, m, units, riskDist, riskRate, riskBudget, margin, room, risky, capPrice)
 		if err != nil {
 			return fmt.Errorf("size open: %w", err)
 		}
@@ -584,19 +608,39 @@ func (act *account) sizeOpen(o *order, m *market, reserved reservation) error {
 		return reject(o, o.Time, "%w: %s units, minimum %s", errOrderTooSmall, units, least)
 	}
 
-	planned, err := dist.MulQuantity(units, act.currency)
+	planned, err := act.lossAt(m, dist, units, riskRate)
 	if err != nil {
 		return fmt.Errorf("size open: planned risk: %w", err)
 	}
 	if bounded {
-		atBound, err := riskDist.MulQuantity(units, act.currency)
+		atBound, err := act.lossAt(m, riskDist, units, riskRate)
 		if err != nil {
 			return fmt.Errorf("size open: risk at the bound: %w", err)
 		}
 		o.priceBound, o.entryBuffer, o.risk.atBound = bound, buffer, atBound
 	}
-	o.units, o.risk.planned = units, planned
+	o.units, o.risk.planned, o.risk.rate = units, planned, riskRate
 	return nil
+}
+
+// lossAt is the loss of units over the distance dist in m's quote currency,
+// converted into the account currency at rate (none when rate is zero).
+func (act *account) lossAt(m *market, dist num.Price, units num.Quantity, rate num.Price) (num.Money, error) {
+	loss, err := dist.MulQuantity(units, m.quote)
+	if err != nil {
+		return num.Money{}, err
+	}
+	return fromQuote(loss, rate, act.currency)
+}
+
+// market is the market of an instrument the account holds or has sized: sizing
+// refuses an unknown one, so only a bug can reach here with one.
+func (act *account) market(instrument string) *market {
+	m, ok := act.markets.lookup(instrument)
+	if !ok {
+		panic(fmt.Sprintf("market %q: %v", instrument, errUnknownInstrument))
+	}
+	return m
 }
 
 // sizeLimit is the most units one budget allows.
@@ -607,10 +651,11 @@ type sizeLimit struct {
 
 // overBudget reports whether units, sized for o, risk more than the risk budget
 // or the aggregate risk room over riskDist (the stop distance plus any entry
-// buffer), need more margin than is available, or exceed the order notional limit
-// or a leverage cap.
-func (act *account) overBudget(o *order, m *market, units num.Quantity, riskDist num.Price, riskBudget, margin num.Money, room leverageRoom, risky riskRoom, capPrice num.Price) (bool, error) {
-	risk, err := riskDist.MulQuantity(units, act.currency)
+// buffer, converted at riskRate), need more margin than is available, or exceed
+// the order notional limit or a leverage cap. capPrice is the notional of a unit
+// at the price plus the buffer.
+func (act *account) overBudget(o *order, m *market, units num.Quantity, riskDist, riskRate num.Price, riskBudget, margin num.Money, room leverageRoom, risky riskRoom, capPrice num.Price) (bool, error) {
+	risk, err := act.lossAt(m, riskDist, units, riskRate) // in the account currency, so the check is there
 	if err != nil {
 		return false, err
 	}
@@ -618,7 +663,7 @@ func (act *account) overBudget(o *order, m *market, units num.Quantity, riskDist
 	if err != nil {
 		return false, err
 	}
-	notional, err := o.price.MulQuantity(units, act.currency)
+	notional, err := m.unitNotional(o.price, act.currency).MulQuantity(units, act.currency)
 	if err != nil {
 		return false, err
 	}
@@ -649,12 +694,13 @@ func (act *account) overBudget(o *order, m *market, units num.Quantity, riskDist
 	return overRisk > 0 || overMargin > 0 || overNotional > 0 || overLeverage != "" || overAggregate, nil
 }
 
-// mark values the open position in b's instrument at the bar's close. The
-// broker calls it after the bar's fills, so a position opened at the bar's open
-// is valued at its close.
+// mark values the open position in b's instrument at the bar's close, with the
+// bar's closing bid and ask for a converted market (ADR-096). The broker calls it
+// after the bar's fills, so a position opened at the bar's open is valued at its
+// close.
 func (a *account) mark(b marketdata.Bar) {
 	if pos := a.positions[b.Instrument]; pos != nil {
-		pos.markPrice = b.OHLC().Close
+		pos.markPrice, pos.markQuote = b.OHLC().Close, closingQuote(b)
 	}
 }
 
@@ -677,6 +723,10 @@ func (a *account) side(o *order) (buys, sided bool) {
 // together, so a failed fill leaves the account as it was. One position per
 // instrument (netting): an open creates it, a close removes it and the order takes
 // the closed size. Add and reduce wait on the size type.
+//
+// In a converted market (ADR-096) the fill's quote is o.fillQuote, which
+// broker.fill sets: a close's profit or loss is converted at it, and an open's
+// risk at the fill uses its spread.
 //
 // others is what the broker knows of the account's other exposure, the filling
 // order's own reservation left out (see broker.reserved): an open is rechecked
@@ -701,6 +751,7 @@ func (a *account) applyFill(o *order, p num.Price, at time.Time, others reservat
 		// Sizing checked the margin when the order was submitted, but a resting
 		// order fills later, after equity may have fallen. The instruction is
 		// never resized: it fills as submitted or is rejected.
+		m := a.market(o.instrument)
 		need, err := a.markets.marginFor(o.instrument, o.units, p, a.currency)
 		if err != nil {
 			return err
@@ -717,7 +768,7 @@ func (a *account) applyFill(o *order, p num.Price, at time.Time, others reservat
 			return rejected("%w: %s needs %s of margin at the fill, %s available",
 				errInsufficientMargin, o.instrument, need, avail)
 		}
-		notional, err := p.MulQuantity(o.units, a.currency)
+		notional, err := m.unitNotional(p, a.currency).MulQuantity(o.units, a.currency)
 		if err != nil {
 			return err
 		}
@@ -746,10 +797,27 @@ func (a *account) applyFill(o *order, p num.Price, at time.Time, others reservat
 		// Recorded, and admitted on only against the aggregate limit: the price
 		// bound above is what limits the order's own risk.
 		var atFill num.Money // unset without a stop; order.validate requires one
+		var fillRate num.Price
 		if !o.stopLoss.IsZero() {
-			if atFill, err = riskToStop(o.direction, o.units, p, o.stopLoss, a.currency); err != nil {
+			// A converted short's planned loss is at the lower of its entry bid and
+			// its stop less the allowance, raised to the spread the fill observed
+			// when that is wider (ADR-096).
+			var spread num.Price
+			if m.converted(a.currency) {
+				if spread, err = o.fillQuote.spread(); err != nil {
+					return fmt.Errorf("risk at fill of %s: %w: %w", o.instrument, errNoConversionQuote, err)
+				}
+			}
+			if fillRate, err = m.lossRate(a.currency, o.direction, o.stopLoss, p, spread); err != nil {
 				return fmt.Errorf("risk at fill of %s: %w", o.instrument, err)
 			}
+			if atFill, err = riskToStop(o.direction, o.units, p, o.stopLoss, m.quote); err != nil {
+				return fmt.Errorf("risk at fill of %s: %w", o.instrument, err)
+			}
+			if atFill, err = fromQuote(atFill, fillRate, a.currency); err != nil {
+				return fmt.Errorf("risk at fill of %s: %w", o.instrument, err)
+			}
+			o.risk.fillAllowance = m.spreadAllowance(a.currency, o.direction, spread)
 		}
 		risky, err := a.riskRoom(equity, others)
 		if err != nil {
@@ -766,7 +834,19 @@ func (a *account) applyFill(o *order, p num.Price, at time.Time, others reservat
 					errRiskLimit, o.instrument, atFill, risky.room)
 			}
 		}
-		o.risk.atFill = atFill
+		// The price bound limits the entry price, not the rate a converted short's
+		// risk is valued at: a wider spread the fill observed can raise its risk at
+		// the fill inside the bound. The risk at the bound is the most an accepted
+		// fill may risk, so such a fill is rejected, never resized (ADR-096).
+		if atFill.IsValid() && o.risk.atBound.IsValid() {
+			if over, err := atFill.Cmp(o.risk.atBound); err != nil {
+				return err
+			} else if over > 0 {
+				return rejected("%w: %s risks %s at the fill, %s at the bound",
+					errRiskOverBound, o.instrument, atFill, o.risk.atBound)
+			}
+		}
+		o.risk.atFill, o.risk.fillRate = atFill, fillRate
 		a.positions[o.instrument] = &position{
 			instrument:  o.instrument,
 			direction:   o.direction,
@@ -774,6 +854,7 @@ func (a *account) applyFill(o *order, p num.Price, at time.Time, others reservat
 			entryPrice:  p,
 			entryTime:   at,
 			markPrice:   p,
+			markQuote:   o.fillQuote,
 			openOrder:   o.id,
 			plannedRisk: o.risk.planned,
 		}
@@ -781,7 +862,7 @@ func (a *account) applyFill(o *order, p num.Price, at time.Time, others reservat
 		if pos == nil {
 			return rejected("%w: %s", errNoPosition, o.instrument)
 		}
-		pnl, err := pos.pnlAt(p, a.currency) // realized: closing at the fill
+		pnl, conv, err := a.pnlAt(pos, p, o.fillQuote) // realized: closing at the fill
 		if err != nil {
 			return err
 		}
@@ -793,7 +874,7 @@ func (a *account) applyFill(o *order, p num.Price, at time.Time, others reservat
 		if err != nil {
 			return fmt.Errorf("excess loss of %s: %w", o.instrument, err)
 		}
-		o.risk.openOrder, o.risk.excess = pos.openOrder, excess
+		o.risk.openOrder, o.risk.excess, o.conversion = pos.openOrder, excess, conv
 		a.balance = balance
 		o.units = pos.units
 		a.trades = append(a.trades, trade{
@@ -847,9 +928,25 @@ func excessLoss(pnl, planned num.Money) (num.Money, error) {
 	return loss.Sub(planned)
 }
 
-// unrealizedPnL is the profit or loss of the position at its latest mark.
-func (p *position) unrealizedPnL(currency num.Currency) (num.Money, error) {
-	return p.pnlAt(p.markPrice, currency)
+// unrealizedOf is the profit or loss of pos at its latest mark, in the account
+// currency: converted, in a converted market, at the bid or ask it was marked
+// with (ADR-096).
+func (act *account) unrealizedOf(pos *position) (num.Money, error) {
+	pnl, _, err := act.pnlAt(pos, pos.markPrice, pos.markQuote)
+	return pnl, err
+}
+
+// pnlAt is the profit or loss of pos valued at exit, in the account currency: in
+// the quote currency, then converted at q in a converted market, a gain at the ask
+// and a loss at the bid (market.toAccount). The conversion is zero for a market
+// that needs none.
+func (act *account) pnlAt(pos *position, exit num.Price, q bidAsk) (num.Money, conversion, error) {
+	m := act.market(pos.instrument)
+	pnl, err := pos.pnlAt(exit, m.quote)
+	if err != nil {
+		return num.Money{}, conversion{}, err
+	}
+	return m.toAccount(pnl, act.currency, q)
 }
 
 // pnlAt is the profit or loss of the position valued at exit: realized when
@@ -857,8 +954,8 @@ func (p *position) unrealizedPnL(currency num.Currency) (num.Money, error) {
 // quantity times a price difference needs no rounding. Cents appear only when
 // it is printed, floored toward a larger loss (ADR-086).
 //
-// It excludes spread and commission. The quote currency is the account
-// currency; account.size refuses an instrument quoted in another.
+// It excludes spread and commission. It is in currency, the market's quote
+// currency; account.pnlAt converts it into the account's.
 func (p *position) pnlAt(exit num.Price, currency num.Currency) (num.Money, error) {
 	dist, above, err := priceDiff(exit, p.entryPrice)
 	if err != nil {
