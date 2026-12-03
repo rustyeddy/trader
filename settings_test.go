@@ -43,7 +43,11 @@ func TestRunSeries_SummaryReportsTheSettingsTheRunUsed(t *testing.T) {
 			{"instrument": "NZDUSD", "margin_rate": "0.05", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0004",
 			 "quote_currency": "USD", "conversion": "none"},
 			{"instrument": "USDCAD", "margin_rate": "0.02", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0004",
-			 "quote_currency": "CAD", "conversion": "inverse_own_quotes", "stop_spread_allowance": "0.0015"}
+			 "quote_currency": "CAD", "conversion": "inverse_own_quotes", "stop_spread_allowance": "0.0015"},
+			{"instrument": "USDCHF", "margin_rate": "0.02", "min_units": "1", "unit_step": "1", "entry_buffer": "0.0004",
+			 "quote_currency": "CHF", "conversion": "inverse_own_quotes", "stop_spread_allowance": "0.0015"},
+			{"instrument": "USDJPY", "margin_rate": "0.02", "min_units": "1", "unit_step": "1", "entry_buffer": "0.03",
+			 "quote_currency": "JPY", "conversion": "inverse_own_quotes", "stop_spread_allowance": "0.1"}
 		]
 	}`, string(got))
 }
@@ -77,7 +81,7 @@ func TestSettingsOf_ReportsNonDefaultSettings(t *testing.T) {
 
 	assert.Equal(t, num.MustParseRate("0.002"), got.RiskPerTrade)
 	assert.Equal(t, usd(1_000_000), got.MaxOrderNotional)
-	require.Len(t, got.Instruments, 5) // in key order: AUDUSD, EURUSD, GBPUSD, NZDUSD, USDCAD
+	require.Len(t, got.Instruments, 7) // in key order: AUDUSD, EURUSD, GBPUSD, NZDUSD, USDCAD, USDCHF, USDJPY
 	assert.Equal(t, InstrumentLimits{Instrument: "EURUSD", MarginRate: rateTwoPercent,
 		MinUnits: oneUnit, UnitStep: oneUnit, MaxUnits: qty(500_000),
 		QuoteCurrency: usdCurrency, Conversion: ConversionNone}, got.Instruments[1])

@@ -60,7 +60,7 @@ func (r rawMarket) config(t *testing.T) marketConfig {
 func TestDefaultCatalog_HoldsTheSimulatedMarkets(t *testing.T) {
 	c := testMarkets()
 
-	assert.Equal(t, []string{"AUDUSD", "EURUSD", "GBPUSD", "NZDUSD", "USDCAD"}, c.keys())
+	assert.Equal(t, []string{"AUDUSD", "EURUSD", "GBPUSD", "NZDUSD", "USDCAD", "USDCHF", "USDJPY"}, c.keys())
 	eur, ok := c.lookup("EURUSD")
 	require.True(t, ok)
 	assert.Equal(t, rateTwoPercent, eur.rules.marginRate)
@@ -499,24 +499,33 @@ func TestCatalog_NormalizeChangesNothingWhenAnyBarIsRefused(t *testing.T) {
 	}
 }
 
-// An entry buffer is a whole number of ticks within the engine's price bound,
-// zero included; a market cannot both set one and bypass the bound.
+// An entry buffer is a whole number of the market's ticks within the engine's
+// price bound, zero included; a market cannot both set one and bypass the bound.
+// At a 0.001 tick (USDJPY) a pip is 0.01, and a five-decimal distance is off it.
 func TestNewCatalog_ChecksTheEntryBuffer(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
+		tick      string // "" is 0.00001
 		buffer    string
 		unbounded bool
 		ok        bool
 	}{
-		{"two pips", "0.0002", false, true},
-		{"zero", "0", false, true},
-		{"one tick", "0.00001", false, true},
-		{"a fraction of a tick", "0.000015", false, false},
-		{"above the largest price", "10000.00001", false, false},
-		{"with a bypass", "0.0002", true, false},
+		{"two pips", "", "0.0002", false, true},
+		{"zero", "", "0", false, true},
+		{"one tick", "", "0.00001", false, true},
+		{"a fraction of a tick", "", "0.000015", false, false},
+		{"above the largest price", "", "10000.00001", false, false},
+		{"with a bypass", "", "0.0002", true, false},
+		{"three pips at a 0.001 tick", "0.001", "0.03", false, true},
+		{"one 0.001 tick", "0.001", "0.001", false, true},
+		{"four five-decimal pips at a 0.001 tick", "0.001", "0.0004", false, false},
+		{"half a 0.001 tick", "0.001", "0.0005", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := goodRaw("EURUSD")
+			if tc.tick != "" {
+				r.tick = tc.tick
+			}
 			b := num.MustParsePrice(tc.buffer)
 			r.rules.entryBuffer, r.rules.unbounded = &b, tc.unbounded
 
@@ -532,8 +541,8 @@ func TestNewCatalog_ChecksTheEntryBuffer(t *testing.T) {
 }
 
 // The simulated markets a run trades: EURUSD allows 2 pips and GBPUSD 3
-// (#754), AUDUSD 3 (#770), NZDUSD 4 (#775), USDCAD 4 (#771), and none bypasses
-// the bound.
+// (#754), AUDUSD 3 (#770), NZDUSD 4 (#775), USDCAD 4 (#771), USDCHF 4 and
+// USDJPY 3 of its 0.01 pips (#775), and none bypasses the bound.
 func TestDefaultCatalog_EntryBuffers(t *testing.T) {
 	c := boundedMarkets()
 
@@ -547,13 +556,18 @@ func TestDefaultCatalog_EntryBuffers(t *testing.T) {
 	assert.Equal(t, px(40), *c.byKey["NZDUSD"].rules.entryBuffer)
 	require.NotNil(t, c.byKey["USDCAD"].rules.entryBuffer)
 	assert.Equal(t, px(40), *c.byKey["USDCAD"].rules.entryBuffer)
+	require.NotNil(t, c.byKey["USDCHF"].rules.entryBuffer)
+	assert.Equal(t, px(40), *c.byKey["USDCHF"].rules.entryBuffer)
+	require.NotNil(t, c.byKey["USDJPY"].rules.entryBuffer)
+	assert.Equal(t, num.MustParsePrice("0.03"), *c.byKey["USDJPY"].rules.entryBuffer)
 	for _, key := range c.keys() {
 		assert.False(t, c.byKey[key].rules.unbounded, key)
 	}
 }
 
 // USDCAD (#771, ADR-096): a USD-base pair quoted and settled in CAD, at 2% margin,
-// with a 15-pip stop spread allowance for shorts. Only it has an allowance.
+// with a 15-pip stop spread allowance for shorts. Only the USD-base pairs have an
+// allowance.
 func TestDefaultCatalog_HoldsUSDCAD(t *testing.T) {
 	c := boundedMarkets()
 	m, ok := c.lookup("USDCAD")
@@ -576,17 +590,23 @@ func TestDefaultCatalog_HoldsUSDCAD(t *testing.T) {
 func TestNewCatalog_ChecksTheStopSpreadAllowance(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
+		quote     string // "" is CAD, at a 0.00001 tick; JPY is at 0.001
 		allowance string
 		ok        bool
 	}{
-		{"fifteen pips", "0.0015", true},
-		{"zero", "0", true},
-		{"a fraction of a tick", "0.000015", false},
-		{"above the largest price", "10000.00001", false},
+		{"fifteen pips", "", "0.0015", true},
+		{"zero", "", "0", true},
+		{"a fraction of a tick", "", "0.000015", false},
+		{"above the largest price", "", "10000.00001", false},
+		{"ten yen pips", "JPY", "0.10", true},
+		{"fifteen five-decimal pips at a 0.001 tick", "JPY", "0.0015", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := goodRaw("USDCAD")
 			r.base, r.quote, r.settle = "USD", "CAD", "CAD"
+			if tc.quote == "JPY" {
+				r.key, r.symbol, r.quote, r.settle, r.tick = "USDJPY", "USDJPY", "JPY", "JPY", "0.001"
+			}
 			a := num.MustParsePrice(tc.allowance)
 			r.rules.stopSpreadAllowance = &a
 
@@ -597,6 +617,75 @@ func TestNewCatalog_ChecksTheStopSpreadAllowance(t *testing.T) {
 				return
 			}
 			require.ErrorIs(t, err, errCatalog)
+		})
+	}
+}
+
+// USDCHF and USDJPY (#775, ADR-096): USD-base pairs quoted and settled in CHF and
+// JPY, at 2% margin. USDCHF quotes to five decimals like USDCAD; USDJPY to three,
+// so its tick is 0.001, its pip 0.01, its 3-pip entry buffer 0.03 and its 10-pip
+// stop spread allowance 0.10. Each is a whole number of its own ticks.
+func TestDefaultCatalog_HoldsUSDCHFAndUSDJPY(t *testing.T) {
+	c := boundedMarkets()
+	for _, tc := range []struct {
+		key, quote, tick, buffer, allowance string
+	}{
+		{"USDCHF", "CHF", "0.00001", "0.0004", "0.0015"},
+		{"USDJPY", "JPY", "0.001", "0.03", "0.10"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			m, ok := c.lookup(tc.key)
+			require.True(t, ok)
+			quote := num.MustParseCurrency(tc.quote)
+			assert.Equal(t, instr.CurrencyPairID(usdCurrency, quote), m.instrument.ID())
+			assert.Equal(t, usdCurrency, m.base)
+			assert.Equal(t, quote, m.quote)
+			assert.Equal(t, quote, m.listing.Spec().SettlementCurrency())
+			assert.Equal(t, rateTwoPercent, m.rules.marginRate)
+			assert.Equal(t, oneUnit, m.unitStep)
+			assert.Equal(t, num.MustParsePrice(tc.tick), m.tick)
+			assert.True(t, m.converted(usdCurrency))
+			require.NotNil(t, m.rules.entryBuffer)
+			assert.Equal(t, num.MustParsePrice(tc.buffer), *m.rules.entryBuffer)
+			require.NotNil(t, m.rules.stopSpreadAllowance)
+			assert.Equal(t, num.MustParsePrice(tc.allowance), *m.rules.stopSpreadAllowance)
+			for _, p := range []num.Price{*m.rules.entryBuffer, *m.rules.stopSpreadAllowance} {
+				whole, err := p.DivisibleBy(m.tick)
+				require.NoError(t, err)
+				assert.True(t, whole, "%s is a whole number of ticks", p)
+			}
+		})
+	}
+	for _, key := range []string{"AUDUSD", "EURUSD", "GBPUSD", "USDCAD", "USDCHF"} {
+		assert.Equal(t, px(1), c.byKey[key].tick, "%s quotes to five decimals", key)
+	}
+}
+
+// An order's prices must be whole ticks of its own market: at USDJPY's 0.001 a
+// five-decimal stop such as 149.2505 is refused, never rounded, and 149.251 is
+// accepted.
+func TestMarket_CheckOrderPrices_AtTheJPYTick(t *testing.T) {
+	m := boundedMarkets().byKey["USDJPY"]
+	for _, tc := range []struct {
+		price, stop string
+		ok          bool
+	}{
+		{"150.000", "149.251", true},
+		{"150.000", "149.2505", false},
+		{"150.0001", "149.251", false},
+		{"150.00", "149.25", true},
+	} {
+		t.Run(tc.price+"/"+tc.stop, func(t *testing.T) {
+			o := &order{instrument: "USDJPY", price: num.MustParsePrice(tc.price), stopLoss: num.MustParsePrice(tc.stop)}
+
+			err := m.checkOrderPrices(o)
+
+			if tc.ok {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, errInvalidOrder)
+			assert.Contains(t, err.Error(), "0.001")
 		})
 	}
 }

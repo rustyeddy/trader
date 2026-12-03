@@ -1,6 +1,7 @@
 package trader
 
 import (
+	"fmt"
 	"math/big"
 	"testing"
 
@@ -105,6 +106,32 @@ func TestMarket_ConvertedValuedInAndUnitNotional(t *testing.T) {
 	assert.False(t, cat.byKey["USDCAD"].converted(cadCurrency), "a CAD account would value it directly")
 }
 
+// USDJPY's planned-loss rates are the same rule in yen: its allowance is 0.10.
+func TestMarket_LossRate_USDJPY(t *testing.T) {
+	m, ok := boundedMarkets().lookup("USDJPY")
+	require.True(t, ok)
+	for _, tc := range []struct {
+		name              string
+		d                 direction
+		stop, bid, spread string
+		want              string
+	}{
+		{"a long converts at its stop", long, "149.250", "150.000", "0", "149.250"},
+		{"a short at its bid when its stop is far", short, "150.750", "149.970", "0", "149.970"},
+		{"a short at its stop less the allowance when that is lower", short, "150.050", "149.970", "0", "149.950"},
+		{"an observed spread within the allowance changes nothing", short, "150.050", "149.970", "0.080", "149.950"},
+		{"a wider observed spread raises the allowance", short, "150.050", "149.970", "0.250", "149.800"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := num.MustParsePrice
+			got, err := m.lossRate(usdCurrency, tc.d, p(tc.stop), p(tc.bid), p(tc.spread))
+
+			require.NoError(t, err)
+			assert.Equal(t, p(tc.want), got)
+		})
+	}
+}
+
 // A long's planned loss is converted at its stop; a short's at the lower of the
 // lowest bid on its path and its stop less the allowance, or less a wider observed
 // spread (ADR-096, owner decision on #771).
@@ -188,6 +215,44 @@ func TestFromQuoteAndToQuote_AgreeWithTheExactReference(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, usd(5), got)
 	})
+}
+
+// At JPY scale (#775) a conversion is still one exact division rounded once,
+// half-even at 1e-8 USD: the error against the exact quotient is at most 0.5e-8
+// USD at every rate, whatever the size of the yen amount. The sweep covers every
+// USDJPY rate since 2010 (75.318 to 163.995) and amounts from one tick on one
+// unit to 50,000,000 units (the order notional limit) moved 165 yen; the round
+// trip back to yen is one multiplication rounded at 1e-8 JPY.
+func TestFromQuote_AtJPYScaleIsWithinHalfAUnitOfTheEighthDecimal(t *testing.T) {
+	jpy := num.MustParseCurrency("JPY")
+	half := big.NewRat(1, 200_000_000) // 0.5e-8
+	units := []int64{1, 7, 999, 24_351, 333_333, 50_000_000}
+	dists := []string{"0.001", "0.037", "0.750", "1.999", "12.345", "165.000"}
+	checked := 0
+	for r := int64(75_000); r <= 165_000; r += 997 { // rates in thousandths of a yen
+		rate := num.MustParsePrice(fmt.Sprintf("%d.%03d", r/1000, r%1000))
+		for _, u := range units {
+			for _, d := range dists {
+				for _, sign := range []string{"", "-"} {
+					exactJPY := new(big.Rat).Mul(big.NewRat(u, 1), ratText(sign+d))
+					amount := num.MustParseMoney(exactJPY.FloatString(3), jpy)
+					got, err := fromQuote(amount, rate, usdCurrency)
+					require.NoError(t, err)
+
+					exact := new(big.Rat).Quo(exactJPY, ratP(rate))
+					require.Equal(t, usdOf(exact), got, "%s / %s", amount, rate)
+					diff := new(big.Rat).Sub(ratM(got), exact)
+					require.LessOrEqual(t, diff.Abs(diff).Cmp(half), 0, "%s / %s is within 0.5e-8 USD", amount, rate)
+
+					back, err := toQuote(got, rate, jpy)
+					require.NoError(t, err)
+					require.Equal(t, num.MustParseMoney(round8(new(big.Rat).Mul(ratM(got), ratP(rate))), jpy), back)
+					checked++
+				}
+			}
+		}
+	}
+	assert.Equal(t, 91*6*6*2, checked)
 }
 
 // A gain is divided by the ask and a loss by the bid, and the record says whether
