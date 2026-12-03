@@ -369,6 +369,30 @@ as `failed` with the events recorded until then, and the server goes on. Interru
 [`examples/emax`](../examples/emax/README.md) is the canonical client (the same EMAX,
 written against the public SDK); its README says how to run it and read the journal.
 
+A strategy client can also manage its protective stop (#776). An open may carry
+`trail`, a price distance the broker's stop then trails the market by, and an `amend`
+order tightens the stop of the position it holds: a new `stop_loss` (a long's only up,
+a short's only down, still on the losing side of the latest mark), a shorter `trail`,
+or both. On an amend a zero or missing `trail` leaves the trail as it is; only on an
+open does it mean a fixed stop. An amend cannot set or move a target: one with
+`take_profit` fails the run. Stops, targets, trails and limit or stop triggers must be
+whole ticks, and an off-tick one fails the run; a market open's `price` is only a
+reference, which Trader replaces with the decision close rounded to a tick. An amend
+decided on a group is in force from the next group's bars, so the bars it was decided
+on can never trigger it, and a gap past it fills at the next bar's open. It is
+journaled as an order of its own, and the client is told with the next group:
+`accepted` then `filled`, meaning the requested stop was applied when the amend was
+processed (by the time the client hears it, a trail may have tightened the stop
+further, or the stop may have filled), or `rejected` with the reason (no position, a
+loosening, the wrong side), in which case nothing changed. The trail's later moves are
+not reported; the exit is. A limit or stop entry that fills inside a bar trails from
+that bar's whole high or low, even if the extreme came before the fill: bars have no
+path, so this is an approximation. Trader still sizes from the open's `stop_loss`, and
+an ATR or Chandelier stop is the strategy's own calculation, sent as an amend.
+Trader v0.6.0 and earlier do not support `trail` or `amend`: they refuse the request
+and fail the run. Servers that contain this change support both. The `strategy.Order`
+GoDoc is the full contract.
+
 ### Run settings
 
 `run.json` has a `settings` object from the moment the run exists: the risk and account
