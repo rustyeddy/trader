@@ -8,7 +8,8 @@ Accepted (owner approval, #771: the review of 2026-12-01 and the choice of a
 
 Extended to USDCHF and USDJPY by #775 (see "Amendment: USDCHF and USDJPY" below):
 the model is unchanged; the amendment adds the instruments, a per-instrument tick
-and their settings, which await the owner's approval on #775.
+and their settings, which the owner approved on #775
+(https://github.com/rustyeddy/trader/issues/775#issuecomment-7377114638).
 
 It partially amends ADR-087: its "Currency" subsection requires the instrument's
 quote currency to equal the account currency and puts conversion
@@ -219,7 +220,9 @@ distance in the pair's own units: USDJPY's 3 pips are 0.03.
 - A test sweeps rates from 75 to 165 and amounts from one tick on one unit to that
   maximum against an exact rational reference.
 
-** Settings proposed for USDCHF and USDJPY (awaiting the owner's approval on #775)
+** Settings for USDCHF and USDJPY (owner approval on #775)
+
+Approved by the owner on #775 (https://github.com/rustyeddy/trader/issues/775#issuecomment-7377114638), as proposed there with the evidence below.
 
 The windows and rules were fixed before measuring, as for USDCAD: OANDA canonical H1,
 calibration 2015-01-01..2019-01-01, out of sample 2025, with 2026 reported as partial.
@@ -233,12 +236,12 @@ is the p99 of weekday opening spreads, rounded up to a whole pip.
 | margin | 2% | 2% |
 | entry buffer | 4 pips (0.0004): 99.01% of 2015-2018 weekday opens, 98.40% in 2025 | 3 pips (0.03): 99.37%, 98.47% in 2025 |
 | predeclared allowance target | 11 pips: 99.32% in sample, 96.53% in 2025 | 8 pips: 99.37% in sample, 96.56% in 2025 |
-| allowance proposed | 15 pips (0.0015): 99.69% in sample, 100% from 2025 | 10 pips (0.10): 99.90% in sample, 100% from 2025 |
+| allowance (approved) | 15 pips (0.0015): 99.69% in sample, 100% from 2025 | 10 pips (0.10): 99.90% in sample, 100% from 2025 |
 
 As for USDCAD, the predeclared target misses the out-of-sample target because the
 archive's later spreads reach a ceiling: no USDCHF spread above 15.0 pips, and no
 USDJPY spread above 10.0 pips, was observed in the archive from 2025 on, while many
-opens sit exactly at those values. The proposed allowances are those observed maxima,
+opens sit exactly at those values. The approved allowances are those observed maxima,
 following the owner's USDCAD decision; *they are chosen after seeing the 2025 results*
 and should be revisited if later data show wider spreads. At MRV's stop distances (0.5% of price,
 38 pips or more for USDCHF and 50 pips or more for USDJPY) the bound, not the

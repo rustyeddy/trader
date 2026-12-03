@@ -360,8 +360,8 @@ func defaultCatalog() (*catalog, error) {
 	cadAllowance := num.MustParsePrice("0.0015")
 	cad.rules.stopSpreadAllowance = &cadAllowance
 	// USDCHF and USDJPY (#775, ADR-096), measured as USDCAD was on OANDA canonical
-	// H1, calibrated on 2015-2018 and checked on 2025. Proposed values awaiting the
-	// owner's approval on #775.
+	// H1, calibrated on 2015-2018 and checked on 2025. The owner approved these
+	// values on #775: https://github.com/rustyeddy/trader/issues/775#issuecomment-7377114638
 	//
 	// USDCHF: 4 pips, the smallest whole pip covering 99% of 2015-2018 weekday next
 	// opens on the trading side (99.01%; 98.40% in 2025); 2% margin; a 15-pip
