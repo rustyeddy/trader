@@ -220,7 +220,7 @@ the original decided, use full supersession instead.
 | 092 | Provider packages, the store and root-less data APIs (in adr-092-provider-packages-and-store.org) | Accepted (#687); amends parts of 089 |
 | 093 | Trader is the sole risk authority for all requested orders (in adr-093-trader-is-the-risk-authority.org) | Accepted (owner approval, #686) |
 | 095 | Trade-price canonical bars and US equity daily semantics (in adr-095-equity-trade-bars.org) | Accepted (owner approval, #733) |
-| 096 | Valuing a USD-base currency pair in a USD account from its own quotes (in adr-096-usd-base-pair-conversion.org) | Accepted (owner approval, #771); partial amendment of 087 |
+| 096 | Valuing a USD-base currency pair in a USD account from its own quotes (in adr-096-usd-base-pair-conversion.org) | Accepted (owner approval, #771); partial amendment of 087; extended to USDCHF and USDJPY by #775 (settings awaiting approval) |
 
 ADR-065 partially amends public-boundary sub-decisions in ADR-002, 007, 008,
 015, 017, 019, 020, 022, 023, 031, 035, 036, 038, 039, 043, 058, and 062.

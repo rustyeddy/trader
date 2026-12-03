@@ -6,6 +6,10 @@
 Accepted (owner approval, #771: the review of 2026-12-01 and the choice of a
 15-pip stop spread allowance). Implemented by #771.
 
+Extended to USDCHF and USDJPY by #775 (see "Amendment: USDCHF and USDJPY" below):
+the model is unchanged; the amendment adds the instruments, a per-instrument tick
+and their settings, which await the owner's approval on #775.
+
 It partially amends ADR-087: its "Currency" subsection requires the instrument's
 quote currency to equal the account currency and puts conversion
 (=Money.Convert=) out of scope. This ADR allows one more case, a pair whose
@@ -174,10 +178,79 @@ Margin rate 2% (50:1, as EURUSD), entry buffer 0.0004 (4 pips: 99.17% of
 2015-2018 weekday next-open moves on the trading side, 98.91% in 2025) and stop
 spread allowance 0.0015, all owner decisions on #771.
 
+* Amendment: USDCHF and USDJPY (#775)
+
+** Same model, two more pairs
+
+USDCHF and USDJPY are USD-base pairs like USDCAD. Every rule above applies with the
+pair's own quote currency in place of CAD: USD = CHF / USDCHF and USD = JPY / USDJPY,
+a gain at the ask, a loss at the bid, planned losses at the lowest bid on the path,
+the risk at the bound as a ceiling at the entry fill, the same causal quotes and the
+same refusal of a bar without valid quotes. Nothing in the engine is CAD-specific; the
+change is the catalog.
+
+** The tick is the instrument's
+
+The catalog gave every pair a tick of 0.00001. OANDA's canonical USDJPY quotes have
+three decimals (every bid and ask on 2010-2018, 2025 and 2026 to 11-18 is a whole
+number of 0.001; the mid can have a fourth, half a tick), and USDCHF's five, like
+USDCAD's. Each catalog pair now takes its tick: 0.001 for USDJPY, 0.00001 for the
+others. A USDJPY pip is therefore 0.01. The existing checks need no change, since each
+already uses the market's tick: an entry buffer and an allowance must be whole ticks,
+an order's prices must be whole ticks (an off-tick stop is refused, not rounded), a
+fill is rounded to a tick against the order, and an off-tick observed quote is
+converted as observed. The unit step stays 1. A buffer or allowance is a price
+distance in the pair's own units: USDJPY's 3 pips are 0.03.
+
+** Exactness at JPY scale
+
+- Yen amounts (units x price difference) are exact: units are whole and prices are
+  whole 0.001 ticks, far coarser than the 1e-8 scale.
+- A rate is a quote, 75.318 to 163.995 since 2010, also exact.
+- Each conversion is one exact 128-bit division rounded once, half-even, at 1e-8 USD,
+  so |USD - JPY/R| <= 0.5e-8 USD at any rate. That is the same absolute bound as
+  USDCAD's. The smallest yen amount, one tick on one unit, is 0.001/165, about
+  6.1e-6 USD, so the bound is under a thousandth of it.
+- Sizing converts the budget into yen with one rounding at 1e-8 JPY (at most
+  0.5e-8/75, about 6.7e-11 USD), divides by the distance, rounds the units down and
+  verifies them in USD, so the rounding never lets a size exceed its budget.
+- Range: a value holds up to about 9.2e10 at 1e-8. The largest yen amount the limits
+  allow, 50,000,000 units (the order notional limit) moved 165 yen, is 8.25e9 JPY.
+- A test sweeps rates from 75 to 165 and amounts from one tick on one unit to that
+  maximum against an exact rational reference.
+
+** Settings proposed for USDCHF and USDJPY (awaiting the owner's approval on #775)
+
+The windows and rules were fixed before measuring, as for USDCAD: OANDA canonical H1,
+calibration 2015-01-01..2019-01-01, out of sample 2025, with 2026 reported as partial.
+The entry buffer is the smallest whole pip covering 99% of weekday next-open moves on
+the trading side (#754's rule as applied to USDCAD). The predeclared allowance target
+is the p99 of weekday opening spreads, rounded up to a whole pip.
+
+| | USDCHF | USDJPY |
+|-+-+-|
+| tick, pip | 0.00001, 0.0001 | 0.001, 0.01 |
+| margin | 2% | 2% |
+| entry buffer | 4 pips (0.0004): 99.01% of 2015-2018 weekday opens, 98.40% in 2025 | 3 pips (0.03): 99.37%, 98.47% in 2025 |
+| predeclared allowance target | 11 pips: 99.32% in sample, 96.53% in 2025 | 8 pips: 99.37% in sample, 96.56% in 2025 |
+| allowance proposed | 15 pips (0.0015): 99.69% in sample, 100% from 2025 | 10 pips (0.10): 99.90% in sample, 100% from 2025 |
+
+As for USDCAD, the predeclared target misses the out-of-sample target because OANDA's
+later spreads cluster at a cap: from 2025 on no USDCHF opening spread exceeds exactly
+15.0 pips, and no USDJPY one exactly 10.0 pips. The proposed allowances are those caps,
+following the owner's USDCAD decision; *they are chosen after seeing the 2025 results*
+and should be revisited if the caps change. At MRV's stop distances (0.5% of price,
+38 pips or more for USDCHF and 50 pips or more for USDJPY) the bound, not the
+allowance, is the lower rate, so neither allowance costs position size.
+
+USDCHF's calibration window includes the Swiss National Bank's removal of the EUR/CHF
+floor on 2015-01-15: one hourly next-open move of 1011 pips and opening spreads of up
+to 200 pips that day. They are single observations and do not move the percentiles.
+
 * Consequences
 
 - USDCAD can be backtested on the USD account without a second series. USDJPY
-  and USDCHF fit the same rule; they are not added here.
+  and USDCHF fit the same rule; #775 adds them (see the amendment above).
 - Every amount the risk rules compare is in USD, so the rules themselves do not
   change.
 - An ungapped long stop loses at most its USD risk at the bound. An ungapped short
