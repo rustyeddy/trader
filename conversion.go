@@ -63,16 +63,19 @@ func (q bidAsk) spread() (num.Price, error) { return q.ask.Sub(q.bid) }
 func openingQuote(b marketdata.Bar) bidAsk { return bidAsk{bid: b.Bid.Open, ask: b.Ask.Open} }
 func closingQuote(b marketdata.Bar) bidAsk { return bidAsk{bid: b.Bid.Close, ask: b.Ask.Close} }
 
-// atFill is the quote at a fill at p, on the ask when it buys, against q, the
-// quote of the bar's open it filled on (or of its close, for a closeout at the
-// close). A fill at that side's own quote has both sides observed. A fill inside
-// the bar, at a trigger, observed only its own side: the other is p plus or minus
-// q's spread, the last pair known before the fill, and is marked estimated.
-func (q bidAsk) atFill(p num.Price, buys bool) (bidAsk, error) {
+// atFill is the quote at a fill on the ask when it buys, against q, the quote of
+// the bar's open it filled on (or of its close, for a closeout at the close).
+// observed is the price the bar gave the fill, before it was rounded to a tick,
+// and p the rounded price it traded at. A fill at that side's own quote (at the
+// open, or a closeout at the close) has both sides observed, exactly as the bar
+// has them, even off a tick. A fill inside the bar, at a trigger, observed only
+// its own side: the other is p plus or minus q's spread, the last pair known
+// before the fill, and is marked estimated.
+func (q bidAsk) atFill(observed, p num.Price, buys bool) (bidAsk, error) {
 	if q.bid.IsZero() || q.ask.IsZero() {
 		return bidAsk{}, fmt.Errorf("%w: the fill at %s has no quote", errNoConversionQuote, p)
 	}
-	if buys && p.Equal(q.ask) || !buys && p.Equal(q.bid) {
+	if buys && observed.Equal(q.ask) || !buys && observed.Equal(q.bid) {
 		return q, nil
 	}
 	spread, err := q.spread()

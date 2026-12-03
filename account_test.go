@@ -2054,3 +2054,49 @@ func TestAccount_Size_RefusesACrossOfTwoOtherCurrencies(t *testing.T) {
 	assert.False(t, isRejection(err))
 	assert.True(t, o.units.IsZero())
 }
+
+// Rusty's example on #774 (r4772677393): 44,000 units of a short sized at the bid
+// 1.32040, bound 1.32000 and stop 1.32300 risk exactly the USD 100 budget at the
+// bound (132 CAD / 1.32000). Filled at the bound with a 40-pip opening spread its
+// risk at the fill is 132 CAD / 1.31900 = 100.07581501 USD: inside the price bound,
+// with room under the 3% aggregate limit, but over the risk at the bound, so it is
+// rejected. With the 15-pip allowance's spread it is admitted at exactly 100.
+func TestAccount_ApplyFill_AWiderEntrySpreadCannotRiskMoreThanTheBound(t *testing.T) {
+	captureLogs(t)
+	for _, tc := range []struct {
+		name     string
+		ask      int64
+		admitted bool
+		atFill   string
+	}{
+		{"a 40-pip spread is over the bound's risk", 132400, false, "100.07581501"},
+		{"a 15-pip spread is within it", 132150, true, "100"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAccount("a", usd(10000), boundedMarkets())
+			o := cadOpen(short, 132040, 132300)
+			require.NoError(t, a.size(o, noOthers()))
+			require.Equal(t, qty(44000), o.units)
+			require.Equal(t, px(132000), o.priceBound)
+			require.Equal(t, usd(100), o.risk.atBound)
+			room := must1(a.riskRoom(must1(a.equity()), noOthers()))
+			require.Equal(t, usd(300), room.room, "the aggregate check has room")
+			o.fillQuote = bidAsk{bid: px(132000), ask: px(tc.ask)}
+
+			err := a.applyFill(o, px(132000), testStart, noOthers())
+
+			want := num.MustParseMoney(tc.atFill, usdCurrency)
+			assert.Equal(t, want, cadToUSD(qty(44000), px(300), must1(a.market("USDCAD").lossRate(usdCurrency, short, px(132300), px(132000), must1(o.fillQuote.spread())))))
+			if tc.admitted {
+				require.NoError(t, err)
+				assert.Equal(t, want, o.risk.atFill)
+				assert.Contains(t, a.positions, "USDCAD")
+				return
+			}
+			require.ErrorIs(t, err, errRiskOverBound)
+			assert.True(t, isRejection(err))
+			assert.Contains(t, err.Error(), "100.07581501")
+			assert.Empty(t, a.positions)
+		})
+	}
+}

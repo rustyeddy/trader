@@ -180,3 +180,23 @@ func TestSettingsOf_ReportsTheAggregateRiskLimit(t *testing.T) {
 	act.aggregateRiskUnlimited = true
 	assert.Equal(t, AggregateRiskPolicyUnlimited, settingsOf(br, act).AggregateRiskPolicy)
 }
+
+// A settings record made before conversion was recorded (#771), exactly as
+// RunSettings encoded it on main at cedc0f7, decodes and encodes back byte for
+// byte: no field is gained, and the absent quote currency is not an error.
+func TestSettings_APreConversionRecordRoundTrips(t *testing.T) {
+	const legacy = `{"risk_per_trade":"0.01","max_order_notional":{"amount":"50000000","currency":"USD"},` +
+		`"leverage_policy":"caps","max_order_leverage":"5","max_gross_leverage":"10","aggregate_risk_policy":"limit",` +
+		`"max_aggregate_risk":"0.03","margin_policy":"default","margin_closeout_level":"0.5",` +
+		`"fill_price_policy":"trading_side","entry_policy":"price_bound","instruments":[` +
+		`{"instrument":"AUDUSD","margin_rate":"0.05","min_units":"1","unit_step":"1","entry_buffer":"0.0003"},` +
+		`{"instrument":"EURUSD","margin_rate":"0.02","min_units":"1","unit_step":"1","entry_buffer":"0.0002"},` +
+		`{"instrument":"GBPUSD","margin_rate":"0.05","min_units":"1","unit_step":"1","entry_buffer":"0.0003"}]}`
+	var s Settings
+	require.NoError(t, json.Unmarshal([]byte(legacy), &s))
+
+	got, err := json.Marshal(s)
+
+	require.NoError(t, err)
+	assert.Equal(t, legacy, string(got))
+}

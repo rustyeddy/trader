@@ -610,18 +610,19 @@ account never holds CAD.
 | a loss (realized or unrealized) | the bid at that moment |
 | a long's planned loss (`planned_risk`, `risk_at_bound`, `risk_at_fill`, the risk of a held position) | its stop: the stop sells at the bid at that price |
 | a short's planned loss at sizing | the lower of the price bound (the sizing bid less the entry buffer) and the stop less the stop spread allowance, 15 pips |
-| a short's `risk_at_fill` | the lower of the entry bid and the stop less the allowance, or less the fill's own opening spread when that is wider |
+| a short's `risk_at_fill` | the lower of the entry bid and the stop less the allowance, or less the fill's own opening spread when that is wider. A fill whose `risk_at_fill` is then above its `risk_at_bound` is rejected (`risk at the fill over the risk at the bound`), as a fill past the bound is |
 | a held short's risk | the lower of the latest bid and the stop less the allowance |
 
 Which quote, when:
 
 - **At the open** (market orders, and resting orders the bar opened past): the bar's
-  opening bid and ask, both observed.
+  opening bid and ask, both observed, exactly as the bar has them: an off-tick quote
+  is converted at, even though the trade price is rounded to a tick.
 - **Inside the bar** (a stop, target or resting entry that triggers without a gap): the
   fill price is a quote on its own side; the other side is the fill plus or minus the
   bar's opening spread, the last pair known before the fill. The journal marks it
   `conversion_estimated`. Nothing later in the bar, its high, low or close, is used.
-- **A margin closeout** at the close: the closing bid and ask.
+- **A margin closeout** at the close: the closing bid and ask, as observed.
 - **A mark**: the price stays the mid close; the profit or loss is converted at the
   closing bid (a loss) or ask (a gain). `account.jsonl` lists the quotes as `quotes`.
 

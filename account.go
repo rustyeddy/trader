@@ -834,6 +834,18 @@ func (a *account) applyFill(o *order, p num.Price, at time.Time, others reservat
 					errRiskLimit, o.instrument, atFill, risky.room)
 			}
 		}
+		// The price bound limits the entry price, not the rate a converted short's
+		// risk is valued at: a wider spread the fill observed can raise its risk at
+		// the fill inside the bound. The risk at the bound is the most an accepted
+		// fill may risk, so such a fill is rejected, never resized (ADR-096).
+		if atFill.IsValid() && o.risk.atBound.IsValid() {
+			if over, err := atFill.Cmp(o.risk.atBound); err != nil {
+				return err
+			} else if over > 0 {
+				return rejected("%w: %s risks %s at the fill, %s at the bound",
+					errRiskOverBound, o.instrument, atFill, o.risk.atBound)
+			}
+		}
 		o.risk.atFill, o.risk.fillRate = atFill, fillRate
 		a.positions[o.instrument] = &position{
 			instrument:  o.instrument,

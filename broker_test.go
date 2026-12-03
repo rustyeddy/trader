@@ -2282,3 +2282,54 @@ func TestBroker_USDCADMarginCloseoutConvertsAtTheClose(t *testing.T) {
 	assert.Equal(t, conversion{quoteAmount: num.MustParseMoney("-2000", cadCurrency),
 		amount: usdOf(new(big.Rat).Quo(big.NewRat(-2000, 1), ratP(px(131900)))), rate: px(131900), side: basisBid}, cl[0].conversion)
 }
+
+// offTickCADBar is a USDCAD bar on day d whose bid opens and closes at the given
+// prices and whose ask is 2 pips above, all at six decimals: off the 5-decimal
+// tick, as a mid can be and Copilot's example on #774 (r4765019369) is.
+func offTickCADBar(d int, bidOpen, bidClose string) marketdata.Bar {
+	bid := func(s string) num.Price { return num.MustParsePrice(s) }
+	ask := func(s string) num.Price { return must1(bid(s).Add(px(20))) }
+	lo, hi := num.Min(bid(bidOpen), bid(bidClose)), num.Max(bid(bidOpen), bid(bidClose))
+	b := marketdata.OHLC{Open: bid(bidOpen), High: hi, Low: lo, Close: bid(bidClose)}
+	a := marketdata.OHLC{Open: ask(bidOpen), High: must1(hi.Add(px(20))), Low: must1(lo.Add(px(20))), Close: ask(bidClose)}
+	return daily(marketdata.Bar{Instrument: "USDCAD", Time: testStart.AddDate(0, 0, d), Bid: b, Ask: a, Mid: b})
+}
+
+// A fill at an off-tick bar open, or a closeout at an off-tick close, trades at the
+// rounded price but is converted at the quote the bar observed, not estimated: a
+// long closed on the bid open 1.330005 gains at the ask open 1.330205, and a
+// closeout on the bid close 1.318995 loses at that bid.
+func TestBroker_USDCADOffTickQuotesAreObservedNotEstimated(t *testing.T) {
+	captureLogs(t)
+	t.Run("a strategy close at an off-tick open", func(t *testing.T) {
+		br, act := boundedBroker()
+		cadFilled(t, br, cadOpen(long, 132000, 131500), cadBar(1, [4]int64{131990, 132050, 131950, 132000}, 20, 20))
+		cl := &order{Time: testStart.AddDate(0, 0, 1), accountID: "a", instrument: "USDCAD", action: close, orderType: marketOrder}
+		require.NoError(t, br.submit(context.Background(), cl))
+
+		require.NoError(t, br.onBar(context.Background(), offTickCADBar(2, "1.330005", "1.330105")))
+
+		require.Equal(t, stateFilled, cl.state, cl.history)
+		assert.Equal(t, px(133000), cl.fillPrice, "the trade rounds against the sell")
+		assert.Equal(t, bidAsk{bid: num.MustParsePrice("1.330005"), ask: num.MustParsePrice("1.330205")}, cl.fillQuote)
+		assert.Equal(t, num.MustParsePrice("1.330205"), cl.conversion.rate, "the observed ask")
+		assert.Equal(t, basisAsk, cl.conversion.side)
+		assert.False(t, cl.conversion.estimated)
+		gain := new(big.Rat).Mul(ratQ(cl.units), new(big.Rat).Sub(ratP(px(133000)), ratP(px(132010))))
+		assert.Equal(t, usdOf(gain.Quo(gain, ratText("1.330205"))), act.trades[0].pnl)
+	})
+	t.Run("a margin closeout at an off-tick close", func(t *testing.T) {
+		br, act := boundedBroker()
+		act.positions["USDCAD"] = &position{instrument: "USDCAD", direction: long, units: qty(2_000_000),
+			entryPrice: px(132000), markPrice: px(132000), markQuote: bidAsk{bid: px(131990), ask: px(132010)}}
+
+		require.NoError(t, br.onBar(context.Background(), offTickCADBar(1, "1.319905", "1.318995")))
+
+		cl := br.closeouts()
+		require.Len(t, cl, 1)
+		assert.Equal(t, px(131899), cl[0].fillPrice, "the trade rounds against the sell")
+		assert.Equal(t, num.MustParsePrice("1.318995"), cl[0].conversion.rate, "the observed bid")
+		assert.Equal(t, basisBid, cl[0].conversion.side)
+		assert.False(t, cl[0].conversion.estimated)
+	})
+}

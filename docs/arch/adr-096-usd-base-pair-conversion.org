@@ -65,6 +65,20 @@ R is USDCAD in CAD per USD; USD = CAD / R (=market.toAccount=, =market.lossRate=
 The account holds no CAD: a realized CAD amount becomes USD at its fill and is
 final. Unrealized P&L is reconverted at every mark.
 
+** The risk at the bound is a ceiling at the entry fill
+
+The price bound limits a short's entry bid, not the rate its risk is valued at: a
+wider opening spread observed at the fill lowers the rate (the stop less that
+spread) and can raise =risk_at_fill= above =risk_at_bound= while the fill is
+inside the bound. Such a fill is rejected (=errRiskOverBound=), never resized, as
+a fill past the bound is (owner review on #774). The ceiling is the recorded
+=risk_at_bound=, not the sizing budget: it is what the order was sized and
+reserved to risk, it is never above the budget, and it is recorded, so the check
+is reproducible from the journal. Risk that a spread widening later in the trade
+adds stays as documented below: it is reported, not prevented. For a market that
+needs no conversion a fill inside its bound never risks more than its bound, so
+the check changes nothing there.
+
 ** Which quote, when (causal rule)
 
 - *Decision.* A market open is sized from the decision bar's close on its side
@@ -72,7 +86,10 @@ final. Unrealized P&L is reconverted at every mark.
   allowance, not a quote. Equity uses the marks and quotes of the frame, all
   available at its =AvailableAt=.
 - *Fill at the open* (market orders; resting orders that gap). The fill is the
-  side's open; the other side is the other series' open. Both are observed.
+  side's open; the other side is the other series' open. Both are observed. The
+  trade price is rounded to a tick against the order, but the conversion uses the
+  quotes as the bar has them, even off a tick: whether a fill is at the open (or a
+  closeout at the close) is decided on the price before rounding.
 - *Fill inside the bar* (resting entries, stops, targets that trigger without a
   gap). The fill price is a quote on its own side at that instant. The other side
   is the fill plus or minus the bar's opening spread, the last pair of quotes known

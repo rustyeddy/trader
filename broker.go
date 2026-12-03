@@ -880,14 +880,16 @@ func (br *broker) fill(o *order, p num.Price, at time.Time) error {
 	if !sided { // before rounding: with no position there is no side to round for
 		return reject(o, at, "%w: %s", errNoPosition, o.instrument)
 	}
+	observed := p
 	p, err := m.executable(p, buys)
 	if err != nil {
 		return fmt.Errorf("fill order %s: %w", o.id, err)
 	}
 	if m.converted(act.currency) {
-		// The quote the fill is valued at (ADR-096): the bar's, or for a fill inside
-		// the bar its own side with the other side estimated from the opening spread.
-		if o.fillQuote, err = o.barQuote.atFill(p, buys); err != nil {
+		// The quote the fill is valued at (ADR-096): the bar's, as observed, or for
+		// a fill inside the bar its own side with the other side estimated from the
+		// opening spread. Which it is follows from the price before rounding.
+		if o.fillQuote, err = o.barQuote.atFill(observed, p, buys); err != nil {
 			return fmt.Errorf("fill order %s: %w", o.id, err)
 		}
 	}

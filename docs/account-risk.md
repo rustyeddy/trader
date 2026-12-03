@@ -32,8 +32,9 @@ can do worse. The journal records a realized loss beyond planned risk as
 4. **Fill** (`broker.fill`, `account.applyFill`). An entry is rechecked at its
    actual fill price and rejected, never resized, when it is past the entry price
    bound (#746), needs more margin than is available, exceeds the maximum order
-   notional, or would breach the leverage caps or the aggregate risk limit. A
-   filled open places its stop and target as resting exits.
+   notional, would breach the leverage caps or the aggregate risk limit, or would
+   risk more at the fill than at its bound (a converted short whose fill saw a wider
+   spread, ADR-096). A filled open places its stop and target as resting exits.
 5. **Every frame** (`broker.enforceMargin`). The margin level is judged on the
    positions' closing marks; below the closeout level the broker liquidates.
 
@@ -87,6 +88,9 @@ at its own quotes (#771):
 - Realized and unrealized profit and loss are converted when they arise: a gain at the
   ask and a loss at the bid, at the fill (inside a bar, the other side is the fill plus or
   minus the bar's opening spread) or at the mark's close.
+- At the entry fill a short's risk is valued with the spread the fill observed; when
+  that puts `risk_at_fill` above `risk_at_bound` the fill is rejected, as one past the
+  bound is.
 - A USDCAD bar without a valid bid and ask stops the run. A short's stop that fills at its
   trigger with an opening spread wider than the allowance can exceed `risk_at_bound`;
   `excess_loss` reports it. See "Currency conversion" in the Users Guide.

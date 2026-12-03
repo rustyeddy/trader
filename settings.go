@@ -98,7 +98,7 @@ type Settings struct {
 	// ConversionPolicy says how amounts in another currency than the account's
 	// are converted (ConversionPolicySide, ADR-096). It is empty in the record of a
 	// run made before there was conversion.
-	ConversionPolicy string `json:"conversion_policy"`
+	ConversionPolicy string `json:"conversion_policy,omitempty"`
 	// Instruments are the limits of every market the run's engine could size an
 	// order for, in instrument order; it can hold more than the run's instruments.
 	Instruments []InstrumentLimits `json:"instruments"`
@@ -124,8 +124,8 @@ type InstrumentLimits struct {
 	// account's currency, ConversionInverseOwnQuotes for a pair whose base is
 	// (ADR-096). Both are empty in the record of a run made before they were
 	// recorded.
-	QuoteCurrency num.Currency `json:"quote_currency"`
-	Conversion    string       `json:"conversion"`
+	QuoteCurrency num.Currency `json:"quote_currency,omitzero"`
+	Conversion    string       `json:"conversion,omitempty"`
 	// StopSpreadAllowance is the spread a converted market's short stop is
 	// assumed to fill with when its planned loss is converted (ADR-096). Absent for
 	// a market whose amounts need no conversion.

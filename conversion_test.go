@@ -34,22 +34,22 @@ func TestBidAsk_AtFill(t *testing.T) {
 		{"a sell inside the bar estimates the ask", 131500, false, bidAsk{bid: px(131500), ask: px(131520), estimated: basisAsk}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := q.atFill(px(tc.p), tc.buys)
+			got, err := q.atFill(px(tc.p), px(tc.p), tc.buys)
 
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
 		})
 	}
 	t.Run("no quote is an error, never a zero rate", func(t *testing.T) {
-		_, err := bidAsk{}.atFill(px(132000), true)
+		_, err := bidAsk{}.atFill(px(132000), px(132000), true)
 		assert.ErrorIs(t, err, errNoConversionQuote)
 	})
 	t.Run("an ask below the bid is an error", func(t *testing.T) {
-		_, err := bidAsk{bid: px(132010), ask: px(131990)}.atFill(px(132000), true)
+		_, err := bidAsk{bid: px(132010), ask: px(131990)}.atFill(px(132000), px(132000), true)
 		assert.ErrorIs(t, err, errNoConversionQuote)
 	})
 	t.Run("a bid that would be nothing is an error", func(t *testing.T) {
-		_, err := bidAsk{bid: px(1), ask: px(50)}.atFill(px(20), true)
+		_, err := bidAsk{bid: px(1), ask: px(50)}.atFill(px(20), px(20), true)
 		assert.ErrorIs(t, err, errNoConversionQuote)
 	})
 }
