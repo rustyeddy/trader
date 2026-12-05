@@ -69,8 +69,8 @@ build:
 # install copies the built binary to $(INSTALL_DIR) (~/go/bin), which is
 # usually on PATH, so `trader` runs from anywhere.
 install: build
-	mkdir -p $(INSTALL_DIR)
-	install -m 0755 $(BIN) $(INSTALL_DIR)/trader
+	mkdir -p "$(INSTALL_DIR)"
+	install -m 0755 $(BIN) "$(INSTALL_DIR)/trader"
 
 run:
 	go run ./cmd/trader
