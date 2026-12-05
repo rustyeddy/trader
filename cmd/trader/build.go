@@ -52,7 +52,7 @@ that cannot be built is reported as failed and the rest carry on. A file already
 built from the same raw bytes is left alone; one from a different build is
 replaced. Raw is only read. The command needs no token and makes no network call.
 The data root is --data-root, then ` + envDataRoot + `, then marketdata.root in
-` + defaultConfigPath + `, then the default ` + store.DefaultRoot + `; --instrument and
+the config file, then the default ` + store.DefaultRoot + `; --instrument and
 --interval also fall back to that file.
 h1 and d1 only.
 
@@ -88,7 +88,7 @@ a good bar is kept as a bad record, and the command then fails after publishing.
 		},
 	}
 	fl := cmd.Flags()
-	fl.StringVar(&f.config, "config", defaultConfigPath, "config file (a missing default file is fine when flags or the environment supply the values)")
+	fl.StringVar(&f.config, "config", "", configFlagUsage)
 	fl.StringVar(&f.dataRoot, "data-root", "", "data root (default: "+envDataRoot+", then marketdata.root in the config file, then "+store.DefaultRoot+")")
 	fl.StringSliceVar(&f.instruments, "instrument", nil, "instrument, such as EURUSD; repeat or separate with commas (default: marketdata.instruments)")
 	fl.StringVar(&f.interval, "interval", "", "h1 or d1 (default: marketdata.interval)")
@@ -127,11 +127,11 @@ func (a *app) resolveRange(cmd *cobra.Command, f buildFlags) (rangeOptions, erro
 	}
 	symbols := pick(fl.Changed("instrument"), f.instruments, md.Instruments)
 	if len(symbols) == 0 {
-		return rangeOptions{}, errors.New("no instrument: set --instrument or marketdata.instruments in " + defaultConfigPath)
+		return rangeOptions{}, errors.New("no instrument: set --instrument or marketdata.instruments in the config file (see --config)")
 	}
 	interval := strings.ToLower(pickString(fl.Changed("interval"), f.interval, md.Interval))
 	if interval == "" {
-		return rangeOptions{}, errors.New("no interval: set --interval or marketdata.interval in " + defaultConfigPath)
+		return rangeOptions{}, errors.New("no interval: set --interval or marketdata.interval in the config file (see --config)")
 	}
 	from, to, err := parseRange(f.from, f.to)
 	if err != nil {

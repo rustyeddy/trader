@@ -60,7 +60,7 @@ network call out. By default it listens on ` + defaultListen + ` only. Listening
 other address (a non-loopback one) is refused unless ` + envAPIToken + ` is set in the
 environment, in which case every request must carry "Authorization: Bearer <token>".
 There is no TLS: put it behind a proxy if it leaves the machine. The data root is
---data-root, then ` + envDataRoot + `, then marketdata.root in ` + defaultConfigPath + `, then
+--data-root, then ` + envDataRoot + `, then marketdata.root in the config file, then
 the default ` + store.DefaultRoot + `. It runs until interrupted, then finishes the
 requests in flight and cancels the strategy run in progress, if any, waiting a few
 seconds for it to be journaled as cancelled.`,
@@ -70,7 +70,7 @@ seconds for it to be journaled as cancelled.`,
 		},
 	}
 	fl := cmd.Flags()
-	fl.StringVar(&f.config, "config", defaultConfigPath, "config file (a missing default file is fine when flags or the environment supply the values)")
+	fl.StringVar(&f.config, "config", "", configFlagUsage)
 	fl.StringVar(&f.dataRoot, "data-root", "", "data root (default: "+envDataRoot+", then marketdata.root in the config file, then "+store.DefaultRoot+")")
 	fl.StringVar(&f.listen, "listen", defaultListen, "address to listen on, host:port (a non-loopback host needs "+envAPIToken+")")
 	fl.StringVar(&f.strategyListen, "strategy-listen", defaultStrategyListen, "loopback host:port to accept strategy clients on; empty turns the strategy listener off")

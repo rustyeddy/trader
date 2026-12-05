@@ -35,7 +35,7 @@ Months are loaded as trader data status describes them: by default the run fails
 if any month is stale, missing or bad. --allow-bad and --allow-missing accept
 those two (a stale month is never accepted). The command reads only, needs no
 token and makes no network call. The data root is --data-root, then
-` + envDataRoot + `, then marketdata.root in ` + defaultConfigPath + `, then the default ` + store.DefaultRoot + `;
+` + envDataRoot + `, then marketdata.root in the config file, then the default ` + store.DefaultRoot + `;
 --instrument and --interval also fall back to that file. h1 and d1 only; the
 engine trades the instruments it has a market for.
 
@@ -43,7 +43,7 @@ Every run is journaled: it gets a RunID and a directory of that name under the
 results root, holding run.json (what the run was, and how it ended, with the
 summary and its maximum equity drawdowns), events.jsonl (every order transition)
 and account.jsonl (the account's equity after every frame). The results root is --results-root, then
-` + envResultsRoot + `, then results.root in ` + defaultConfigPath + `, then the default ` + service.DefaultResultsRoot + `.
+` + envResultsRoot + `, then results.root in the config file, then the default ` + service.DefaultResultsRoot + `.
 A run that fails or is cancelled is journaled too, with its status and why.
 `,
 		Args: cobra.NoArgs,
@@ -52,7 +52,7 @@ A run that fails or is cancelled is journaled too, with its status and why.
 		},
 	}
 	fl := cmd.Flags()
-	fl.StringVar(&f.config, "config", defaultConfigPath, "config file (a missing default file is fine when flags or the environment supply the values)")
+	fl.StringVar(&f.config, "config", "", configFlagUsage)
 	fl.StringVar(&f.dataRoot, "data-root", "", "data root (default: "+envDataRoot+", then marketdata.root in the config file, then "+store.DefaultRoot+")")
 	fl.StringVar(&f.source, "source", "oanda", "the provider the bars came from (only oanda)")
 	fl.StringSliceVar(&f.instruments, "instrument", nil, "instrument, such as EURUSD; repeat or separate with commas (default: marketdata.instruments)")

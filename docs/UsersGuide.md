@@ -43,9 +43,15 @@ ever added to. Canonical is derived from raw and can always be rebuilt.
 
 ### Configuration
 
-Each option comes from, in order: the flag, the environment, then the config file
-(`etc/trader.yml` by default, `--config` to name another; copy
-[`etc/trader.example.yml`](../etc/trader.example.yml)). A missing default file is
+Each option comes from, in order: the flag, the environment, then the config file.
+Without `--config`, the config file is the first that exists of:
+
+1. `$XDG_CONFIG_HOME/trader/trader.yml`, which is `~/.config/trader/trader.yml`
+   when `XDG_CONFIG_HOME` is unset;
+2. `/etc/trader/trader.yml`, for the whole machine.
+
+`--config` names one file instead, which must exist. Start from
+[`etc/trader.example.yml`](../etc/trader.example.yml). A missing default file is
 fine when the flags or the environment supply everything. The data root has one
 more step: `--data-root`, then `TRADER_DATA_ROOT`, then `marketdata.root`, then the
 default `/srv/data`.
