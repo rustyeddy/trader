@@ -19,8 +19,22 @@ import (
 )
 
 // TestMain points the store at a temporary directory for the whole package, so
-// a test that forgets storetest.Root still never touches the real data root.
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+// a test that forgets storetest.Root still never touches the real data root,
+// and the default config files into an empty one, so no test reads the
+// developer's ~/.config/trader/trader.yml or the machine's /etc/trader/trader.yml.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "trader-config-home")
+	if err != nil {
+		panic(err)
+	}
+	if err := os.Setenv("XDG_CONFIG_HOME", dir); err != nil {
+		panic(err)
+	}
+	systemConfigPath = filepath.Join(dir, "system", "trader.yml")
+	code := storetest.Main(m)
+	_ = os.RemoveAll(dir) // a temporary directory; nothing to report
+	os.Exit(code)
+}
 
 func writeConfig(t *testing.T, body string) string {
 	t.Helper()

@@ -58,7 +58,8 @@ The commands, flags and configuration are in the [User's Guide](docs/UsersGuide.
 1. `make build`, then `trader` to see the EMAX scenarios run (no data or token needed).
 2. Put your OANDA token in the environment as `TRADER_OANDA_TOKEN` (never in a file
    or flag), choose a data root (`--data-root`, `TRADER_DATA_ROOT` or
-   `marketdata.root` in `etc/trader.yml`; the default is `/srv/data`).
+   `marketdata.root` in the config file, `~/.config/trader/trader.yml` or
+   `/etc/trader/trader.yml`; the default is `/srv/data`).
 3. `trader data download --instrument EURUSD --interval h1 --from 2024-01-01 --to 2024-04-01`
 4. `trader data build` with the same flags, then `trader data audit` to check the
    months, the gaps and the match with raw.

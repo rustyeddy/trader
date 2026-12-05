@@ -40,7 +40,7 @@ found:
 By default the command fails if any month is stale, missing or bad. --allow-bad and
 --allow-missing accept those two (a stale month is never accepted). It reads only,
 needs no token and makes no network call. The data root is --data-root, then
-` + envDataRoot + `, then marketdata.root in ` + defaultConfigPath + `, then the default ` + store.DefaultRoot + `;
+` + envDataRoot + `, then marketdata.root in the config file, then the default ` + store.DefaultRoot + `;
 --instrument and --interval also fall back to that file. h1 and d1 only.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -48,7 +48,7 @@ needs no token and makes no network call. The data root is --data-root, then
 		},
 	}
 	fl := cmd.Flags()
-	fl.StringVar(&f.config, "config", defaultConfigPath, "config file (a missing default file is fine when flags or the environment supply the values)")
+	fl.StringVar(&f.config, "config", "", configFlagUsage)
 	fl.StringVar(&f.dataRoot, "data-root", "", "data root (default: "+envDataRoot+", then marketdata.root in the config file, then "+store.DefaultRoot+")")
 	fl.StringSliceVar(&f.instruments, "instrument", nil, "instrument, such as EURUSD; repeat or separate with commas (default: marketdata.instruments)")
 	fl.StringVar(&f.interval, "interval", "", "h1 or d1 (default: marketdata.interval)")

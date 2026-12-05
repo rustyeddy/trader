@@ -1,4 +1,5 @@
-# Copy to etc/trader.yml (this directory, relative to where trader runs).
+# Copy to ~/.config/trader/trader.yml (or /etc/trader/trader.yml for the whole
+# machine); --config names another file.
 # Holds no secret: the OANDA token is read only from TRADER_OANDA_TOKEN.
 # A flag beats the environment, and the environment beats this file.
 marketdata:

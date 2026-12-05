@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -154,4 +155,62 @@ func TestLoadConfig_RejectsASecondDocument(t *testing.T) {
 			assert.NotContains(t, err.Error(), "hunter2-VALUE")
 		})
 	}
+}
+
+// writeConfigAt writes body to path, creating its directory.
+func writeConfigAt(t *testing.T, path, body string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+}
+
+// Without --config: the user's config file when it exists, else the machine's,
+// else none; --config names one file, which must exist.
+func TestDefaultConfigLookup(t *testing.T) {
+	xdg, etc := t.TempDir(), t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	prev := systemConfigPath
+	systemConfigPath = filepath.Join(etc, "trader", "trader.yml")
+	t.Cleanup(func() { systemConfigPath = prev })
+
+	cfg, err := loadConfig("", false)
+	require.NoError(t, err)
+	assert.Equal(t, fileConfig{}, cfg, "no file anywhere is not an error")
+
+	writeConfigAt(t, systemConfigPath, "marketdata:\n  interval: d1\n")
+	cfg, err = loadConfig("", false)
+	require.NoError(t, err)
+	assert.Equal(t, "d1", cfg.Marketdata.Interval, "the machine's config file")
+
+	writeConfigAt(t, filepath.Join(xdg, "trader", "trader.yml"), "marketdata:\n  interval: h1\n")
+	cfg, err = loadConfig("", false)
+	require.NoError(t, err)
+	assert.Equal(t, "h1", cfg.Marketdata.Interval, "the user's wins over the machine's")
+
+	named := writeConfig(t, "marketdata:\n  interval: m5\n")
+	cfg, err = loadConfig(named, true)
+	require.NoError(t, err)
+	assert.Equal(t, "m5", cfg.Marketdata.Interval, "--config wins over both")
+
+	_, err = loadConfig(filepath.Join(etc, "absent.yml"), true)
+	require.Error(t, err, "a named file must exist")
+}
+
+// The user's config file obeys the same rules as any config file.
+func TestUserConfigRefusesSecrets(t *testing.T) {
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	writeConfigAt(t, filepath.Join(xdg, "trader", "trader.yml"), "marketdata:\n  token: hunter2-VALUE\n")
+	_, err := loadConfig("", false)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "looks like a secret")
+	assert.NotContains(t, err.Error(), "hunter2-VALUE")
+}
+
+func TestUserConfigPath(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", "/x/config")
+	assert.Equal(t, "/x/config/trader/trader.yml", userConfigPath())
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("HOME", "/home/someone")
+	assert.Equal(t, "/home/someone/.config/trader/trader.yml", userConfigPath())
 }

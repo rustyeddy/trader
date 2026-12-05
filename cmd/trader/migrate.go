@@ -45,14 +45,14 @@ are the files that were there (same set, sizes, modification times and inodes);
 data twice). A failed verification is reported and nothing is moved back for you:
 --reverse moves everything back, with the same checks. Run it only when no download
 or build is running. The data root is --data-root, then ` + envDataRoot + `, then marketdata.root in
-` + defaultConfigPath + `, then the default ` + store.DefaultRoot + `.`,
+the config file, then the default ` + store.DefaultRoot + `.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return a.runMigrate(cmd, f)
 		},
 	}
 	fl := cmd.Flags()
-	fl.StringVar(&f.config, "config", defaultConfigPath, "config file (a missing default file is fine when flags or the environment supply the values)")
+	fl.StringVar(&f.config, "config", "", configFlagUsage)
 	fl.StringVar(&f.dataRoot, "data-root", "", "data root (default: "+envDataRoot+", then marketdata.root in the config file, then "+store.DefaultRoot+")")
 	fl.BoolVar(&f.apply, "apply", false, "do the move (without it nothing changes)")
 	fl.BoolVar(&f.reverse, "reverse", false, "move <source>/raw back to raw/<source>")

@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -14,11 +15,44 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// defaultConfigPath is the repository's etc directory, kept simple for now
-// (ADR-089).
-const defaultConfigPath = "etc/trader.yml"
+// systemConfigPath is the machine-wide config file, read when the user has
+// none (ADR-089). A variable so tests can move it.
+var systemConfigPath = "/etc/trader/trader.yml"
 
-// fileConfig is etc/trader.yml. It never holds a secret: the OANDA token is
+// configFlagUsage describes --config and where trader looks without it.
+const configFlagUsage = "config file (default: $XDG_CONFIG_HOME/trader/trader.yml, ~/.config/trader/trader.yml when XDG_CONFIG_HOME " +
+	"is unset, then /etc/trader/trader.yml; a missing default file is fine when flags or the environment supply the values)"
+
+// userConfigPath is the user's config file: $XDG_CONFIG_HOME/trader/trader.yml,
+// or ~/.config/trader/trader.yml when XDG_CONFIG_HOME is unset. Empty when
+// neither the variable nor the home directory is known.
+func userConfigPath() string {
+	dir := os.Getenv("XDG_CONFIG_HOME")
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return ""
+		}
+		dir = filepath.Join(home, ".config")
+	}
+	return filepath.Join(dir, "trader", "trader.yml")
+}
+
+// defaultConfigFile is the config file read without --config: the user's
+// config file when it exists, else the machine's, else none.
+func defaultConfigFile() string {
+	for _, p := range []string{userConfigPath(), systemConfigPath} {
+		if p == "" {
+			continue
+		}
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return ""
+}
+
+// fileConfig is the config file's contents. It never holds a secret: the OANDA token is
 // read from the environment only (ADR-078 S-1), and a key that looks like a
 // secret is an error rather than ignored.
 type fileConfig struct {
@@ -39,11 +73,18 @@ type marketdataConfig struct {
 	Interval    string   `yaml:"interval"`
 }
 
-// loadConfig reads path. A missing file is not an error unless required (the
-// operator named it with --config): a flag or the environment can supply every
-// value. An unknown key or a key that looks like a secret is an error; neither
-// the error nor anything else repeats a value from the file.
+// loadConfig reads path, the --config value. When the operator did not name a
+// file (required is false), it reads the default config file instead
+// (defaultConfigFile), and having none is not an error: a flag or the
+// environment can supply every value. An unknown key or a key that looks like
+// a secret is an error; neither the error nor anything else repeats a value
+// from the file.
 func loadConfig(path string, required bool) (fileConfig, error) {
+	if !required {
+		if path = defaultConfigFile(); path == "" {
+			return fileConfig{}, nil
+		}
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) && !required {

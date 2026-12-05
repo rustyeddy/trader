@@ -52,14 +52,14 @@ prints the whole report as one JSON object for tools; the default is text. --sam
 limits the raw cross-check to N months per instrument; months and gaps always cover
 the whole range. h1 and d1 only; OANDA only. It reads only and needs no token or
 network. The data root is --data-root, then ` + envDataRoot + `, then marketdata.root in
-` + defaultConfigPath + `, then the default ` + store.DefaultRoot + `.`,
+the config file, then the default ` + store.DefaultRoot + `.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return a.runAudit(cmd, f)
 		},
 	}
 	fl := cmd.Flags()
-	fl.StringVar(&f.config, "config", defaultConfigPath, "config file (a missing default file is fine when flags or the environment supply the values)")
+	fl.StringVar(&f.config, "config", "", configFlagUsage)
 	fl.StringVar(&f.dataRoot, "data-root", "", "data root (default: "+envDataRoot+", then marketdata.root in the config file, then "+store.DefaultRoot+")")
 	fl.StringSliceVar(&f.instruments, "instrument", nil, "instrument, such as EURUSD; repeat or separate with commas (default: marketdata.instruments)")
 	fl.StringVar(&f.interval, "interval", "", "h1 or d1 (default: marketdata.interval)")
