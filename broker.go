@@ -315,6 +315,10 @@ func (br *broker) nextID() string {
 //   - unknown: the first open or position whose risk it cannot tell, an open with
 //     no risk recorded or a position with no stop or more than one; "" when none.
 //     The account refuses new exposure on it rather than count it as zero.
+//
+// A stopless open and the position it makes (ADR-097) have no stop and are
+// admitted on margin alone, so they add to margin and notional but not to risk,
+// and are not unknown.
 func (br *broker) reserved(act *account, except *order) (reservation, error) {
 	zero, err := zeroMoneyOf(act.currency)
 	if err != nil {
@@ -345,6 +349,9 @@ func (br *broker) reserved(act *account, except *order) (reservation, error) {
 			// a price bound must have its risk at the bound (a limit entry's is its
 			// planned risk, with no buffer); the planned risk, which is smaller,
 			// would reserve too little.
+			if o.stopless() {
+				continue // no risk to reserve (ADR-097)
+			}
 			risk, what := o.risk.atBound, "risk at its price bound"
 			if mkt.rules.unbounded {
 				risk, what = o.risk.planned, "planned risk"
@@ -363,6 +370,9 @@ func (br *broker) reserved(act *account, except *order) (reservation, error) {
 	for _, sym := range act.positionSymbols() {
 		pos := act.positions[sym]
 		var stops []*order
+		if pos.stopless {
+			continue // no stop, no risk to it (ADR-097)
+		}
 		for _, o := range br.orders[sym] {
 			if o.accountID == act.id && o.action == close && o.reason == reasonStopLoss {
 				stops = append(stops, o)

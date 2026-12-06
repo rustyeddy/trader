@@ -8,6 +8,11 @@ ADR-005, ADR-006 and ADR-066 and amends none of them: it says *who* may request
 an order and *where* sizing and risk admission happen, now that Trader has clients
 (Investor, Tulip) and external strategies that may be built in other repositories.
 
+Partially amended by ADR-097 (#784): a long open of an equity or an ETF may carry
+the strategy's quantity and no stop, and is admitted on margin rather than on
+Trader's risk limits. Its originator then chooses the quantity, which this ADR
+otherwise reserves to Trader.
+
 * Context
 
 Trader's requirements (=trader-framework-requirements.org=, "Risk Manager") put

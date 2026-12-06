@@ -215,6 +215,13 @@ func (m *market) checkOrderPrices(o *order) error {
 			return fmt.Errorf("%w: %s %s is not a multiple of %s's tick %s", errInvalidOrder, name, p, m.key, m.tick)
 		}
 	}
+	// A stopless open's quantity is the strategy's, like its prices: off-step is
+	// refused, never rounded (ADR-097).
+	if !o.quantity.IsZero() {
+		if ok, err := o.quantity.DivisibleBy(m.unitStep); err != nil || !ok {
+			return fmt.Errorf("%w: quantity %s is not a multiple of %s's unit step %s", errInvalidOrder, o.quantity, m.key, m.unitStep)
+		}
+	}
 	return nil
 }
 

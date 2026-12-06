@@ -39,7 +39,16 @@
 // The orders list must be present, but may be empty; an answer without it, or
 // with null, is an error. Each order is a request (see Order): the trader decides
 // the size, whether to admit it, and everything that follows. A field the protocol
-// does not define, such as units, is an error, not ignored.
+// does not define, such as an id, is an error, not ignored.
+//
+// A long open of an equity or an ETF may instead name its own size and carry no
+// stop (ADR-097), as an order at a broker does; Trader admits it on margin alone:
+//
+//	{"orders":[{"instrument":"SPY","action":"open","direction":"long",
+//	            "price":"500.00","units":"20"}]}
+//
+// Servers before #784 refuse "units" as a field they do not define, and the run
+// fails on that answer with none of its orders processed.
 //
 // An open may ask for a trailing stop, and an amend tightens the protective stop
 // of a position the strategy holds (see Order):
@@ -175,8 +184,26 @@ type ordersMessage struct {
 
 // Order is what a worker may ask for. It is a request on the wire, not the
 // trader's order: the trader maps it onto its own order, sizes it, applies the
-// account's risk rules and the broker executes it. A worker cannot say how many
-// units, nor name an id, account, state or fill; such a field is refused.
+// account's risk rules and the broker executes it. A worker cannot name an id,
+// account, state or fill; such a field is refused. It names the units only of a
+// stopless open (see Units).
+//
+// # Stopless open
+//
+// An open normally carries a StopLoss, and Trader sizes it from the stop under its
+// risk policy. A long open of an equity or an ETF may instead carry Units and no
+// StopLoss (ADR-097): Trader
+// does not size it, and admits it, as a broker would, only if the account's
+// margin covers it at the sizing price, it is within the instrument's minimum and
+// maximum units and the order notional limit, and its fill is within the price
+// bound; then it fills exactly Units. The risk per trade, the leverage caps and
+// the aggregate risk limit do not apply to it. Nothing protects the position but
+// the margin closeout: there is no stop order, and an amend has no stop to move.
+// Units must be a whole number of the instrument's unit step, or the order is
+// invalid and fails the run. An open with both StopLoss and Units, a stopless
+// short, a stopless open with a Trail, and a stopless open of any other market,
+// such as a currency pair, are invalid too. A refusal is a Rejected event with the
+// Reason, as for any open; a stopless open is never resized.
 //
 // Prices are decimal strings. Action and Direction use the trader's own words.
 // Prices and trails are in the instrument's price units. A protective level
@@ -245,9 +272,14 @@ type Order struct {
 	// instrument's entry buffer for a market or stop order, or the price itself for
 	// a limit order. A worse fill is Rejected, and so is a market or stop order of
 	// an instrument that has no buffer set.
-	Price      num.Price `json:"price,omitzero"`
-	StopLoss   num.Price `json:"stop_loss,omitzero"` // StopLoss is where the protective stop goes; an open requires it.
-	TakeProfit num.Price `json:"take_profit,omitzero"`
+	Price num.Price `json:"price,omitzero"`
+	// StopLoss is where the protective stop goes. An open requires it unless it
+	// names Units instead (see Stopless open).
+	StopLoss num.Price `json:"stop_loss,omitzero"`
+	// Units is the size of a stopless open, a long of an equity or an ETF with no
+	// StopLoss (see Stopless open). Any other order carries none.
+	Units      num.Quantity `json:"units,omitzero"`
+	TakeProfit num.Price    `json:"take_profit,omitzero"`
 	// Trail, on an open or an amend, makes the protective stop trail the market by
 	// this price distance. After each bar's executions a long's stop rises to the
 	// bar's high less the trail and a short's falls to its low plus the trail, both

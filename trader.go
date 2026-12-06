@@ -23,6 +23,11 @@ var errOrderTooLarge = errors.New("order notional above the account limit")
 // instrument's limits, leave nothing worth trading.
 var errOrderTooSmall = errors.New("order size below the minimum")
 
+// errOrderAboveMaxUnits rejects a stopless open whose quantity is more than its
+// instrument's maximum units (ADR-097). An open sized from a stop is capped at the
+// maximum instead.
+var errOrderAboveMaxUnits = errors.New("order size above the instrument's maximum")
+
 // rejection marks an expected trading outcome: the order is refused and the
 // run continues. Any error not wrapped in one is a failure that stops the run.
 type rejection struct{ err error }
@@ -288,7 +293,7 @@ func (tr *trader) priceAtDecision(o *order) error {
 			o.claimedPrice, o.price = o.price, ref
 		}
 	}
-	if !o.beyond(o.stopLoss, true) {
+	if !o.stopless() && !o.beyond(o.stopLoss, true) {
 		return reject(o, o.Time, "%w: %s stop %s, close %s",
 			errStopBeyondClose, o.direction, o.stopLoss, o.price)
 	}
