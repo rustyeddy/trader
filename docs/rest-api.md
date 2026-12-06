@@ -155,7 +155,7 @@ request, including a 404, must carry `Authorization: Bearer <token>` (compared i
 constant time; the token is never logged or returned). There is no TLS: put the server
 behind a TLS-terminating proxy before it leaves the machine. It is read-only and holds no
 provider credentials. Set the data root with `--data-root`, `TRADER_DATA_ROOT` or
-`marketdata.root` in `etc/trader.yml`. `Ctrl-C` stops it after the requests in flight.
+`marketdata.root` in the config file (see the user guide's Configuration). `Ctrl-C` stops it after the requests in flight.
 
 ## Examples
 
