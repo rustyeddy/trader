@@ -88,7 +88,10 @@ build:     raw partition --ReadSourcePartition--> marketdata.SourcePartition
   force, never used). Strict by default: a stale month always fails the load, and a
   missing or bad one fails it unless the request allows it. `AvailableAt` is the
   stored one, never recomputed. `service.LoadSeries` is the application-service
-  path; `trader data status` is its first consumer.
+  path, for OANDA or Stooq (`LoadRequest.Source`, checked by `readableSource`, which
+  `ReadBars` shares); `service.Status` (`trader data status`) turns its results into a
+  `StatusReport` that marshals to JSON, with a trade series' `DataInfo` (snapshot,
+  adjustment) as `SeriesData`.
 - `marketdata/service.Verify` (`trader data verify`, ADR-090 section 8) checks a file
   against its raw partition independently of `Build`'s code; `service.VerifyCanonical`
   reads the raw (`oanda.ReadSourcePartition`), calls it per month, and `--sample`
@@ -104,8 +107,9 @@ build:     raw partition --ReadSourcePartition--> marketdata.SourcePartition
   `layout.LegacyRawDir` and verification by `store.Inventory`; it is a dry run unless
   asked to apply, and file I/O stays in `store` (the architecture test covers `service`).
 - `service.Audit` (`trader data audit`, ADR-090 section 9) composes `LoadSeries` (months,
-  gaps) and `VerifyCanonical` into one `AuditReport` that marshals to JSON; it adds no
-  rule. The command only chooses the format and exits non-zero on `ErrAuditFailed`.
+  gaps, reported as `Status` reports them) and `VerifyCanonical` into one `AuditReport`
+  that marshals to JSON; it adds no rule. A Stooq series has no raw partitions, so its
+  raw cross-check is skipped and the report says so (`RawSkipped`). The command only chooses the format and exits non-zero on `ErrAuditFailed`.
 - `marketdata/service.Inventory` (`trader data summary`) lists every series under the
   root (`canonical.Partitions` over each source's stages) and judges each from the
   headers of its canonical months (`canonical.ReadHeader`: build, bad-record count,

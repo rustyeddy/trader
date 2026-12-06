@@ -123,15 +123,10 @@ func ReadBars(ctx context.Context, log *slog.Logger, req BarsRequest) (BarsPage,
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	source := req.Source
-	if source == "" {
-		source = "oanda"
-	}
+	source, err := readableSource(req.Source, []string{req.Instrument}, req.Interval)
 	switch {
-	case source != "oanda" && source != "stooq":
-		return BarsPage{}, fmt.Errorf("%w: source %q (oanda or stooq)", ErrInvalidBarsRequest, req.Source)
-	case source == "stooq" && !mdservice.SupportsSeries(source, req.Instrument, req.Interval):
-		return BarsPage{}, fmt.Errorf("%w: stooq has only SPY and QQQ d1", ErrInvalidBarsRequest)
+	case err != nil:
+		return BarsPage{}, fmt.Errorf("%w: %w", ErrInvalidBarsRequest, err)
 	case req.Limit < 0 || req.Limit > MaxBarsLimit:
 		return BarsPage{}, fmt.Errorf("%w: limit %d is not between 1 and %d", ErrInvalidBarsRequest, req.Limit, MaxBarsLimit)
 	case !req.To.After(req.From):

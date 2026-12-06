@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"go/parser"
 	"go/token"
 	"path/filepath"
@@ -200,4 +201,124 @@ func TestDataStatus_AKnownProviderHoleIsShownAndCountedAndDoesNotFail(t *testing
 	require.NoError(t, err, "a listed hole is not an error")
 	assert.Contains(t, out, "EURUSD: gap known_hole 2007-01-08T23:00Z 2007-01-09T21:00Z, 22 bars")
 	assert.Contains(t, out, "gaps: 0 unexplained, 0 known closures, 1 known holes")
+}
+
+// buildSPY builds a Stooq SPY daily history from the given input rows, with a
+// config file that describes the OANDA data.
+func buildSPY(t *testing.T, root, rows string) {
+	t.Helper()
+	putStooqInput(t, rows)
+	_, _, err := runData(t, nil, stooqArgs(t, root, "--instrument", "SPY", "--input", stooqInput, "--snapshot-as-of", "2026-09-10")...)
+	if err != nil {
+		require.ErrorIs(t, err, errBadRecords, "only bad records may fail the build: they are published")
+	}
+}
+
+// spyStatusArgs asks for SPY from Stooq over March and April 2024, with a config
+// file whose instruments and interval describe the OANDA data and must not be used.
+func spyStatusArgs(t *testing.T, root, command, to string, extra ...string) []string {
+	t.Helper()
+	config := writeConfig(t, "marketdata:\n  instruments: [EURUSD]\n  interval: h1\n")
+	return append([]string{"data", command, "--config", config, "--data-root", root, "--source", "stooq",
+		"--instrument", "SPY", "--from", "2024-03-01", "--to", to}, extra...)
+}
+
+// Thursday 28 March 2024, Good Friday the 29th and a weekend, then Monday 1 April.
+const spyAroundEaster = "SPY.US,D,20240328,000000,10,11,9,10.5,100,0\nSPY.US,D,20240401,000000,10,11,9,10.5,200,0\n"
+
+func TestDataStatus_AStooqSeriesUsesTheEquityCalendarAndNamesItsSnapshot(t *testing.T) {
+	root := storetest.Root(t)
+	buildSPY(t, root, spyAroundEaster)
+
+	out, _, err := runData(t, map[string]string{}, spyStatusArgs(t, root, "status", "2024-05-01")...)
+
+	require.NoError(t, err, "Good Friday and the weekend are not gaps; the interval is d1, not the config file's h1")
+	assert.Regexp(t, `^SPY: data: trade prices in USD, adjustment total-return \(observed\), calendar us-equity-calendar-v2; snapshot sha256:[0-9a-f]{64} as of 2026-09-10\n`, out)
+	assert.Contains(t, out, "SPY 2024-03: loaded, good 1\n")
+	assert.Contains(t, out, "SPY 2024-04: loaded, good 1\n")
+	assert.NotContains(t, out, "SPY: gap")
+	assert.Contains(t, out, "SPY: 2 bars\n")
+	assert.Contains(t, out, "total: loaded 2, bad 0, missing 0, stale 0; bars 2; gaps: 0 unexplained, 0 known closures, 0 known holes\n")
+}
+
+func TestDataStatus_AStooqMissingSessionAndDuplicateDateAreShown(t *testing.T) {
+	root := storetest.Root(t)
+	// Tuesday 26 March twice, then Thursday the 28th: Wednesday the 27th is missing.
+	buildSPY(t, root, "SPY.US,D,20240326,000000,10,11,9,10.5,100,0\nSPY.US,D,20240326,000000,10,11,9,10.5,100,0\nSPY.US,D,20240328,000000,10,11,9,10.5,100,0\n")
+
+	strict, _, err := runData(t, nil, spyStatusArgs(t, root, "status", "2024-04-01")...)
+	allowed, _, aerr := runData(t, nil, spyStatusArgs(t, root, "status", "2024-04-01", "--allow-bad", "--allow-missing")...)
+
+	require.ErrorIs(t, err, service.ErrNotLoadable)
+	assert.Contains(t, strict, "SPY 2024-03: bad, good 2, bad 1 (duplicate 1)\n")
+	assert.Contains(t, strict, "SPY: not loadable\n")
+	require.NoError(t, aerr)
+	assert.Contains(t, allowed, "SPY: gap unexplained 2024-03-27T13:30Z 2024-03-28T13:30Z, 1 bars\n")
+	assert.Contains(t, allowed, "SPY: 2 bars\n")
+}
+
+func TestDataStatus_JSONIsOneObjectForToolsAndIsPrintedWhenNotLoadable(t *testing.T) {
+	root := storetest.Root(t)
+	buildSPY(t, root, spyAroundEaster)
+
+	out, _, err := runData(t, nil, spyStatusArgs(t, root, "status", "2024-05-01", "--format", "json")...)
+	failed, _, ferr := runData(t, nil, spyStatusArgs(t, root, "status", "2024-06-01", "--format", "json")...) // May is missing
+
+	require.NoError(t, err)
+	var got service.StatusReport
+	require.NoError(t, json.Unmarshal([]byte(out), &got), "the output is exactly one JSON document")
+	assert.True(t, got.OK)
+	assert.Equal(t, "stooq", got.Source)
+	assert.Equal(t, "d1", got.Interval)
+	require.Len(t, got.Instruments, 1)
+	require.NotNil(t, got.Instruments[0].Data)
+	assert.Equal(t, "total-return", got.Instruments[0].Data.Adjustment)
+	assert.Equal(t, "2026-09-10", got.Instruments[0].Data.SnapshotAsOf)
+	assert.Equal(t, 2, got.Summary.Bars)
+	require.ErrorIs(t, ferr, service.ErrNotLoadable, "a non-zero exit")
+	var back service.StatusReport
+	require.NoError(t, json.Unmarshal([]byte(failed), &back))
+	assert.False(t, back.OK)
+	assert.Equal(t, 1, back.Summary.MonthsMissing)
+}
+
+func TestDataStatus_OANDAJSONHasNoDataDescription(t *testing.T) {
+	root := storetest.Root(t)
+	buildMonths(t, root, time.January)
+
+	out, _, err := runData(t, nil, statusArgs(t, root, "2024-02-01", "--format", "json")...)
+
+	require.NoError(t, err)
+	var got map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &got))
+	assert.Equal(t, "oanda", got["source"])
+	inst := got["instruments"].([]any)[0].(map[string]any)
+	assert.NotContains(t, inst, "data")
+	assert.Equal(t, float64(2), inst["bars"])
+}
+
+func TestDataStatus_RefusesABadSourceOrFormatBeforeReading(t *testing.T) {
+	root := storetest.Root(t)
+	noInstrument := []string{"data", "status", "--config", writeConfig(t, "marketdata:\n  instruments: [SPY]\n"), "--data-root", root,
+		"--source", "stooq", "--from", "2024-03-01", "--to", "2024-04-01"}
+	for want, args := range map[string][]string{
+		`--format "yaml"`:                   statusArgs(t, root, "2024-02-01", "--format", "yaml"),
+		`source "alpaca" (oanda or stooq)`:  statusArgs(t, root, "2024-02-01", "--source", "alpaca"),
+		"stooq has only SPY and QQQ d1":     statusArgs(t, root, "2024-02-01", "--source", "stooq"),
+		"--source stooq needs --instrument": noInstrument,
+	} {
+		t.Run(want, func(t *testing.T) {
+			out, _, err := runData(t, nil, args...)
+
+			require.ErrorContains(t, err, want)
+			assert.Empty(t, out)
+		})
+	}
+}
+
+func TestBadReasonsText(t *testing.T) {
+	assert.Equal(t, "", badReasonsText(nil))
+	assert.Equal(t, " (duplicate 2)", badReasonsText(map[string]int{"duplicate": 2}))
+	assert.Equal(t, " (duplicate 1, incomplete 3, non-session 1)", badReasonsText(map[string]int{"non-session": 1, "incomplete": 3, "duplicate": 1}),
+		"in reason order, so the output is deterministic")
 }

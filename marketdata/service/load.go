@@ -97,6 +97,9 @@ type MonthStatus struct {
 	Good, Bad int
 	// Reason says why a month is stale or bad.
 	Reason string
+	// BadReasons counts the file's bad records by reason (incomplete, duplicate,
+	// non-session and the rest); nil when it has none.
+	BadReasons map[string]int
 }
 
 // GapKind says whether the market calendar explains a gap in a series.
@@ -361,6 +364,12 @@ func loadMonth(ctx context.Context, req LoadRequest, interval canonical.Interval
 		return st, canonical.File{}, err
 	}
 	st.Good, st.Bad = len(f.Bars), len(f.Bad)
+	for _, b := range f.Bad {
+		if st.BadReasons == nil {
+			st.BadReasons = map[string]int{}
+		}
+		st.BadReasons[string(b.Reason)]++
+	}
 	if reason := staleReason(f.Meta); reason != "" {
 		st.State, st.Reason = Stale, reason
 		return st, f, nil

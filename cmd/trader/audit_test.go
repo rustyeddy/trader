@@ -163,3 +163,40 @@ func TestDataAudit_ASampleSaysSoNextToTheVerdict(t *testing.T) {
 	full, _, _ := runData(t, nil, auditArgs(t, root, "2024-03-01")...)
 	assert.NotContains(t, full, "note: sampled")
 }
+
+func TestDataAudit_AStooqSeriesShowsItsDataAndSaysTheRawCrossCheckIsSkipped(t *testing.T) {
+	root := storetest.Root(t)
+	buildSPY(t, root, spyAroundEaster)
+
+	out, _, err := runData(t, map[string]string{}, spyStatusArgs(t, root, "audit", "2024-05-01", "--sample", "1")...)
+
+	require.NoError(t, err)
+	assert.Regexp(t, `^SPY\n  data: trade prices in USD, adjustment total-return \(observed\), calendar us-equity-calendar-v2; snapshot sha256:[0-9a-f]{64} as of 2026-09-10\n`, out)
+	assert.Contains(t, out, "  2024-03: loaded, good 1\n")
+	assert.Contains(t, out, "  2024-04: loaded, good 1\n")
+	assert.NotContains(t, out, "  raw ")
+	assert.NotContains(t, out, "  gap ")
+	assert.Contains(t, out, "  OK: 2 bars\n")
+	assert.Contains(t, out, "note: no raw cross-check: a stooq series has no raw partitions")
+	assert.NotContains(t, out, "note: sampled", "there was no cross-check to sample")
+	assert.True(t, strings.HasSuffix(out, "audit: OK\n"))
+}
+
+func TestDataAudit_AStooqDuplicateDateFailsAndIsCountedByReason(t *testing.T) {
+	root := storetest.Root(t)
+	buildSPY(t, root, "SPY.US,D,20240328,000000,10,11,9,10.5,100,0\nSPY.US,D,20240328,000000,10,11,9,10.5,100,0\n")
+
+	out, _, err := runData(t, nil, spyStatusArgs(t, root, "audit", "2024-04-01")...)
+	jsonOut, _, jerr := runData(t, nil, spyStatusArgs(t, root, "audit", "2024-04-01", "--format", "json")...)
+
+	require.ErrorIs(t, err, service.ErrAuditFailed)
+	assert.Contains(t, out, "  2024-03: bad, good 1, bad 1 (duplicate 1)\n")
+	assert.True(t, strings.HasSuffix(out, "audit: FAILED\n"))
+	require.ErrorIs(t, jerr, service.ErrAuditFailed)
+	var got service.AuditReport
+	require.NoError(t, json.Unmarshal([]byte(jsonOut), &got))
+	assert.Equal(t, "stooq", got.Source)
+	assert.NotEmpty(t, got.RawSkipped)
+	assert.Equal(t, map[string]int{"duplicate": 1}, got.Instruments[0].Months[0].BadReasons)
+	require.NotNil(t, got.Instruments[0].Data)
+}

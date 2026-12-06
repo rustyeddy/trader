@@ -155,7 +155,8 @@ func TestLoad_ABadMonthFailsUnlessAllowedAndIsStillReportedBad(t *testing.T) {
 	require.ErrorIs(t, strictErr, ErrIncomplete)
 	require.NoError(t, aerr)
 	assert.Len(t, allowed.Series.Bars, 1, "the good bar of a known-bad month")
-	assert.Equal(t, MonthStatus{Year: 2024, Month: time.January, State: Bad, Path: allowed.Months[0].Path, Good: 1, Bad: 1, Reason: "1 bad records"}, allowed.Months[0])
+	assert.Equal(t, MonthStatus{Year: 2024, Month: time.January, State: Bad, Path: allowed.Months[0].Path, Good: 1, Bad: 1, Reason: "1 bad records",
+		BadReasons: map[string]int{"incomplete": 1}}, allowed.Months[0], "the bad records are counted by reason")
 }
 
 func TestLoad_AStaleMonthIsNeverUsed(t *testing.T) {

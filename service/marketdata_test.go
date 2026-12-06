@@ -396,6 +396,18 @@ func TestLoadSeries_RefusesARequestItCannotRun(t *testing.T) {
 	assert.ErrorIs(t, got[0].Err, mdservice.ErrUnsupportedInterval)
 }
 
+func TestLoadSeries_AStooqSeriesComesWithItsData(t *testing.T) {
+	storetest.Root(t)
+	fingerprint := buildSPY(t, stooqRow("20240328", "10"), stooqRow("20240401", "20"))
+
+	got, err := LoadSeries(context.Background(), nil, spyStatus())
+
+	require.NoError(t, err)
+	require.NotNil(t, got[0].Data)
+	assert.Equal(t, fingerprint, got[0].Data.SnapshotFingerprint)
+	assert.Equal(t, SourceStooq, got[0].Series.Source)
+}
+
 // dlFetcher serves records from a fixed series for a [From, To) window, as the
 // provider would, and remembers every request.
 type dlFetcher struct {
