@@ -150,3 +150,60 @@ func nextOpen(i Interval, open time.Time) (time.Time, error) {
 	}
 	return AvailableAt(i, open)
 }
+
+// LatestExpected returns when the latest bar of interval i opens that the FX
+// calendar expects and that is available at now under PolicyScheduledCloseV1. The
+// bar still forming at now is not available yet, and a bar the weekly close or a
+// holiday window explains (ClosureAt), or that known says the provider does not
+// have (nil: none), is not expected: the search steps back past them.
+func LatestExpected(i Interval, now time.Time, known func(open time.Time) (bool, error)) (time.Time, error) {
+	if !i.Valid() {
+		return time.Time{}, fmt.Errorf("%w: %q", ErrUnsupportedInterval, string(i))
+	}
+	boundary := now.UTC().Truncate(time.Hour) // the latest H1 boundary at or before now
+	if i == D1 {
+		ny, err := newYork()
+		if err != nil {
+			return time.Time{}, fmt.Errorf("canonical: %w", err)
+		}
+		l := now.In(ny)
+		boundary = time.Date(l.Year(), l.Month(), l.Day(), sessionHour, 0, 0, 0, ny)
+		if boundary.After(now) {
+			boundary = time.Date(l.Year(), l.Month(), l.Day()-1, sessionHour, 0, 0, 0, ny)
+		}
+	}
+	open, err := prevOpen(i, boundary) // the bar that became available at the boundary
+	for ; err == nil; open, err = prevOpen(i, open) {
+		c, cerr := ClosureAt(i, open)
+		if cerr != nil {
+			return time.Time{}, cerr
+		}
+		if c != Open {
+			continue
+		}
+		hole := false
+		if known != nil {
+			if hole, err = known(open); err != nil {
+				return time.Time{}, err
+			}
+		}
+		if !hole {
+			return open, nil
+		}
+	}
+	return time.Time{}, err
+}
+
+// prevOpen is when the bar before the one opening at open opens: an hour earlier
+// for H1, 17:00 New York the day before for D1.
+func prevOpen(i Interval, open time.Time) (time.Time, error) {
+	if i == H1 {
+		return open.Add(-time.Hour).UTC(), nil
+	}
+	ny, err := newYork()
+	if err != nil {
+		return time.Time{}, fmt.Errorf("canonical: %w", err)
+	}
+	l := open.In(ny)
+	return time.Date(l.Year(), l.Month(), l.Day()-1, sessionHour, 0, 0, 0, ny).UTC(), nil
+}

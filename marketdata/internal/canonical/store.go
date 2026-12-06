@@ -1,11 +1,13 @@
 package canonical
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io/fs"
+	"time"
 
 	"github.com/rustyeddy/trader/internal/store"
 )
@@ -41,6 +43,50 @@ func Read(ctx context.Context, k Key) (File, error) {
 		return File{}, fmt.Errorf("%w: %s: header names %+v, the path names %+v", ErrMalformedData, path, f.Key, k)
 	}
 	return f, nil
+}
+
+// Header is what a canonical file says before its rows: its partition, its build,
+// and the counts and the first and last bar its meta line declares. FirstBar and
+// LastBar are zero when the file declares no bars.
+type Header struct {
+	Key               Key
+	Meta              Meta
+	Bars, Bad         int
+	FirstBar, LastBar time.Time
+}
+
+// ReadHeader reads the partition k's header lines, through the column header, and
+// not its rows: the evidence its build recorded, without reading a month of bars.
+// The header lines are checked as Read checks them (ErrMalformedData), including
+// everything the header alone can show about its declared counts and first and
+// last bar (not negative, bad_count matching the bad-record lines, the first bar
+// not after the last, both in the partition's month and on the interval's
+// boundary), but they are not checked against the rows; Read does that. A missing file is ErrNotFound.
+func ReadHeader(ctx context.Context, k Key) (Header, error) {
+	if err := ctx.Err(); err != nil {
+		return Header{}, err
+	}
+	path, err := k.Path()
+	if err != nil {
+		return Header{}, err
+	}
+	file, err := store.Open(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return Header{}, fmt.Errorf("%w: %s: %w", ErrNotFound, path, err)
+		}
+		return Header{}, fmt.Errorf("canonical: %w", err)
+	}
+	defer func() { _ = file.Close() }() // read only: nothing to lose
+	d, err := decodeHeader(&lineReader{br: bufio.NewReader(file)})
+	if err != nil {
+		return Header{}, fmt.Errorf("%s: %w", path, err)
+	}
+	if d.key != k {
+		return Header{}, fmt.Errorf("%w: %s: header names %+v, the path names %+v", ErrMalformedData, path, d.key, k)
+	}
+	h := Header{Key: k, Meta: d.build, Bars: *d.meta.BarCount, Bad: *d.meta.BadCount, FirstBar: d.first, LastBar: d.last}
+	return h, nil
 }
 
 // Write atomically writes f as the partition's file under the data root,

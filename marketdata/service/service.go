@@ -1,11 +1,12 @@
 // Package service is the market-data domain service (ADR-091). Its capabilities
-// are Build, BuildSeries, Load and Verify. BuildSeries turns one whole-history
+// are Build, BuildSeries, Load, Verify and Inventory. BuildSeries turns one whole-history
 // snapshot of a trade-price daily series into canonical-trade-v1 files (ADR-095).
 // Build turns a provider's raw partition, handed over as
 // a marketdata.SourcePartition, into a canonical-v2 file and publishes it under
 // the store's data root (ADR-090); Load reads canonical files back as a series
 // and checks it against the market calendar; Verify checks a canonical file against
-// the raw partition it should have been built from.
+// the raw partition it should have been built from; Inventory lists the series under
+// the data root and judges each from its canonical months' headers.
 //
 // It owns every domain rule the provider must not: which rows are bad and why,
 // the alignment and availability of a bar, the mid price, the build versions, and

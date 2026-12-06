@@ -87,10 +87,21 @@ func newFakeOANDA(t *testing.T, from time.Time, n int) *fakeOANDA {
 // printed and the log file's text.
 func runData(t *testing.T, env map[string]string, args ...string) (stdout, logs string, err error) {
 	t.Helper()
-	logPath := filepath.Join(t.TempDir(), "run.log")
+	return runApp(t, testApp(env), args...)
+}
+
+// testApp is the real command with the given environment and no request pacing.
+func testApp(env map[string]string) *app {
 	a := newApp()
 	a.requestGap = 0 // tests do not wait
 	a.getenv = func(k string) string { return env[k] }
+	return a
+}
+
+// runApp runs a and returns what it printed and the log file's text.
+func runApp(t *testing.T, a *app, args ...string) (stdout, logs string, err error) {
+	t.Helper()
+	logPath := filepath.Join(t.TempDir(), "run.log")
 	var out bytes.Buffer
 	a.cmd.SetOut(&out)
 	a.cmd.SetErr(io.Discard)

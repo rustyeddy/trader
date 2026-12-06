@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/rustyeddy/trader/internal/marketdata/layout"
 	"github.com/rustyeddy/trader/internal/store"
 	"github.com/rustyeddy/trader/internal/store/storetest"
 )
@@ -109,5 +110,31 @@ func TestMonths_ListsOneSeriesInOrder(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []Key{{"stooq", "SPY", D1, 2023, time.December}, {"stooq", "SPY", D1, 2024, time.February}}, got)
 	_, err = Months("..", "SPY", D1)
+	assert.Error(t, err)
+}
+
+func TestPartitions_SplitsPartitionFilesFromOtherFiles(t *testing.T) {
+	storetest.Root(t)
+	none, others, err := Partitions("oanda/raw")
+	require.NoError(t, err)
+	assert.Empty(t, none, "a missing directory has no files")
+	assert.Empty(t, others)
+	for _, p := range []string{
+		"oanda/raw/EURUSD/2024/02/EURUSD-2024-02-h1.csv", "oanda/raw/EURUSD/2024/01/EURUSD-2024-01-m1.csv",
+		"oanda/raw/EURUSD/2024/01/notes.txt", "oanda/raw/bundle.zip",
+		"oanda/raw/EURUSD/2024/01/.EURUSD-2024-01-h1.csv.tmp-123",
+	} {
+		require.NoError(t, store.Write(context.Background(), p, []byte("x")))
+	}
+
+	parts, others, err := Partitions("oanda/raw")
+
+	require.NoError(t, err)
+	assert.Equal(t, []layout.Partition{
+		{Source: "oanda", Stage: layout.Raw, Instrument: "EURUSD", Year: 2024, Month: time.January, Interval: "m1"},
+		{Source: "oanda", Stage: layout.Raw, Instrument: "EURUSD", Year: 2024, Month: time.February, Interval: "h1"},
+	}, parts)
+	assert.Equal(t, []string{"oanda/raw/EURUSD/2024/01/notes.txt", "oanda/raw/bundle.zip"}, others, "the temporary file is neither")
+	_, _, err = Partitions("../escape")
 	assert.Error(t, err)
 }

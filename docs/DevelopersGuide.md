@@ -106,6 +106,13 @@ build:     raw partition --ReadSourcePartition--> marketdata.SourcePartition
 - `service.Audit` (`trader data audit`, ADR-090 section 9) composes `LoadSeries` (months,
   gaps) and `VerifyCanonical` into one `AuditReport` that marshals to JSON; it adds no
   rule. The command only chooses the format and exits non-zero on `ErrAuditFailed`.
+- `marketdata/service.Inventory` (`trader data summary`) lists every series under the
+  root (`canonical.Partitions` over each source's stages) and judges each from the
+  headers of its canonical months (`canonical.ReadHeader`: build, bad-record count,
+  first and last bar, checked for what the header alone can show; the seam between
+  months goes through `interiorGaps`, the calendar rule `Load` uses) against the latest bar the calendar expects (`canonical.LatestExpected`,
+  `canonical.LatestUSEquitySession`); `service.SummarizeData` counts the states per
+  source and interval. It reads no rows, so it is not an audit.
 - `Load` also checks the interior of the series with the market calendar
   (`canonical.ClosureAt` and `Gaps`, ADR-090 section 7): the weekly close is not a
   gap, a year-end holiday is a reported `KnownClosure`, a run on the reviewed list

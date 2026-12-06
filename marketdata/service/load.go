@@ -256,15 +256,7 @@ func Load(ctx context.Context, req LoadRequest) (LoadResult, error) {
 	if len(stopped) > 0 {
 		return result, &IncompleteError{Instrument: req.Instrument, Months: stopped}
 	}
-	var gaps []canonical.Gap
-	var err error
-	if result.Data != nil {
-		gaps, err = canonical.USEquityGaps(bars)
-	} else {
-		gaps, err = canonical.GapsWith(interval, bars, func(open time.Time) (bool, error) {
-			return canonical.InKnownHole(req.Source, req.Instrument, interval, open)
-		})
-	}
+	gaps, err := interiorGaps(req.Source, req.Instrument, interval, result.Data != nil, bars)
 	if err != nil {
 		return LoadResult{Months: result.Months, Data: result.Data}, err
 	}
@@ -288,6 +280,20 @@ func Load(ctx context.Context, req LoadRequest) (LoadResult, error) {
 	}
 	result.Series.Bars = bars
 	return result, nil
+}
+
+// interiorGaps returns the gaps between bars, which are in ascending order, under
+// the calendar of their schema: the US equity calendar for trade data
+// (canonical.USEquityGaps), the FX calendar with the series' known provider holes
+// for quote data (canonical.GapsWith). A gap whose Closure is canonical.Open is
+// one neither explains.
+func interiorGaps(source, instrument string, interval canonical.Interval, trade bool, bars []marketdata.Bar) ([]canonical.Gap, error) {
+	if trade {
+		return canonical.USEquityGaps(bars)
+	}
+	return canonical.GapsWith(interval, bars, func(open time.Time) (bool, error) {
+		return canonical.InKnownHole(source, instrument, interval, open)
+	})
 }
 
 // dataInfo describes a trade file's data, or nil for a quote file.

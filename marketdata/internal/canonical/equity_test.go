@@ -250,3 +250,32 @@ func TestUSEquityGaps_RefusesABarThatIsNotASessionOpen(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, gaps)
 }
+
+func TestLatestUSEquitySession(t *testing.T) {
+	tests := []struct {
+		name string
+		now  time.Time
+		want time.Time // the session's open
+	}{
+		{"at the close, the day's bar is available", minute(2024, 11, 27, 21, 0), minute(2024, 11, 27, 14, 30)},
+		{"a minute before the close, the day before", minute(2024, 11, 27, 20, 59), minute(2024, 11, 26, 14, 30)},
+		{"Thanksgiving: the day before", minute(2024, 11, 28, 20, 0), minute(2024, 11, 27, 14, 30)},
+		{"the weekend after an early close", minute(2024, 11, 30, 12, 0), minute(2024, 11, 29, 14, 30)},
+		{"before 2009 a bar is available 15 minutes after the close", minute(2008, 2, 29, 21, 10), minute(2008, 2, 28, 14, 30)},
+		{"before 2009, once available", minute(2008, 2, 29, 21, 15), minute(2008, 2, 29, 14, 30)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := LatestUSEquitySession(tc.now)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got.Open)
+		})
+	}
+}
+
+func TestLatestUSEquitySession_OutsideTheCalendar(t *testing.T) {
+	_, err := LatestUSEquitySession(minute(2027, 1, 5, 12, 0))
+	assert.ErrorIs(t, err, ErrOutsideCalendar)
+	_, err = LatestUSEquitySession(minute(1999, 1, 4, 12, 0))
+	assert.ErrorIs(t, err, ErrOutsideCalendar, "the first covered session is not available yet, and the day before is outside")
+}

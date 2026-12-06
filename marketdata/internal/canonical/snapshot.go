@@ -151,18 +151,14 @@ func Months(source, symbol string, interval Interval) ([]Key, error) {
 	if err != nil {
 		return nil, fmt.Errorf("canonical: %w", err)
 	}
-	files, err := store.List(filepath.Join(base, symbol))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
+	parts, _, err := Partitions(filepath.Join(base, symbol))
 	if err != nil {
-		return nil, fmt.Errorf("canonical: %w", err)
+		return nil, err
 	}
 	var keys []Key
-	for _, file := range files {
-		p, err := layout.Parse(file)
-		if err != nil || p.Source != source || p.Instrument != symbol || p.Interval != string(interval) {
-			continue // another interval, or not a partition file
+	for _, p := range parts {
+		if p.Source != source || p.Instrument != symbol || p.Interval != string(interval) {
+			continue // another interval
 		}
 		keys = append(keys, Key{Source: source, Symbol: symbol, Interval: interval, Year: p.Year, Month: p.Month})
 	}
@@ -170,4 +166,30 @@ func Months(source, symbol string, interval Interval) ([]Key, error) {
 		return time.Date(a.Year, a.Month, 1, 0, 0, 0, 0, time.UTC).Compare(time.Date(b.Year, b.Month, 1, 0, 0, 0, 0, time.UTC))
 	})
 	return keys, nil
+}
+
+// Partitions lists the files under the root-relative directory dir, recursively,
+// in lexical order of path: the monthly partition files the layout recognises
+// (layout.Parse), of any source and stage, and the paths of the other files. The
+// store's temporary files are neither. A missing directory has no files.
+func Partitions(dir string) (parts []layout.Partition, others []string, err error) {
+	files, err := store.List(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("canonical: %w", err)
+	}
+	for _, file := range files {
+		if store.IsTemp(file) {
+			continue
+		}
+		p, err := layout.Parse(file)
+		if err != nil {
+			others = append(others, file)
+			continue
+		}
+		parts = append(parts, p)
+	}
+	return parts, others, nil
 }
