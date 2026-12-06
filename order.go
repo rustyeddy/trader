@@ -97,7 +97,8 @@ type orderRisk struct {
 	// bindingLimit is the sizing limit that allowed the fewest units, before
 	// rounding to the unit step: "instrument", "risk", "margin", "notional",
 	// "order_leverage", "gross_leverage" or "aggregate_risk", the first of equals
-	// in that order. Set on a sized open, on an open refused for being below the
+	// in that order; "quantity" for a stopless open, which the strategy sized
+	// (ADR-097). Set on a sized open, on an open refused for being below the
 	// minimum size, "margin" on one refused because no margin was left at all,
 	// "gross_leverage" when no gross room was and "aggregate_risk" when no risk
 	// room was.
@@ -141,10 +142,16 @@ type order struct {
 	orderType  orderType
 	reason     orderReason // zero is reasonStrategy
 
-	price      num.Price
-	fillPrice  num.Price
-	units      num.Quantity
-	stopLoss   num.Price
+	price     num.Price
+	fillPrice num.Price
+	units     num.Quantity
+	stopLoss  num.Price
+	// quantity is the units a stopless open asks for (ADR-097): a long in an
+	// equity or an ETF. Such an open is not sized from a stop: the strategy names
+	// its size, as at a broker, and only the margin, the instrument's unit limits
+	// and the order notional limit admit it.
+	// It is zero on every other order, and units is still what sizing decides.
+	quantity   num.Quantity
 	takeProfit num.Price // optional target on an open; 0 means none
 
 	// trail makes the protective stop trail the market by this price distance,
@@ -281,7 +288,10 @@ var errInvalidOrder = errors.New("invalid order")
 // Every request must explicitly name marketOrder, limitOrder or stopOrder;
 // noOrder and unknown types are invalid.
 //
-// An open must carry a reference price and a stop. A limit or stop entry's
+// An open must carry a reference price and either a stop, which Trader sizes it
+// from, or a quantity and no stop (a stopless open, ADR-097), never both. A
+// stopless open is long, and has no trail, since nothing would trail; sizing
+// also requires its market to be an equity or an ETF. A limit or stop entry's
 // price is its trigger, so here its stop must be on the losing side of it and
 // any target on the winning side. A market open's price is only what the
 // strategy claims: its stop and target are not judged against it, but against
@@ -321,6 +331,9 @@ func (o *order) validate() error {
 	if !o.stopLoss.IsZero() && o.action != open && o.action != amend {
 		return fmt.Errorf("%w: a %s carries no stop loss", errInvalidOrder, o.action)
 	}
+	if !o.quantity.IsZero() && o.action != open {
+		return fmt.Errorf("%w: only an open carries a quantity", errInvalidOrder)
+	}
 	if !o.expires.IsZero() && (o.action != open || !o.expires.After(o.Time)) {
 		return fmt.Errorf("%w: expiry must be after the order's time and only an open has one", errInvalidOrder)
 	}
@@ -334,10 +347,17 @@ func (o *order) validate() error {
 		if o.direction == noDirection {
 			return fmt.Errorf("%w: open requires a direction", errInvalidOrder)
 		}
-		// The strategy decides where the stop goes; the account only sizes
-		// from it, so an open without one never reaches the account.
-		if o.stopLoss.IsZero() {
-			return fmt.Errorf("%w: open requires a stop loss set by the strategy", errInvalidOrder)
+		// The strategy decides where the stop goes and the account sizes from
+		// it; or it names the quantity and sets no stop (ADR-097).
+		switch {
+		case o.stopLoss.IsZero() && o.quantity.IsZero():
+			return fmt.Errorf("%w: open requires a stop loss set by the strategy, or a quantity and no stop", errInvalidOrder)
+		case !o.stopLoss.IsZero() && !o.quantity.IsZero():
+			return fmt.Errorf("%w: an open with a stop loss is sized by Trader and carries no quantity", errInvalidOrder)
+		case o.stopless() && o.direction != long:
+			return fmt.Errorf("%w: only a long open may be stopless", errInvalidOrder)
+		case o.stopless() && !o.trail.IsZero():
+			return fmt.Errorf("%w: a stopless open has no stop to trail", errInvalidOrder)
 		}
 		if o.price.IsZero() {
 			return fmt.Errorf("%w: open requires a reference price", errInvalidOrder)
@@ -345,7 +365,7 @@ func (o *order) validate() error {
 		if o.orderType == marketOrder {
 			break
 		}
-		if !o.beyond(o.stopLoss, true) {
+		if !o.stopless() && !o.beyond(o.stopLoss, true) {
 			return fmt.Errorf("%w: %s stop %s is not beyond the entry price %s",
 				errInvalidOrder, o.direction, o.stopLoss, o.price)
 		}
@@ -377,6 +397,12 @@ func (o *order) validate() error {
 		return fmt.Errorf("%w: unknown action %d", errInvalidOrder, o.action)
 	}
 	return nil
+}
+
+// stopless reports whether o is an open with no stop, whose size the strategy
+// named (ADR-097).
+func (o *order) stopless() bool {
+	return o.action == open && o.stopLoss.IsZero() && !o.quantity.IsZero()
 }
 
 // pastBound reports whether p is a worse entry price than the order's bound

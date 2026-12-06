@@ -40,8 +40,10 @@ scenarios. Items marked DONE are implemented and tested.
   submits it, and records expected rejections.
 - Who sets what:
   - strategy: instrument, action, direction (Open only), reference price,
-    order type, and the stop loss (Open only).
-  - account: units (sizing, limited by risk and by margin), or rejection.
+    order type, and the stop loss (Open only); or, for a stopless open, the
+    units instead of the stop (ADR-097).
+  - account: units (sizing, limited by risk and by margin), or rejection; a
+    stopless open's units are admitted or rejected, never resized.
   - broker: order id, and later the fill.
 - A market open is sized, and its margin reserved, from the close of the
   instrument's bar in the frame it was decided on, not from the strategy's
@@ -57,7 +59,12 @@ scenarios. Items marked DONE are implemented and tested.
 - Open requires direction; Add, Reduce, Close do NOT require direction.
   They act on the existing position for the specified instrument.
 - Open also requires a stop loss, set by the strategy and not by the account.
-  The account only sizes the order from it. A stop on the wrong side stops the
+  The account only sizes the order from it. The one exception is a stopless
+  open (ADR-097, #784): a long of an equity or an ETF that carries the
+  strategy's units and no stop. It is admitted on margin, the unit limits, the
+  order notional limit and the price bound alone, and rejected rather than
+  resized; a stopless short, a stopless trail, a stop with units, or a stopless
+  open of any other market is an invalid order. =stopless_test.go= covers it. A stop on the wrong side stops the
   run for a limit or stop entry and rejects a market open (above). Close, Add and
   Reduce carry no stop.
 - Add requires a positive increment size. Reduce cannot exceed current
@@ -86,6 +93,7 @@ Use Testify =require=/=assert= and table-driven cases.
 ** TODO Valid semantic combinations
 Open and Close are implemented (DONE); Add and Reduce wait on the size type.
 - Open Long, Open Short, each with a positive stop loss set by the strategy.
+- Open Long of an equity or an ETF with positive units and no stop (ADR-097).
 - Add with instrument, positive increment size, no direction.
 - Reduce with instrument and nonnegative bounded reduction size, no direction.
 - Close with instrument and no direction, no size and no stop.
@@ -107,7 +115,8 @@ Everything below except the Add/Reduce size rules is implemented (DONE).
 - Add with missing, zero or negative size.
 - Reduce with negative size or size greater than current position size
   (the latter is a stateful handler validation, not pure order validation).
-- Contradictory fields, if quantities are later accepted from strategies.
+- Contradictory fields: an open with both a stop loss and units, a stopless
+  short or trail, or units on any action but Open (DONE, ADR-097).
 - Invalid encoding must return an error, never be silently skipped.
 - A stop on the wrong side of a limit or stop entry's trigger is an invalid
   order (DONE). A market open's stop is judged against the decision close and
@@ -249,7 +258,8 @@ where available; strategy must not equate signal generation with a fill.
 7. An order carries its own lifecycle. Each state change (requested, sized,
    submitted, filled, rejected) is recorded in its history with a timestamp
    and logged.
-8. Open orders are sized by the account; the strategy does not choose units.
+8. Open orders are sized by the account; the strategy does not choose units,
+   except for a stopless open (ADR-097).
    Units are the smaller of the risk limit (a stop-out loses at most riskPct
    of the balance, from the strategy's stop) and the margin limit (the most
    the available margin can cover), rounded down to the unit step and capped

@@ -318,7 +318,8 @@ var errUnsupportedAction = errors.New("action not supported yet")
 //     about riskPct of equity; it is planned risk, not a cap), the margin limit,
 //     the leverage caps and the aggregate risk limit (see sizeOpen), or rejected
 //     with errInsufficientMargin, errLeverageCap, errRiskLimit or errOrderTooSmall
-//     if that is below the instrument's minimum.
+//     if that is below the instrument's minimum. A stopless open takes the
+//     strategy's quantity or is rejected (see sizeStopless).
 //   - close: units stay 0 until the fill, which closes the whole position.
 //   - add, reduce and anything else: errUnsupportedAction until their size
 //     rules are defined.
@@ -338,11 +339,18 @@ func (act *account) size(o *order, reserved reservation) error {
 		if err := m.checkOrderPrices(o); err != nil {
 			return fmt.Errorf("size %s: %w", o.action, err)
 		}
+		if err := m.checkStopless(o); err != nil {
+			return fmt.Errorf("size %s: %w", o.action, err)
+		}
 	}
 
 	switch o.action {
 	case open:
-		if err := act.sizeOpen(o, m, reserved); err != nil {
+		size := act.sizeOpen
+		if o.stopless() {
+			size = act.sizeStopless
+		}
+		if err := size(o, m, reserved); err != nil {
 			return err
 		}
 	case close:
@@ -623,6 +631,67 @@ func (act *account) sizeOpen(o *order, m *market, reserved reservation) error {
 	return nil
 }
 
+// sizeStopless admits a stopless open (ADR-097), a long in an equity or an ETF
+// (validate and checkStopless have checked both), at the quantity its strategy
+// named, or rejects it; it is never resized. With no stop there is no risk to size
+// from, so, as at a broker, only these apply: the instrument's minimum and maximum
+// units (errOrderTooSmall, errOrderAboveMaxUnits), the margin the quantity needs at the
+// sizing price against what is available less what pending opens reserve
+// (errInsufficientMargin), and the order notional limit (errOrderTooLarge). The
+// risk per trade, the leverage caps and the aggregate risk limit, which are
+// Trader's policy for opens it sizes from a stop, do not. The entry's price bound
+// still applies, and applyFill checks the margin and notional again at the fill.
+//
+// Its risk record says it was sized by quantity (binding limit "quantity") and has
+// no planned risk or risk at the bound: they are unset, not zero.
+func (act *account) sizeStopless(o *order, m *market, reserved reservation) error {
+	buffer, bound, bounded, err := entryBound(o, m)
+	if err != nil {
+		return err
+	}
+	units := o.quantity
+	o.risk.bindingLimit = "quantity"
+	if least := m.minUnits(); units.Cmp(least) < 0 {
+		return reject(o, o.Time, "%w: %s units, minimum %s", errOrderTooSmall, units, least)
+	}
+	if most := m.rules.maxUnits; !most.IsZero() && units.Cmp(most) > 0 {
+		return reject(o, o.Time, "%w: %s units, maximum %s", errOrderAboveMaxUnits, units, most)
+	}
+	available, err := act.marginAvailable()
+	if err != nil {
+		return fmt.Errorf("size stopless open: %w", err)
+	}
+	margin, err := available.Sub(reserved.margin)
+	if err != nil {
+		return fmt.Errorf("size stopless open: %w", err)
+	}
+	need, err := act.markets.marginFor(m.key, units, o.price, act.currency)
+	if err != nil {
+		return fmt.Errorf("size stopless open: %w", err)
+	}
+	if c, err := need.Cmp(margin); err != nil {
+		return fmt.Errorf("size stopless open: %w", err)
+	} else if c > 0 {
+		return reject(o, o.Time, "%w: %s units need %s of margin, %s available",
+			errInsufficientMargin, units, need, margin)
+	}
+	notional, err := m.unitNotional(o.price, act.currency).MulQuantity(units, act.currency)
+	if err != nil {
+		return fmt.Errorf("size stopless open: %w", err)
+	}
+	if c, err := notional.Cmp(act.maxOrderNotional); err != nil {
+		return fmt.Errorf("size stopless open: %w", err)
+	} else if c > 0 {
+		return reject(o, o.Time, "%w: %s is %s, the limit is %s",
+			errOrderTooLarge, o.instrument, notional, act.maxOrderNotional)
+	}
+	if bounded {
+		o.priceBound, o.entryBuffer = bound, buffer
+	}
+	o.units = units
+	return nil
+}
+
 // lossAt is the loss of units over the distance dist in m's quote currency,
 // converted into the account currency at rate (none when rate is zero).
 func (act *account) lossAt(m *market, dist num.Price, units num.Quantity, rate num.Price) (num.Money, error) {
@@ -779,6 +848,23 @@ func (a *account) applyFill(o *order, p num.Price, at time.Time, others reservat
 		if tooLarge > 0 {
 			return rejected("%w: %s is %s at the fill, the limit is %s",
 				errOrderTooLarge, o.instrument, notional, a.maxOrderNotional)
+		}
+		// A stopless open (ADR-097) is admitted on margin and notional alone, as
+		// at a broker: the leverage caps and the aggregate risk limit are for opens
+		// sized from a stop.
+		if o.stopless() {
+			a.positions[o.instrument] = &position{
+				instrument: o.instrument,
+				direction:  o.direction,
+				units:      o.units,
+				entryPrice: p,
+				entryTime:  at,
+				markPrice:  p,
+				markQuote:  o.fillQuote,
+				openOrder:  o.id,
+				stopless:   true,
+			}
+			return nil
 		}
 		equity, err := a.equity()
 		if err != nil {

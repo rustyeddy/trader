@@ -57,7 +57,8 @@ type journalLine struct {
 	Trail      num.Price `json:"trail,omitzero"`
 	Expires    time.Time `json:"expires,omitzero"`
 
-	// What happened.
+	// What happened; on the requested line, the units a stopless open asked for
+	// (ADR-097), which has no stop_loss.
 	Units     num.Quantity `json:"units,omitzero"`
 	FillPrice num.Price    `json:"fill_price,omitzero"`
 	// PriceBasis is the series a fill traded on: bid, ask, mid or trade (#750).
@@ -71,7 +72,7 @@ type journalLine struct {
 
 	// The risk record (see orderRisk). An amount is absent when it was not worked
 	// out, never because it is zero. Planned risk is not a maximum loss.
-	BindingLimit string     `json:"binding_limit,omitempty"` // sized, or rejected by sizing or after it
+	BindingLimit string     `json:"binding_limit,omitempty"` // sized, or rejected by sizing or after it; "quantity" for a stopless open
 	PlannedRisk  *num.Money `json:"planned_risk,omitempty"`  // an open's sized line
 	EntryBuffer  *num.Price `json:"entry_buffer,omitempty"`  // a bounded open's sized line
 	PriceBound   num.Price  `json:"price_bound,omitzero"`    // the sized line, and a rejection for passing it
@@ -118,6 +119,7 @@ func (j *journal) record(o *order, e orderEvent) {
 		}
 	}
 	if !seen {
+		l.Units = o.quantity // a stopless open's own size (ADR-097); absent otherwise
 		l.Type = o.orderType.String()
 		l.Price, l.StopLoss, l.TakeProfit, l.Trail, l.Expires = o.price, o.stopLoss, o.takeProfit, o.trail, o.expires
 	}

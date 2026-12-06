@@ -22,6 +22,7 @@ func TestRunSeries_SummaryReportsTheSettingsTheRunUsed(t *testing.T) {
 
 	assert.JSONEq(t, `{
 		"risk_per_trade": "0.01",
+		"stopless_policy": "margin_only",
 		"max_order_notional": {"amount": "50000000", "currency": "USD"},
 		"leverage_policy": "caps",
 		"max_order_leverage": "5",

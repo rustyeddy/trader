@@ -1,0 +1,99 @@
+#+TITLE: ADR-097: A long equity open with the strategy's quantity and no stop
+#+STARTUP: overview indent
+
+* Status
+
+Accepted (owner decision on discussion #742, 2026-12-06: "we will allow 0 stop
+with a manual quantity", and "lets only allow no stop and units on long
+equities"; admission modelled on how a broker account handles such an order).
+Implemented by #784.
+
+It partially amends ADR-093. ADR-093 says an originator cannot choose its
+quantity or widen a limit, and that Trader sizes every order. This ADR allows
+one exception, a stopless open, and admits it on margin rather than on Trader's
+risk limits. Every other decision in ADR-093 stays in force: a stopless open is
+still a requested Order, Trader still admits or rejects it on the one code path,
+and the originator still chooses no account, state, id or fill.
+
+* Context
+
+A buy-and-hold baseline (rustyeddy/strategies#1, #10) buys once and holds, with
+no tactical exit. Trader could not express that: an open required a stop, and
+Trader sized the order as =equity × risk per trade ÷ stop distance=. No stop
+level gives buy and hold (discussion #742): a near stop sells on a small dip, and
+a far one invests a fraction of the account.
+
+A broker account does not require a stop and does not size an order by risk. The
+customer names the quantity; the broker checks only that equity covers the
+initial margin (the full price in a cash account, 50% under Reg T for a stock
+bought on margin), and later issues a margin call or liquidates when equity
+falls below the maintenance margin. Trader's risk per trade, leverage caps
+(#747) and aggregate risk limit (#748) are Trader's own policy (ADR-093), not
+broker rules.
+
+* Decision
+
+** What may be stopless
+An open may carry a quantity and no stop loss only when it is *long* and its
+market is an *equity or an ETF*. Every other open carries a stop and is sized by
+Trader as before.
+
+- An open with both a stop and a quantity, a stopless short, a stopless open
+  with a trail, and a quantity on any other action are invalid orders: a
+  strategy bug, which fails the run (=order.validate=).
+- A stopless open of any other market, such as a currency pair (whose margin
+  allows 20x to 50x leverage), is an invalid order when it is sized.
+- The quantity must be a whole number of the instrument's unit step, or the
+  order is invalid, as an off-tick price is. It is never rounded.
+
+On the strategy protocol the quantity is the order's =units= field (package
+=strategy=). Servers before #784 refuse =units= as an unknown field.
+
+** Admission: as a broker
+A stopless open fills exactly its quantity or is rejected; it is never resized.
+These apply, each a recorded rejection:
+- the instrument's minimum units (=errOrderTooSmall=) and maximum units
+  (=errOrderAboveMaxUnits=);
+- the margin the quantity needs at the sizing price, against the margin
+  available less what pending opens reserve (=errInsufficientMargin=);
+- the account's order notional limit (=errOrderTooLarge=);
+- the entry price bound, as for any open.
+At the fill the margin, the notional limit and the price bound are checked again.
+
+These do *not* apply: the risk per trade, the leverage caps and the aggregate
+risk limit. With no stop there is no distance to size or measure risk from.
+
+** Exposure
+A stopless open and its position add to margin used and to gross notional, so
+they leave less room for later opens. They add nothing to the aggregate risk and
+are not "unknown risk", which would refuse every later open. Nothing protects the
+position but the margin closeout (ADR-066, ADR-087): there is no stop order, and an amend
+has no stop to move or trail.
+
+** Records
+- The journal's requested line carries the strategy's =units= and no
+  =stop_loss=. The sized line's =binding_limit= is ="quantity"=, and
+  =planned_risk=, =risk_at_bound= and =risk_at_fill= are absent: not worked out,
+  never zero. A later close has no =excess_loss=, since nothing was planned.
+- The run's settings record =stopless_policy: "margin_only"=. A run made before
+  #784 has none, when every open needed a stop.
+
+* Consequences
+
+- Buy-and-hold can be run as a baseline, once equities can be backtested (#736).
+- A stopless position's loss is limited only by the margin closeout. In a cash
+  account (a margin rate of 1, as SPY is under ADR-095) it cannot lose more than
+  it cost.
+- A strategy can now hold a position Trader did not size. Its risk is visible
+  only as its notional and margin, not as planned risk; Investor's risk audit
+  must treat =binding_limit: "quantity"= as unsized.
+
+* Alternatives Considered
+
+- *Owner configuration gate, backtests only, and a no-leverage cap* (the
+  proposal on #742): not adopted; the owner kept only the record.
+- *Count a stopless long's risk as its whole notional*: under the 3% aggregate
+  limit it could invest about 3% of equity, which is not buy and hold.
+- *A far stop*: changes the strategy and invests a fraction of the account.
+- *Stopless shorts and currency pairs*: a short's loss is unbounded and a pair's
+  margin allows 20x to 50x leverage; not needed for buy and hold.

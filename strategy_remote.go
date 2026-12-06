@@ -143,6 +143,7 @@ func toOrder(q remotestrat.Order, at time.Time) (*order, error) {
 		stopLoss:   q.StopLoss,
 		takeProfit: q.TakeProfit,
 		trail:      q.Trail,
+		quantity:   q.Units,
 		Time:       at,
 	}
 	if err := o.validate(); err != nil {

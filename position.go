@@ -22,6 +22,9 @@ type position struct {
 	// or trail of the stop changes neither. They are only recorded.
 	openOrder   string
 	plannedRisk num.Money
+	// stopless is set when a stopless open (ADR-097) made the position: it has
+	// no stop and no planned risk, and the aggregate risk limit leaves it out.
+	stopless bool
 }
 
 // trade is a position that actually closed. An open position is not a trade

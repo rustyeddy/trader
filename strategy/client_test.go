@@ -93,7 +93,7 @@ func TestClient_OnBars(t *testing.T) {
 		assert.Equal(t, Order{Instrument: "GBPUSD", Action: "close"}, orders[1])
 	})
 	t.Run("a field the worker may not send is an error", func(t *testing.T) {
-		for _, field := range []string{`"units":"1000"`, `"id":"x"`, `"state":"filled"`, `"account":"a"`, `"fill_price":"1.1"`, `"nonsense":1`} {
+		for _, field := range []string{`"id":"x"`, `"state":"filled"`, `"account":"a"`, `"fill_price":"1.1"`, `"nonsense":1`} {
 			r := answerWith(t, `{"orders":[{"instrument":"EURUSD","action":"close",`+field+`}]}`)
 			_, err := r.OnBars(ctx, oneBar, nil)
 			assert.ErrorContains(t, err, "unknown field", field)

@@ -42,6 +42,14 @@ const (
 	AggregateRiskPolicyUnlimited = "unlimited"
 )
 
+// StoplessPolicyMarginOnly is the value of Settings.StoplessPolicy: a long open
+// of an equity or an ETF may carry its own quantity and no stop, and is then
+// admitted as at a broker, on the
+// margin, the instrument's unit limits, the order notional limit and the price
+// bound alone, without the risk per trade, the leverage caps or the aggregate risk
+// limit, and leaves its position out of the aggregate risk (ADR-097).
+const StoplessPolicyMarginOnly = "margin_only"
+
 // FillPricePolicyTradingSide is the value of Settings.FillPricePolicy: on a bar
 // with both a bid and an ask, every order triggers, fills and trails on the side
 // it trades, a buy on the ask and a sell on the bid (#761). That covers entries,
@@ -95,6 +103,10 @@ type Settings struct {
 	// EntryPolicy says how entry prices are bounded. It is empty in the record of
 	// a run made before there was a bound.
 	EntryPolicy string `json:"entry_policy"`
+	// StoplessPolicy says how an open without a stop is admitted
+	// (StoplessPolicyMarginOnly). It is empty in the record of a run made before
+	// such opens were allowed, when every open needed a stop.
+	StoplessPolicy string `json:"stopless_policy,omitempty"`
 	// ConversionPolicy says how amounts in another currency than the account's
 	// are converted (ConversionPolicySide, ADR-096). It is empty in the record of a
 	// run made before there was conversion.
@@ -154,6 +166,7 @@ func settingsOf(br *broker, act *account) Settings {
 		EntryPolicy:         EntryPolicyPriceBound,
 		FillPricePolicy:     FillPricePolicyTradingSide,
 		ConversionPolicy:    ConversionPolicySide,
+		StoplessPolicy:      StoplessPolicyMarginOnly,
 		Instruments:         []InstrumentLimits{},
 	}
 	if act.leverageUncapped {

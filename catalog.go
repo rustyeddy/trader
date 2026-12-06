@@ -218,6 +218,27 @@ func (m *market) checkOrderPrices(o *order) error {
 	return nil
 }
 
+// checkStopless refuses a stopless open (ADR-097) that m cannot take: m is not an
+// equity or an ETF (a pair's margin allows 20x to 50x leverage), or the quantity
+// is not a whole number of m's unit step (it is the strategy's, like its prices:
+// refused, never rounded). Either is an invalid order, a strategy bug that stops
+// the run, so the trader checks it before anything can reject the order instead
+// (handleOrder); sizing checks it again for an order submitted directly. Any
+// other order passes.
+func (m *market) checkStopless(o *order) error {
+	if !o.stopless() {
+		return nil
+	}
+	if k := m.instrument.Kind(); k != instr.KindEquity && k != instr.KindETF {
+		return fmt.Errorf("%w: %s is a %s; only an equity or an ETF may be opened without a stop",
+			errInvalidOrder, m.key, k)
+	}
+	if ok, err := o.quantity.DivisibleBy(m.unitStep); err != nil || !ok {
+		return fmt.Errorf("%w: quantity %s is not a multiple of %s's unit step %s", errInvalidOrder, o.quantity, m.key, m.unitStep)
+	}
+	return nil
+}
+
 // checkFrame is the engine's boundary check: every bar of the frame must carry
 // exactly a configured engine key. A provider spelling is an error here, not a
 // second instrument, so a bar that was not normalized can never be silently
