@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"path/filepath"
 	"slices"
@@ -180,6 +181,57 @@ func TestInventory_NeedsAttention(t *testing.T) {
 	}
 }
 
+// TestInventory_JudgesTheSeamBetweenMonths is the regression for #787: both months
+// exist and the latest expected bar is there, but January ends early and February
+// starts late, so bars are missing between them that only the headers show.
+func TestInventory_JudgesTheSeamBetweenMonths(t *testing.T) {
+	storetest.Root(t)
+	buildH1(t, "EURUSD", utc(2024, 1, 31, 17), utc(2024, 1, 31, 18)) // a Wednesday
+	buildH1(t, "EURUSD", utc(2024, 2, 1, 3))
+
+	got := stateOf(t, inventory(t, utc(2024, 2, 1, 4)), "oanda", "EURUSD", "h1")
+
+	assert.Equal(t, NeedsAttention, got.State)
+	assert.Equal(t, "2024-02: unexplained gap before its first bar: 8 bars from 2024-01-31T19:00:00Z", got.Reason)
+}
+
+func TestInventory_ASeamTheCalendarExplainsIsNotAGap(t *testing.T) {
+	tests := []struct {
+		name          string
+		before, after time.Time // the last bar of one month, the first of the next
+		now           time.Time
+	}{
+		{"the weekly close", utc(2024, 8, 30, 20), utc(2024, 9, 1, 21), utc(2024, 9, 1, 22)},
+		{"the year-end holidays", utc(2024, 12, 31, 16), utc(2025, 1, 2, 23), utc(2025, 1, 3, 0)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			storetest.Root(t)
+			buildH1(t, "EURUSD", tc.before)
+			buildH1(t, "EURUSD", tc.after)
+
+			got := stateOf(t, inventory(t, tc.now), "oanda", "EURUSD", "h1")
+
+			assert.Equal(t, Current, got.State, got.Reason)
+		})
+	}
+}
+
+func TestInventory_AnImpossibleHeaderNeedsAttention(t *testing.T) {
+	storetest.Root(t)
+	buildH1(t, "EURUSD", utc(2024, 1, 10, 10), utc(2024, 1, 10, 11))
+	path := "oanda/canonical/EURUSD/2024/01/EURUSD-2024-01-h1.csv"
+	data, err := store.Read(path)
+	require.NoError(t, err)
+	require.NoError(t, store.Write(context.Background(), path, bytes.Replace(data, []byte(`"bar_count":2`), []byte(`"bar_count":-1`), 1)))
+
+	got := stateOf(t, inventory(t, wednesdayNoon), "oanda", "EURUSD", "h1")
+
+	assert.Equal(t, NeedsAttention, got.State, "a header declaring -1 bars is not evidence of a current series")
+	assert.Contains(t, got.Reason, "2024-01 stale: not readable")
+	assert.Contains(t, got.Reason, "negative count")
+}
+
 func TestInventory_TradeDataFollowsTheEquityCalendar(t *testing.T) {
 	storetest.Root(t)
 	_, err := BuildSeries(context.Background(), days("a", day(1, 8), day(1, 9)), builtAt)
@@ -197,7 +249,7 @@ func TestInventory_TradeDataFollowsTheEquityCalendar(t *testing.T) {
 
 func TestInventory_TwoSnapshotsInOneSeriesNeedAttention(t *testing.T) {
 	storetest.Root(t)
-	_, err := BuildSeries(context.Background(), days("a", day(1, 8), day(2, 1)), builtAt)
+	_, err := BuildSeries(context.Background(), days("a", day(1, 31), day(2, 1)), builtAt)
 	require.NoError(t, err)
 	f := spyFile(t, time.February)
 	f.Meta.Trade.SnapshotFingerprint = canonical.Fingerprint([]byte("b"))

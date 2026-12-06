@@ -40,9 +40,12 @@ Each series is counted in exactly one column:
                    and the last bar is the latest one the market calendar expects
                    to be available now
   Behind           as Current, but the last bar is older than that, by any amount
-  Needs attention  a canonical month is stale (another build, or unreadable) or has
-                   bad records, a month is missing between the first and the last,
-                   or the months are not one series
+  Needs attention  a canonical month is stale (another build, or unreadable,
+                   including an impossible header) or has bad records, a month is
+                   missing between the first and the last, bars the calendar and
+                   the known provider holes do not explain are missing between one
+                   month's last bar and the next one's first, or the months are not
+                   one series
   Raw only         raw files and no canonical month
   Unknown          the months are sound but the latest expected bar cannot be told:
                    an interval canonical does not support, or a date past the end
@@ -52,11 +55,15 @@ The latest expected bar follows the calendar of the files' schema: the FX calend
 for quote data (weekly close, year-end holidays, known provider holes) and the US
 equity calendar for trade data. A bar is expected once its availability policy
 makes it available: a bar still forming and a closure are never missing, and no
-provider delay beyond that policy is modeled. Only
-each canonical month's header is read (its build, bad-record count and last bar),
-not its bars: gaps inside a month and the raw cross-check are trader data audit's,
-and trader data status shows each month. It needs no token and makes no network
-call. --format json prints the same rows as one JSON object. The data root is
+provider delay beyond that policy is modeled.
+
+Only each canonical month's header is read (its build, bad-record count and first
+and last bar), not its bars: gaps inside a month and the raw cross-check are trader
+data audit's, and trader data status shows each month. The seams between months
+are checked, since the headers show them. --log-level DEBUG shows each series with
+its last and expected bar and the reason it needs attention or is unknown. It needs
+no token and makes no network call. --format json prints the same rows as one JSON
+object. The data root is
 --data-root, then ` + envDataRoot + `, then marketdata.root in the config file, then
 the default ` + store.DefaultRoot + `.`,
 		Args: cobra.NoArgs,

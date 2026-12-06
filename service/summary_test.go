@@ -41,8 +41,9 @@ func TestSummarizeData_CountsEachSeriesOnceInItsSourceAndIntervalRow(t *testing.
 		{Source: "oanda", Interval: "h1", Instruments: 4, Current: 1, Behind: 1, NeedsAttention: 1, RawOnly: 1},
 		{Source: "oanda", Interval: "h4", Instruments: 1, Unknown: 1},
 	}, got.Rows)
-	assert.Regexp(t, `level=INFO msg=series source=oanda instrument=USDJPY interval=h1 state=needs_attention reason="2024-01 stale: not readable`, logs.String())
+	assert.Regexp(t, `level=DEBUG msg=series source=oanda instrument=USDJPY interval=h1 state=needs_attention .* reason="2024-01 stale: not readable`, logs.String())
 	assert.Regexp(t, `level=DEBUG msg=series source=oanda instrument=EURUSD interval=h1 state=current months=1`, logs.String())
+	assert.NotContains(t, logs.String(), "level=INFO", "the reasons are detail: the default output is the table (#787)")
 }
 
 func TestSummarizeData_AnEmptyStoreHasNoRows(t *testing.T) {

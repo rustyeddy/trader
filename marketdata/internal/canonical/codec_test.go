@@ -286,3 +286,14 @@ func TestDecode_MetaMustBeExactlyOneObjectWithBothCounts(t *testing.T) {
 		})
 	}
 }
+
+// TestDecode_SharesTheHeaderChecks proves Decode refuses an impossible header for
+// the header's own reason, before it reads a row.
+func TestDecode_SharesTheHeaderChecks(t *testing.T) {
+	bad := strings.Replace(encode(t, goodFile(t)), `"bar_count":3`, `"bar_count":-1`, 1)
+
+	_, err := Decode(strings.NewReader(bad))
+
+	require.ErrorIs(t, err, ErrMalformedData)
+	assert.ErrorContains(t, err, "line 2: meta: negative count")
+}

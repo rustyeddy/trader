@@ -309,6 +309,8 @@ type decodedHeader struct {
 	build  Meta
 	meta   metaJSON // as written, for the counts and the first and last bar
 	bad    []BadRecord
+	// first and last are the declared first and last bar, zero when none.
+	first, last time.Time
 }
 
 // decodeHeader reads the lines before the rows, through the column header, and
@@ -382,13 +384,63 @@ func decodeHeader(lr *lineReader) (decodedHeader, error) {
 	}
 	h.build = Meta{RawFingerprint: h.meta.RawFingerprint, BuilderVersion: h.meta.BuilderVersion,
 		ValidatorVersion: h.meta.ValidatorVersion, AvailabilityPolicy: h.meta.AvailabilityPolicy, BuiltAt: builtAt, Trade: trade}
+	if h.first, h.last, err = checkDeclared(h); err != nil {
+		return decodedHeader{}, malformed(2, "meta: %v", err)
+	}
 	return h, nil
 }
 
-func checkMetaCounts(m metaJSON, f File) error {
-	if m.BarCount == nil || m.BadCount == nil {
-		return fmt.Errorf("%w: meta must give bar_count and bad_count", ErrMalformedData)
+// checkDeclared checks what the meta line declares against everything else the
+// header shows, and returns the first and last bar it declares (zero when none):
+// both counts are given and not negative, bad_count is the number of bad-record
+// lines, a first and a last bar are given exactly when bar_count is positive and
+// are equal exactly when it is one, the first is before the last, both lie in the
+// partition's month and, for quote data, both open on the interval's boundary.
+func checkDeclared(h decodedHeader) (first, last time.Time, err error) {
+	m := h.meta
+	switch {
+	case m.BarCount == nil || m.BadCount == nil:
+		return first, last, errors.New("bar_count and bad_count are required")
+	case *m.BarCount < 0 || *m.BadCount < 0:
+		return first, last, fmt.Errorf("negative count: bar_count %d, bad_count %d", *m.BarCount, *m.BadCount)
+	case *m.BadCount != len(h.bad):
+		return first, last, fmt.Errorf("bad_count %d, but %d bad-record lines", *m.BadCount, len(h.bad))
+	case *m.BarCount == 0:
+		if m.FirstBar != "" || m.LastBar != "" {
+			return first, last, errors.New("a first or last bar with bar_count 0")
+		}
+		return first, last, nil
+	case m.FirstBar == "" || m.LastBar == "":
+		return first, last, fmt.Errorf("bar_count %d without a first and a last bar", *m.BarCount)
 	}
+	if first, err = parseTime(m.FirstBar); err != nil {
+		return first, last, fmt.Errorf("first_bar: %v", err)
+	}
+	if last, err = parseTime(m.LastBar); err != nil {
+		return first, last, fmt.Errorf("last_bar: %v", err)
+	}
+	f := File{Key: h.key}
+	switch {
+	case last.Before(first):
+		return first, last, fmt.Errorf("last_bar %s is before first_bar %s", m.LastBar, m.FirstBar)
+	case first.Equal(last) != (*m.BarCount == 1):
+		return first, last, fmt.Errorf("bar_count %d with first_bar %s and last_bar %s", *m.BarCount, m.FirstBar, m.LastBar)
+	case !f.inMonth(first) || !f.inMonth(last):
+		return first, last, fmt.Errorf("first_bar %s or last_bar %s is not in %04d-%02d", m.FirstBar, m.LastBar, h.key.Year, int(h.key.Month))
+	}
+	if h.schema == Schema {
+		for _, t := range []time.Time{first, last} {
+			ok, err := Aligned(h.key.Interval, t)
+			if err != nil || !ok {
+				return first, last, fmt.Errorf("%s is not a %s boundary", t.Format(time.RFC3339), h.key.Interval)
+			}
+		}
+	}
+	return first, last, nil
+}
+
+func checkMetaCounts(m metaJSON, f File) error {
+	// decodeHeader has checked that both counts are given (checkDeclared).
 	if *m.BarCount != len(f.Bars) || *m.BadCount != len(f.Bad) {
 		return fmt.Errorf("%w: meta says %d bars and %d bad records, the file has %d and %d",
 			ErrMalformedData, *m.BarCount, *m.BadCount, len(f.Bars), len(f.Bad))

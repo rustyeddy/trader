@@ -353,6 +353,18 @@ func TestReadHeader_RefusesWhatIsMissingOrMalformed(t *testing.T) {
 		"first bar not UTC":  strings.Replace(good, `"first_bar":"2024-01-02T00:00:00Z"`, `"first_bar":"2024-01-02T00:00:00+01:00"`, 1),
 		"last bar malformed": strings.Replace(good, `"last_bar":"2024-01-02T02:00:00Z"`, `"last_bar":"yesterdayZ"`, 1),
 		"another partition":  strings.Replace(good, "month=01", "month=02", 1),
+		// What only the header can show about its declared counts and bars (#787):
+		"negative bar_count":          strings.Replace(good, `"bar_count":3`, `"bar_count":-1`, 1),
+		"negative bad_count":          strings.Replace(good, `"bad_count":0`, `"bad_count":-1`, 1),
+		"bad_count without bad lines": strings.Replace(good, `"bad_count":0`, `"bad_count":1`, 1),
+		"bar_count 0 with bars":       strings.Replace(good, `"bar_count":3`, `"bar_count":0`, 1),
+		"bar_count 1, two bars":       strings.Replace(good, `"bar_count":3`, `"bar_count":1`, 1),
+		"bars but no last bar":        strings.Replace(good, `,"last_bar":"2024-01-02T02:00:00Z"`, "", 1),
+		"last before first":           strings.Replace(good, `"last_bar":"2024-01-02T02:00:00Z"`, `"last_bar":"2024-01-01T23:00:00Z"`, 1),
+		"first and last equal":        strings.Replace(good, `"last_bar":"2024-01-02T02:00:00Z"`, `"last_bar":"2024-01-02T00:00:00Z"`, 1),
+		"first before the month":      strings.Replace(good, `"first_bar":"2024-01-02T00:00:00Z"`, `"first_bar":"2023-12-31T23:00:00Z"`, 1),
+		"last after the month":        strings.Replace(good, `"last_bar":"2024-01-02T02:00:00Z"`, `"last_bar":"2024-02-01T00:00:00Z"`, 1),
+		"last off the boundary":       strings.Replace(good, `"last_bar":"2024-01-02T02:00:00Z"`, `"last_bar":"2024-01-02T02:30:00Z"`, 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			storetest.Root(t)

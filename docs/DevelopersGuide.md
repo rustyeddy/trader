@@ -109,7 +109,8 @@ build:     raw partition --ReadSourcePartition--> marketdata.SourcePartition
 - `marketdata/service.Inventory` (`trader data summary`) lists every series under the
   root (`canonical.Partitions` over each source's stages) and judges each from the
   headers of its canonical months (`canonical.ReadHeader`: build, bad-record count,
-  last bar) against the latest bar the calendar expects (`canonical.LatestExpected`,
+  first and last bar, checked for what the header alone can show; the seam between
+  months goes through `interiorGaps`, the calendar rule `Load` uses) against the latest bar the calendar expects (`canonical.LatestExpected`,
   `canonical.LatestUSEquitySession`); `service.SummarizeData` counts the states per
   source and interval. It reads no rows, so it is not an audit.
 - `Load` also checks the interior of the series with the market calendar

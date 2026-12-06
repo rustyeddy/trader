@@ -13,6 +13,7 @@ import (
 
 	"github.com/rustyeddy/trader/internal/marketdata/layout"
 	"github.com/rustyeddy/trader/internal/store"
+	"github.com/rustyeddy/trader/marketdata"
 	"github.com/rustyeddy/trader/marketdata/internal/canonical"
 )
 
@@ -29,8 +30,9 @@ const (
 	// the calendar expects to be available.
 	Behind SeriesState = "behind"
 	// NeedsAttention: a canonical month is stale, unreadable or has bad records,
-	// a month is missing between the first and the last, or the months are not one
-	// series.
+	// a month is missing between the first and the last, bars are missing between
+	// one month's last bar and the next month's first that neither the calendar nor
+	// the known provider holes explain, or the months are not one series.
 	NeedsAttention SeriesState = "needs_attention"
 	// RawOnly: raw files are present and no canonical month is published.
 	RawOnly SeriesState = "raw_only"
@@ -73,8 +75,10 @@ type SeriesInventory struct {
 //
 // A series with no canonical month is RawOnly. For the others only the header of
 // each canonical month is read (canonical.ReadHeader): the build it records, its
-// bad-record count and its last bar. That is the evidence the build left, not an
-// audit: rows, gaps inside a month and the raw cross-check are trader data audit's.
+// bad-record count and its first and last bar. The seam between months, from one
+// month's last bar to the next one's first, is checked against the calendar as Load
+// checks a series. That is the evidence the build left, not an audit: rows, gaps
+// inside a month and the raw cross-check are trader data audit's.
 // The latest bar expected comes from the calendar of the files' schema: the FX
 // calendar (ClosureAt, with the known provider holes) for quote data, and the US
 // equity calendar for trade data. Bars still forming and bars in a closure are not
@@ -208,6 +212,20 @@ func seriesState(ctx context.Context, s SeriesInventory, now time.Time) (SeriesI
 			continue
 		case err != nil:
 			return s, err
+		}
+		if !s.LastBar.IsZero() && !h.FirstBar.IsZero() {
+			// The bars between the last of the months before and the first of
+			// this one: each month's interior is audit's, the seam is here.
+			seam := []marketdata.Bar{{Time: s.LastBar}, {Time: h.FirstBar}}
+			gaps, gerr := interiorGaps(s.Source, s.Instrument, interval, h.Meta.Trade != nil, seam)
+			if gerr != nil {
+				attention("%s: first bar %s: %s", name, h.FirstBar.Format(time.RFC3339), firstLine(gerr))
+			}
+			for _, g := range gaps {
+				if g.Closure == canonical.Open {
+					attention("%s: unexplained gap before its first bar: %d bars from %s", name, g.Bars, g.Start.UTC().Format(time.RFC3339))
+				}
+			}
 		}
 		if h.LastBar.After(s.LastBar) {
 			s.LastBar = h.LastBar

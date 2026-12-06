@@ -271,8 +271,11 @@ and are not counted. Each series counts once, in exactly one column:
   latest one the market calendar expects to be available now.
 - **Behind**: the same, but the last bar is older than that, by any amount.
 - **Needs attention**: a canonical month is stale (another build, or not readable as
-  canonical) or has bad records, a month is missing between the first and the last,
-  or the months are not one series (two Stooq snapshots).
+  canonical, including a header whose declared counts or first and last bar are
+  impossible) or has bad records, a month is missing between the first and the last,
+  bars are missing between one month's last bar and the next month's first that
+  neither the calendar nor the known provider holes explain, or the months are not
+  one series (two Stooq snapshots).
 - **Raw only**: raw (or unzipped) files and no canonical month.
 - **Unknown**: the canonical months are sound, but the latest expected bar cannot be
   told: an interval canonical does not support, or a date past the end of the US
@@ -287,11 +290,11 @@ missing. No extra provider delay is modeled: a series one bar old is Behind unti
 is downloaded and built.
 
 The summary reads only the header of each canonical month (its build, bad-record
-count and last bar), not the bars, so it takes seconds and is not an audit: gaps
-inside a month and the raw cross-check are `trader data audit`'s, and `trader data
-status` shows each month. Run `--log-level DEBUG` to see each series with its last
-and expected bar; a series that needs attention or is unknown is logged with its
-reason at INFO. `--format json` prints the same rows as one object, `{"root",
+count and first and last bar), not the bars, so it takes seconds and is not an
+audit: gaps inside a month and the raw cross-check are `trader data audit`'s, and
+`trader data status` shows each month. The seams between months are checked, since
+the headers show them. Run `--log-level DEBUG` to see each series with its last and
+expected bar, and the reason when it needs attention or is unknown. `--format json` prints the same rows as one object, `{"root",
 "as_of", "rows": [{"source", "interval", "instruments", "current", "behind",
 "needs_attention", "raw_only", "unknown"}]}`, with `""` for no interval. An empty
 data root prints `no market data under <root>` (JSON: `"rows": []`). The command

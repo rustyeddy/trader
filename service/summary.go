@@ -48,8 +48,8 @@ type DataSummary struct {
 // SummarizeData counts what the data root holds, per source and interval, by the
 // state the domain service gives each series at now (mdservice.Inventory): it
 // reads only headers and file names, needs no credential and makes no network
-// call. Each series is logged at debug level, and at info level with its reason
-// when it needs attention or is unknown. log may be nil.
+// call. Each series is logged at debug level only, with its reason when it needs
+// attention or is unknown, so the default output is the table. log may be nil.
 func SummarizeData(ctx context.Context, log *slog.Logger, now time.Time) (DataSummary, error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
@@ -61,12 +61,12 @@ func SummarizeData(ctx context.Context, log *slog.Logger, now time.Time) (DataSu
 	}
 	summary := DataSummary{AsOf: now, Rows: []SummaryRow{}}
 	for _, s := range series {
-		attrs := []any{"source", s.Source, "instrument", s.Instrument, "interval", s.Interval, "state", string(s.State)}
+		attrs := []any{"source", s.Source, "instrument", s.Instrument, "interval", s.Interval, "state", string(s.State),
+			"months", s.Months, "last_bar", s.LastBar, "expected", s.Expected}
 		if s.Reason != "" {
-			log.Info("series", append(attrs, "reason", s.Reason)...)
-		} else {
-			log.Debug("series", append(attrs, "months", s.Months, "last_bar", s.LastBar, "expected", s.Expected)...)
+			attrs = append(attrs, "reason", s.Reason)
 		}
+		log.Debug("series", attrs...)
 		n := len(summary.Rows) - 1
 		if n < 0 || summary.Rows[n].Source != s.Source || summary.Rows[n].Interval != s.Interval {
 			summary.Rows = append(summary.Rows, SummaryRow{Source: s.Source, Interval: s.Interval})

@@ -57,9 +57,11 @@ type Header struct {
 
 // ReadHeader reads the partition k's header lines, through the column header, and
 // not its rows: the evidence its build recorded, without reading a month of bars.
-// The header lines are checked as Read checks them (ErrMalformedData), but the
-// declared counts and first and last bar are not checked against the rows; Read
-// does that. A missing file is ErrNotFound.
+// The header lines are checked as Read checks them (ErrMalformedData), including
+// everything the header alone can show about its declared counts and first and
+// last bar (not negative, bad_count matching the bad-record lines, the first bar
+// not after the last, both in the partition's month and on the interval's
+// boundary), but they are not checked against the rows; Read does that. A missing file is ErrNotFound.
 func ReadHeader(ctx context.Context, k Key) (Header, error) {
 	if err := ctx.Err(); err != nil {
 		return Header{}, err
@@ -83,21 +85,7 @@ func ReadHeader(ctx context.Context, k Key) (Header, error) {
 	if d.key != k {
 		return Header{}, fmt.Errorf("%w: %s: header names %+v, the path names %+v", ErrMalformedData, path, d.key, k)
 	}
-	if d.meta.BarCount == nil || d.meta.BadCount == nil {
-		return Header{}, fmt.Errorf("%w: %s: meta must give bar_count and bad_count", ErrMalformedData, path)
-	}
-	h := Header{Key: k, Meta: d.build, Bars: *d.meta.BarCount, Bad: *d.meta.BadCount}
-	for _, t := range []struct {
-		text string
-		to   *time.Time
-	}{{d.meta.FirstBar, &h.FirstBar}, {d.meta.LastBar, &h.LastBar}} {
-		if t.text == "" {
-			continue
-		}
-		if *t.to, err = parseTime(t.text); err != nil {
-			return Header{}, fmt.Errorf("%w: %s: meta: %v", ErrMalformedData, path, err)
-		}
-	}
+	h := Header{Key: k, Meta: d.build, Bars: *d.meta.BarCount, Bad: *d.meta.BadCount, FirstBar: d.first, LastBar: d.last}
 	return h, nil
 }
 
