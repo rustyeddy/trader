@@ -31,8 +31,14 @@ type SeriesStatus struct {
 	Data   *SeriesData  `json:"data,omitempty"`
 	Months []AuditMonth `json:"months"`
 	// Bars counts the bars of the loaded series; zero when the load was refused.
-	Bars int        `json:"bars"`
-	Gaps []AuditGap `json:"gaps"`
+	Bars int `json:"bars"`
+	// FirstBar and LastBar are when the first and the last bar observed in the
+	// range open, UTC: the coverage. Both are null when no bar was observed. When
+	// the load was refused they are still the bounds of the bars read from the
+	// months that could be used, so a report shows where the data is.
+	FirstBar *time.Time `json:"first_bar"`
+	LastBar  *time.Time `json:"last_bar"`
+	Gaps     []AuditGap `json:"gaps"`
 	// LoadError is why the series could not be loaded as asked, if it could not.
 	LoadError string `json:"load_error,omitempty"`
 }
@@ -114,6 +120,10 @@ func (s *StatusSummary) add(r SeriesResult) SeriesStatus {
 		default:
 			s.GapsClosure++
 		}
+	}
+	if !r.FirstBar.IsZero() {
+		first, last := r.FirstBar.UTC(), r.LastBar.UTC()
+		st.FirstBar, st.LastBar = &first, &last
 	}
 	if r.Err != nil {
 		st.LoadError = r.Err.Error()

@@ -172,13 +172,22 @@ bars load, and the month is still reported as bad); `--allow-missing` accepts a 
 with no file and unexplained gaps (an allowed gap is still shown). Output: one line
 per month (`<instrument> <year>-<month>: loaded, good N`, `bad, good N, bad N`,
 `missing`, `stale: <reason>`), one line per gap (`<instrument>: gap closure|unexplained
-<start> <end>, N bars`, UTC, the end exclusive), one line per instrument (`N bars` or
+<start> <end>, N bars`, UTC, the end exclusive), the instrument's coverage, one line per instrument (`N bars` or
 `not loadable`) and `total: loaded N, bad N, missing N, stale N; bars N; gaps: N
 unexplained, N known closures, N known holes`. A bad month's line ends with its
 bad records by reason, such as `bad, good 20, bad 1 (duplicate 1)`. `--format json`
 prints the same report as one JSON object (`source`, `instruments` with their
-`months`, `bars`, `gaps`, `load_error` and, for a trade series, `data`, then
-`summary` and `ok`), also when an instrument is not loadable.
+`months`, `bars`, `first_bar`, `last_bar`, `gaps`, `load_error` and, for a trade
+series, `data`, then `summary` and `ok`), also when an instrument is not loadable.
+
+The coverage is where the bars actually observed in the range begin and end, not
+the range asked for: `<instrument>: coverage: first bar <open>, last bar <open>`
+(UTC opening times), and in JSON `first_bar` and `last_bar` as RFC 3339 times. When
+no bar was observed it is `coverage: none` and both are `null` (the keys are always
+present). A series that is not loadable (a missing month, an unexplained gap) still
+shows the bounds of the bars read from its usable months (loaded, and bad ones when
+`--allow-bad`), while its bar count is 0; so a Stooq SPY request for all of September
+2026 shows `last bar 2026-09-10T13:30Z`, the snapshot's last session.
 
 `status` does not compare a file with the raw it was built from.
 
@@ -213,8 +222,7 @@ fingerprint and the date it was obtained (ADR-095). In JSON it is the instrument
 `snapshot_as_of`); an OANDA series has none.
 
 The ends of the range are judged as for OANDA: a month the range touches with no file
-is `missing`, so a range for the whole history runs from the first month to the
-snapshot's last.
+is `missing`. The coverage line shows where the series actually ends.
 
 ### Verifying canonical against raw
 
@@ -350,7 +358,9 @@ One report for the whole range, read-only, no token or network. For each instrum
 it shows every month (`loaded`, `bad`, `missing`, `stale`), the gaps inside the
 series (`unexplained`, or a year-end `closure`; weekends are not reported) and the
 cross-check of each canonical month against its raw (what `trader data verify`
-does). `--source stooq` audits a Stooq series as `status` reads it (see [Stooq daily
+does), with the instrument's coverage as `status` shows it (`  coverage: first bar
+<open>, last bar <open>` or `  coverage: none`; JSON `first_bar`, `last_bar`).
+`--source stooq` audits a Stooq series as `status` reads it (see [Stooq daily
 bars](#stooq-daily-bars)), with its `data` line: a Stooq series has no raw
 partitions, so there is no raw cross-check, and the report says so (`note: no raw
 cross-check: ...`; JSON `raw_skipped`). The command exits non-zero when the data is not sound: a stale month, a bad

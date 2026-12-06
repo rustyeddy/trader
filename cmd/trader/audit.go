@@ -39,6 +39,8 @@ func newAuditCmd(a *app) *cobra.Command {
 For each instrument it combines:
 
   months   loaded, bad, missing or stale (a file from another build)
+  coverage when the first and the last bar observed in the range open, or none;
+           shown also for a series that is not loadable, from its usable months
   gaps     bars missing inside the series against the market calendar of its
            source (see below)
   raw      oanda only: each canonical file against the raw partition it was built
@@ -158,6 +160,7 @@ func writeAuditText(say func(string, ...any), r service.AuditReport) {
 				}
 			}
 		}
+		say("  %s\n", coverageText(ia.SeriesStatus, time.RFC3339))
 		if ia.LoadError != "" {
 			say("  not loadable: %s\n", ia.LoadError)
 		}

@@ -102,6 +102,24 @@ func TestLoad_ReturnsTheMonthsBarsInOrderCutToTheRange(t *testing.T) {
 	require.NoError(t, got.Series.Validate(), "Load returns a valid series across months without validating it again")
 	assert.Equal(t, "EURUSD", got.Series.Bars[0].Instrument, "named from the file's key")
 	assert.Equal(t, utc(2024, 1, 31, 23), got.Series.Bars[0].AvailableAt, "the stored availability")
+	assert.Equal(t, utc(2024, 1, 31, 22), got.FirstBar, "the observed coverage, cut to the range")
+	assert.Equal(t, utc(2024, 2, 1, 1), got.LastBar)
+}
+
+func TestLoad_TheObservedBoundsAreSetWhenTheLoadFailsAndZeroWithNoBar(t *testing.T) {
+	storetest.Root(t)
+	buildMonth(t, 2024, time.January, 2, 3) // February is missing
+
+	failed, err := Load(context.Background(), janToMarch())
+	empty, eerr := Load(context.Background(), janToMarch(func(r *LoadRequest) { r.From = utc(2024, 2, 1, 0) }))
+
+	require.ErrorIs(t, err, ErrIncomplete)
+	assert.Empty(t, failed.Series.Bars)
+	assert.Equal(t, utc(2024, 1, 2, 0), failed.FirstBar, "the bars read from the usable months")
+	assert.Equal(t, utc(2024, 1, 3, 0), failed.LastBar)
+	require.ErrorIs(t, eerr, ErrIncomplete)
+	assert.True(t, empty.FirstBar.IsZero(), "no bar, no coverage")
+	assert.True(t, empty.LastBar.IsZero())
 }
 
 func TestLoad_ReportsEveryMonthWithItsCounts(t *testing.T) {

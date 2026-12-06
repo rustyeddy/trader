@@ -112,6 +112,9 @@ func TestStatus_OANDAIsTheDefaultSourceAndHasNoDataDescription(t *testing.T) {
 	require.Len(t, got.Instruments, 1)
 	assert.Nil(t, got.Instruments[0].Data)
 	assert.Equal(t, 3, got.Instruments[0].Bars)
+	require.NotNil(t, got.Instruments[0].FirstBar)
+	assert.Equal(t, utc(2024, 1, 31, 22), *got.Instruments[0].FirstBar, "OANDA reports its coverage too")
+	assert.Equal(t, utc(2024, 2, 1, 0), *got.Instruments[0].LastBar)
 	text, err := json.Marshal(got.Instruments[0])
 	require.NoError(t, err)
 	assert.NotContains(t, string(text), `"data"`, "quote data has no data description")
@@ -147,4 +150,59 @@ func TestStatus_RefusesWhatItCannotRun(t *testing.T) {
 			assert.Empty(t, got.Instruments)
 		})
 	}
+}
+
+// septemberSPY is SPY from Friday 28 August 2026 to Thursday 10 September, the
+// last bar of the snapshot; Monday 7 September is Labor Day.
+var septemberSPY = []string{stooqRow("20260828", "1"), stooqRow("20260831", "2"), stooqRow("20260901", "3"),
+	stooqRow("20260902", "4"), stooqRow("20260903", "5"), stooqRow("20260904", "6"), stooqRow("20260908", "7"),
+	stooqRow("20260909", "8"), stooqRow("20260910", "9")}
+
+func TestStatus_TheCoverageIsTheBarsObservedNotTheRequestedWindow(t *testing.T) {
+	storetest.Root(t)
+	buildSPY(t, septemberSPY...)
+	req := LoadRequest{Source: SourceStooq, Instruments: []string{"SPY"}, Interval: "d1", From: utc(2026, 9, 1, 0), To: utc(2026, 10, 1, 0)}
+
+	got, err := Status(context.Background(), nil, req)
+
+	require.NoError(t, err)
+	spy := got.Instruments[0]
+	assert.Empty(t, spy.Gaps, "Labor Day is a closure")
+	assert.Equal(t, 7, spy.Bars)
+	require.NotNil(t, spy.FirstBar)
+	require.NotNil(t, spy.LastBar)
+	assert.Equal(t, utc(2026, 9, 1, 13).Add(30*time.Minute), *spy.FirstBar)
+	assert.Equal(t, utc(2026, 9, 10, 13).Add(30*time.Minute), *spy.LastBar, "the series ends on the 10th, not at the end of the window")
+}
+
+func TestStatus_EmptyCoverageIsExplicit(t *testing.T) {
+	storetest.Root(t)
+	buildSPY(t, septemberSPY...)
+	req := LoadRequest{Source: SourceStooq, Instruments: []string{"SPY"}, Interval: "d1", From: utc(2026, 10, 1, 0), To: utc(2026, 11, 1, 0),
+		AllowMissing: true}
+
+	got, err := Status(context.Background(), nil, req)
+
+	require.NoError(t, err)
+	assert.Nil(t, got.Instruments[0].FirstBar)
+	assert.Nil(t, got.Instruments[0].LastBar)
+	text, err := json.Marshal(got.Instruments[0])
+	require.NoError(t, err)
+	assert.Contains(t, string(text), `"first_bar":null,"last_bar":null`, "empty coverage is null, never left out")
+}
+
+func TestStatus_ANotLoadableSeriesStillReportsTheBoundsOfItsUsableBars(t *testing.T) {
+	storetest.Root(t)
+	buildSPY(t, stooqRow("20240326", "10"), stooqRow("20240328", "20")) // the 27th is missing
+	req := spyStatus()
+	req.To = utc(2024, 4, 1, 0)
+
+	got, err := Status(context.Background(), nil, req)
+
+	require.ErrorIs(t, err, ErrNotLoadable)
+	spy := got.Instruments[0]
+	assert.Zero(t, spy.Bars)
+	require.NotNil(t, spy.FirstBar)
+	assert.Equal(t, utc(2024, 3, 26, 13).Add(30*time.Minute), *spy.FirstBar)
+	assert.Equal(t, utc(2024, 3, 28, 13).Add(30*time.Minute), *spy.LastBar)
 }

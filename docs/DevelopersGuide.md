@@ -91,7 +91,9 @@ build:     raw partition --ReadSourcePartition--> marketdata.SourcePartition
   path, for OANDA or Stooq (`LoadRequest.Source`, checked by `readableSource`, which
   `ReadBars` shares); `service.Status` (`trader data status`) turns its results into a
   `StatusReport` that marshals to JSON, with a trade series' `DataInfo` (snapshot,
-  adjustment) as `SeriesData`.
+  adjustment) as `SeriesData` and the observed coverage (`LoadResult.FirstBar` and
+  `LastBar`, set by `Load` from the bars it read, also when it fails; `null` in JSON
+  when no bar was read).
 - `marketdata/service.Verify` (`trader data verify`, ADR-090 section 8) checks a file
   against its raw partition independently of `Build`'s code; `service.VerifyCanonical`
   reads the raw (`oanda.ReadSourcePartition`), calls it per month, and `--sample`

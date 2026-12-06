@@ -200,3 +200,32 @@ func TestDataAudit_AStooqDuplicateDateFailsAndIsCountedByReason(t *testing.T) {
 	assert.Equal(t, map[string]int{"duplicate": 1}, got.Instruments[0].Months[0].BadReasons)
 	require.NotNil(t, got.Instruments[0].Data)
 }
+
+func TestDataAudit_ReportsTheObservedCoverageAndNoneWhenEmpty(t *testing.T) {
+	root := storetest.Root(t)
+	buildSPY(t, root, septemberSPY)
+
+	september, _, err := runData(t, nil, septemberArgs(t, root, "audit", "2026-09-01", "2026-10-01")...)
+	jsonOut, _, jerr := runData(t, nil, septemberArgs(t, root, "audit", "2026-09-01", "2026-10-01", "--format", "json")...)
+	october, _, oerr := runData(t, nil, septemberArgs(t, root, "audit", "2026-10-01", "2026-11-01", "--allow-missing")...)
+
+	require.NoError(t, err)
+	assert.Contains(t, september, "  coverage: first bar 2026-09-01T13:30:00Z, last bar 2026-09-10T13:30:00Z\n")
+	require.NoError(t, jerr)
+	var got service.AuditReport
+	require.NoError(t, json.Unmarshal([]byte(jsonOut), &got))
+	require.NotNil(t, got.Instruments[0].LastBar)
+	assert.Equal(t, time.Date(2026, 9, 10, 13, 30, 0, 0, time.UTC), *got.Instruments[0].LastBar)
+	require.NoError(t, oerr)
+	assert.Contains(t, october, "  coverage: none\n")
+}
+
+func TestDataAudit_OANDAReportsItsCoverage(t *testing.T) {
+	root := storetest.Root(t)
+	buildMonths(t, root, time.January)
+
+	out, _, err := runData(t, nil, auditArgs(t, root, "2024-02-01")...)
+
+	require.NoError(t, err)
+	assert.Contains(t, out, "  coverage: first bar 2024-01-02T00:00:00Z, last bar 2024-01-02T01:00:00Z\n  OK: 2 bars\n")
+}

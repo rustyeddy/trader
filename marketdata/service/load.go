@@ -147,6 +147,11 @@ type LoadResult struct {
 	// Data describes a trade-price series, from its files; nil for quote data and
 	// when no file was read. It is set on a failure after the files agreed.
 	Data *DataInfo
+	// FirstBar and LastBar are when the first and the last bar read in [From, To)
+	// open: the observed coverage, zero when no bar was read. They are the bars of
+	// the months that could be used (Loaded, and Bad when allowed), and are set on
+	// an ErrIncomplete failure too, when those bars are not returned.
+	FirstBar, LastBar time.Time
 }
 
 // IncompleteError is the ErrIncomplete error: the months or the gaps that stopped
@@ -256,12 +261,15 @@ func Load(ctx context.Context, req LoadRequest) (LoadResult, error) {
 			}
 		}
 	}
+	if len(bars) > 0 {
+		result.FirstBar, result.LastBar = bars[0].Time, bars[len(bars)-1].Time
+	}
 	if len(stopped) > 0 {
 		return result, &IncompleteError{Instrument: req.Instrument, Months: stopped}
 	}
 	gaps, err := interiorGaps(req.Source, req.Instrument, interval, result.Data != nil, bars)
 	if err != nil {
-		return LoadResult{Months: result.Months, Data: result.Data}, err
+		return LoadResult{Months: result.Months, Data: result.Data, FirstBar: result.FirstBar, LastBar: result.LastBar}, err
 	}
 	var unexplained []Gap
 	for _, g := range gaps {

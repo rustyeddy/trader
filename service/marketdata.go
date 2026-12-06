@@ -345,6 +345,10 @@ type SeriesResult struct {
 	// gaps, never the weekly close. Present when the months loaded, whether or not
 	// the gaps failed the load.
 	Gaps []Gap
+	// FirstBar and LastBar are when the first and last bar read in the range open,
+	// zero when none was: the observed coverage, set also when Err is (see
+	// marketdata/service.LoadResult).
+	FirstBar, LastBar time.Time
 	// Data describes a trade-price series (a Stooq one) from its files: the
 	// snapshot it was built from, its adjustment and its calendar. Nil for quote
 	// data and when no file was read.
@@ -406,7 +410,8 @@ func LoadSeries(ctx context.Context, log *slog.Logger, req LoadRequest) ([]Serie
 		if cerr := ctx.Err(); cerr != nil {
 			return results, cerr
 		}
-		res := SeriesResult{Instrument: symbol, Series: got.Series, Months: got.Months, Gaps: got.Gaps, Data: got.Data, Err: err}
+		res := SeriesResult{Instrument: symbol, Series: got.Series, Months: got.Months, Gaps: got.Gaps, Data: got.Data,
+			FirstBar: got.FirstBar, LastBar: got.LastBar, Err: err}
 		if err != nil {
 			failed++
 			log.Warn("series not loaded", "symbol", symbol, "error", err)

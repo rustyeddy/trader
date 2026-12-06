@@ -44,7 +44,10 @@ found:
            builder or validator version) or is not canonical-v2: it is never used;
            rebuild it with trader data build
 
-and the gaps inside the series against the market calendar of its source.
+the gaps inside the series against the market calendar of its source, and the
+coverage: when the first and the last bar observed in the range open ("coverage:
+first bar ..., last bar ...", or "coverage: none" when there is no bar). A series
+that is not loadable still shows the bounds of the bars read from its usable months.
 
 ` + sourceHelp + `
 
@@ -157,6 +160,7 @@ func (a *app) runStatus(cmd *cobra.Command, f statusFlags) error {
 		for _, g := range r.Gaps {
 			say("%s: gap %s\n", r.Instrument, service.Gap{Kind: service.GapKind(g.Kind), Start: g.Start, End: g.End, Bars: g.Bars})
 		}
+		say("%s: %s\n", r.Instrument, coverageText(r, "2006-01-02T15:04Z"))
 		if r.LoadError != "" {
 			say("%s: not loadable\n", r.Instrument)
 			continue
@@ -169,6 +173,15 @@ func (a *app) runStatus(cmd *cobra.Command, f statusFlags) error {
 			s.MonthsLoaded, s.MonthsBad, s.MonthsMissing, s.MonthsStale, s.Bars, s.GapsUnexplained, s.GapsClosure, s.GapsKnownHole)
 	}
 	return errors.Join(err, writeErr)
+}
+
+// coverageText says where the bars observed in the range begin and end, with the
+// opening times in layout, or that there are none.
+func coverageText(r service.SeriesStatus, layout string) string {
+	if r.FirstBar == nil {
+		return "coverage: none"
+	}
+	return fmt.Sprintf("coverage: first bar %s, last bar %s", r.FirstBar.Format(layout), r.LastBar.Format(layout))
 }
 
 // dataText describes a trade-price series in one line.

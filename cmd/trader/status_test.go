@@ -322,3 +322,72 @@ func TestBadReasonsText(t *testing.T) {
 	assert.Equal(t, " (duplicate 1, incomplete 3, non-session 1)", badReasonsText(map[string]int{"non-session": 1, "incomplete": 3, "duplicate": 1}),
 		"in reason order, so the output is deterministic")
 }
+
+// septemberSPY is SPY from Friday 28 August 2026 to Thursday 10 September, the
+// snapshot's last bar; Monday 7 September is Labor Day.
+const septemberSPY = "SPY.US,D,20260828,000000,10,11,9,10.5,100,0\nSPY.US,D,20260831,000000,10,11,9,10.5,100,0\n" +
+	"SPY.US,D,20260901,000000,10,11,9,10.5,100,0\nSPY.US,D,20260902,000000,10,11,9,10.5,100,0\n" +
+	"SPY.US,D,20260903,000000,10,11,9,10.5,100,0\nSPY.US,D,20260904,000000,10,11,9,10.5,100,0\n" +
+	"SPY.US,D,20260908,000000,10,11,9,10.5,100,0\nSPY.US,D,20260909,000000,10,11,9,10.5,100,0\n" +
+	"SPY.US,D,20260910,000000,10,11,9,10.5,100,0\n"
+
+// septemberArgs asks command for SPY from Stooq over from to to.
+func septemberArgs(t *testing.T, root, command, from, to string, extra ...string) []string {
+	t.Helper()
+	return append([]string{"data", command, "--config", writeConfig(t, ""), "--data-root", root, "--source", "stooq",
+		"--instrument", "SPY", "--from", from, "--to", to}, extra...)
+}
+
+func TestDataStatus_ASeptemberRequestReportsTheLastBarObserved(t *testing.T) {
+	root := storetest.Root(t)
+	buildSPY(t, root, septemberSPY)
+
+	out, _, err := runData(t, nil, septemberArgs(t, root, "status", "2026-09-01", "2026-10-01")...)
+	jsonOut, _, jerr := runData(t, nil, septemberArgs(t, root, "status", "2026-09-01", "2026-10-01", "--format", "json")...)
+
+	require.NoError(t, err)
+	assert.Contains(t, out, "SPY: coverage: first bar 2026-09-01T13:30Z, last bar 2026-09-10T13:30Z\n")
+	assert.Contains(t, out, "SPY: 7 bars\n")
+	require.NoError(t, jerr)
+	var got map[string]any
+	require.NoError(t, json.Unmarshal([]byte(jsonOut), &got))
+	spy := got["instruments"].([]any)[0].(map[string]any)
+	assert.Equal(t, "2026-09-01T13:30:00Z", spy["first_bar"])
+	assert.Equal(t, "2026-09-10T13:30:00Z", spy["last_bar"])
+}
+
+func TestDataStatus_EmptyCoverageIsExplicitInTextAndJSON(t *testing.T) {
+	root := storetest.Root(t)
+	buildSPY(t, root, septemberSPY)
+
+	out, _, err := runData(t, nil, septemberArgs(t, root, "status", "2026-10-01", "2026-11-01")...)
+	jsonOut, _, jerr := runData(t, nil, septemberArgs(t, root, "status", "2026-10-01", "2026-11-01", "--format", "json")...)
+
+	require.ErrorIs(t, err, service.ErrNotLoadable, "October is missing")
+	assert.Contains(t, out, "SPY: coverage: none\n")
+	require.ErrorIs(t, jerr, service.ErrNotLoadable)
+	var got map[string]any
+	require.NoError(t, json.Unmarshal([]byte(jsonOut), &got))
+	spy := got["instruments"].([]any)[0].(map[string]any)
+	assert.Contains(t, spy, "first_bar", "present, and null")
+	assert.Nil(t, spy["first_bar"])
+	assert.Contains(t, spy, "last_bar")
+	assert.Nil(t, spy["last_bar"])
+}
+
+func TestDataStatus_OANDAReportsItsCoverageToo(t *testing.T) {
+	root := storetest.Root(t)
+	buildMonths(t, root, time.January) // two bars, on 2 January at 00:00 and 01:00
+
+	out, _, err := runData(t, nil, statusArgs(t, root, "2024-02-01")...)
+	jsonOut, _, jerr := runData(t, nil, statusArgs(t, root, "2024-02-01", "--format", "json")...)
+
+	require.NoError(t, err)
+	assert.Contains(t, out, "EURUSD: coverage: first bar 2024-01-02T00:00Z, last bar 2024-01-02T01:00Z\nEURUSD: 2 bars\n")
+	require.NoError(t, jerr)
+	var got map[string]any
+	require.NoError(t, json.Unmarshal([]byte(jsonOut), &got))
+	inst := got["instruments"].([]any)[0].(map[string]any)
+	assert.Equal(t, "2024-01-02T00:00:00Z", inst["first_bar"])
+	assert.Equal(t, "2024-01-02T01:00:00Z", inst["last_bar"])
+}
