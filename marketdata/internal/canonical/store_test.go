@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -297,4 +298,90 @@ func TestPublish_OverlappingPublishesOfOneBuildWriteOnce(t *testing.T) {
 	}
 	assert.Equal(t, 1, counts[Built], "exactly one publisher builds the file")
 	assert.Equal(t, 7, counts[Unchanged], "the others find the same build already there")
+}
+
+func TestReadHeader_ReturnsTheBuildAndTheDeclaredCountsWithoutTheRows(t *testing.T) {
+	storetest.Root(t)
+	f := goodFile(t)
+	f.Bad = []BadRecord{{Time: utc(2024, 1, 2, 9), Reason: ReasonCrossed, RawRow: 4}}
+	require.NoError(t, Write(context.Background(), f))
+
+	got, err := ReadHeader(context.Background(), f.Key)
+
+	require.NoError(t, err)
+	assert.Equal(t, Header{Key: f.Key, Meta: f.Meta, Bars: 3, Bad: 1, FirstBar: utc(2024, 1, 2, 0), LastBar: utc(2024, 1, 2, 2)}, got)
+}
+
+func TestReadHeader_AFileWithNoBarsHasNoFirstOrLastBar(t *testing.T) {
+	storetest.Root(t)
+	f := File{Key: jan24H1(), Meta: testMeta(), Bad: []BadRecord{{Time: utc(2024, 1, 2, 9), Reason: ReasonCrossed, RawRow: 1}}}
+	require.NoError(t, Write(context.Background(), f))
+
+	got, err := ReadHeader(context.Background(), f.Key)
+
+	require.NoError(t, err)
+	assert.Equal(t, 0, got.Bars)
+	assert.Equal(t, 1, got.Bad)
+	assert.True(t, got.FirstBar.IsZero())
+	assert.True(t, got.LastBar.IsZero())
+}
+
+// TestReadHeader_DoesNotReadTheRows proves only the header is read: a file whose
+// rows are damaged after its column header still gives its header.
+func TestReadHeader_DoesNotReadTheRows(t *testing.T) {
+	storetest.Root(t)
+	path, err := jan24H1().Path()
+	require.NoError(t, err)
+	require.NoError(t, store.Write(context.Background(), path, []byte(encode(t, goodFile(t))+"not,a,row\n")))
+	_, err = Read(context.Background(), jan24H1())
+	require.ErrorIs(t, err, ErrMalformedData, "Read checks the rows")
+
+	got, err := ReadHeader(context.Background(), jan24H1())
+
+	require.NoError(t, err)
+	assert.Equal(t, 3, got.Bars)
+}
+
+func TestReadHeader_RefusesWhatIsMissingOrMalformed(t *testing.T) {
+	ctx := context.Background()
+	good := encode(t, goodFile(t))
+	lines := strings.SplitAfter(good, "\n")
+	for name, content := range map[string]string{
+		"not canonical":      "time,open\n",
+		"no column header":   lines[0] + lines[1],
+		"no counts":          strings.Replace(good, `"bar_count":3,`, "", 1),
+		"first bar not UTC":  strings.Replace(good, `"first_bar":"2024-01-02T00:00:00Z"`, `"first_bar":"2024-01-02T00:00:00+01:00"`, 1),
+		"last bar malformed": strings.Replace(good, `"last_bar":"2024-01-02T02:00:00Z"`, `"last_bar":"yesterdayZ"`, 1),
+		"another partition":  strings.Replace(good, "month=01", "month=02", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			storetest.Root(t)
+			path, err := jan24H1().Path()
+			require.NoError(t, err)
+			require.NoError(t, store.Write(ctx, path, []byte(content)))
+
+			_, err = ReadHeader(ctx, jan24H1())
+
+			assert.ErrorIs(t, err, ErrMalformedData)
+		})
+	}
+
+	t.Run("missing", func(t *testing.T) {
+		storetest.Root(t)
+		_, err := ReadHeader(ctx, jan24H1())
+		assert.ErrorIs(t, err, ErrNotFound)
+		assert.ErrorIs(t, err, fs.ErrNotExist)
+	})
+	t.Run("invalid key", func(t *testing.T) {
+		k := jan24H1()
+		k.Interval = "m1"
+		_, err := ReadHeader(ctx, k)
+		assert.ErrorIs(t, err, ErrUnsupportedInterval)
+	})
+	t.Run("cancelled", func(t *testing.T) {
+		cctx, cancel := context.WithCancel(ctx)
+		cancel()
+		_, err := ReadHeader(cctx, jan24H1())
+		assert.ErrorIs(t, err, context.Canceled)
+	})
 }

@@ -240,91 +240,14 @@ func malformed(line int, format string, args ...any) error {
 // disagree with the metadata, or any breach of File.Validate is ErrMalformedData.
 // The returned File carries the good bars and the bad records both.
 func Decode(r io.Reader) (File, error) {
-	br := bufio.NewReader(r)
-	n := 0
-	next := func() (string, error) {
-		n++
-		line, err := br.ReadString('\n')
-		if err != nil && (!errors.Is(err, io.EOF) || line == "") {
-			if errors.Is(err, io.EOF) {
-				return "", malformed(n, "unexpected end of file")
-			}
-			return "", fmt.Errorf("canonical: read: %w", err)
-		}
-		return strings.TrimRight(line, "\r\n"), nil
-	}
-
-	first, err := next()
+	lr := &lineReader{br: bufio.NewReader(r)}
+	h, err := decodeHeader(lr)
 	if err != nil {
 		return File{}, err
 	}
-	schema, key, err := parseSchemaLine(first)
-	if err != nil {
-		return File{}, malformed(1, "%v", err)
-	}
-
-	f := File{Key: key}
-	var meta metaJSON
-	var trade *TradeMeta
-	haveMeta := false
-	var header string
-	for {
-		line, err := next()
-		if err != nil {
-			return File{}, err
-		}
-		if !strings.HasPrefix(line, "#") {
-			header = line
-			break
-		}
-		switch {
-		case strings.HasPrefix(line, "# meta "):
-			if haveMeta {
-				return File{}, malformed(n, "more than one meta line")
-			}
-			dec := json.NewDecoder(strings.NewReader(strings.TrimPrefix(line, "# meta ")))
-			dec.DisallowUnknownFields()
-			var err error
-			if schema == SchemaTrade {
-				var tm tradeMetaJSON
-				if err = dec.Decode(&tm); err == nil {
-					meta, trade = tm.split()
-				}
-			} else {
-				err = dec.Decode(&meta)
-			}
-			if err != nil {
-				return File{}, malformed(n, "meta: %v", err)
-			}
-			if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-				return File{}, malformed(n, "meta: unexpected content after the metadata object")
-			}
-			haveMeta = true
-		case strings.HasPrefix(line, "# bad "):
-			b, err := parseBadLine(strings.TrimPrefix(line, "# bad "))
-			if err != nil {
-				return File{}, malformed(n, "%v", err)
-			}
-			f.Bad = append(f.Bad, b)
-		default:
-			return File{}, malformed(n, "unknown comment %q", line)
-		}
-	}
-	if !haveMeta {
-		return File{}, malformed(n, "no meta line before the column header")
-	}
-	names, _ := layoutOf(schema, &marketdata.Bar{})
-	if header != strings.Join(names, ",") {
-		return File{}, malformed(n, "columns %q, want %q", header, strings.Join(names, ","))
-	}
-	builtAt, err := parseTime(meta.BuiltAt)
-	if err != nil {
-		return File{}, malformed(2, "meta built_at: %v", err)
-	}
-	f.Meta = Meta{RawFingerprint: meta.RawFingerprint, BuilderVersion: meta.BuilderVersion,
-		ValidatorVersion: meta.ValidatorVersion, AvailabilityPolicy: meta.AvailabilityPolicy, BuiltAt: builtAt, Trade: trade}
-
-	cr := csv.NewReader(br)
+	f := File{Key: h.key, Meta: h.build, Bad: h.bad}
+	names, _ := layoutOf(h.schema, &marketdata.Bar{})
+	cr := csv.NewReader(lr.br)
 	cr.FieldsPerRecord = len(names)
 	for {
 		rec, err := cr.Read()
@@ -339,24 +262,127 @@ func Decode(r io.Reader) (File, error) {
 			if errors.As(err, &pe) {
 				line = pe.StartLine
 			}
-			return File{}, malformed(n+line, "%v", err)
+			return File{}, malformed(lr.n+line, "%v", err)
 		}
 		line, _ := cr.FieldPos(0)
-		b, err := parseBar(schema, rec)
+		b, err := parseBar(h.schema, rec)
 		if err != nil {
-			return File{}, malformed(n+line, "%v", err)
+			return File{}, malformed(lr.n+line, "%v", err)
 		}
 		b.Instrument = f.Key.Symbol // named from the key; never a column
 		f.Bars = append(f.Bars, b)
 	}
 
-	if err := checkMetaCounts(meta, f); err != nil {
+	if err := checkMetaCounts(h.meta, f); err != nil {
 		return File{}, err
 	}
 	if err := f.Validate(); err != nil {
 		return File{}, err
 	}
 	return f, nil
+}
+
+// lineReader reads a file's lines one at a time and counts them, for the line
+// numbers of malformed-data errors.
+type lineReader struct {
+	br *bufio.Reader
+	n  int // lines read so far
+}
+
+func (lr *lineReader) next() (string, error) {
+	lr.n++
+	line, err := lr.br.ReadString('\n')
+	if err != nil && (!errors.Is(err, io.EOF) || line == "") {
+		if errors.Is(err, io.EOF) {
+			return "", malformed(lr.n, "unexpected end of file")
+		}
+		return "", fmt.Errorf("canonical: read: %w", err)
+	}
+	return strings.TrimRight(line, "\r\n"), nil
+}
+
+// decodedHeader is what a file says before its rows: the schema line, the meta
+// line, the bad records and the column header, all checked.
+type decodedHeader struct {
+	schema string
+	key    Key
+	build  Meta
+	meta   metaJSON // as written, for the counts and the first and last bar
+	bad    []BadRecord
+}
+
+// decodeHeader reads the lines before the rows, through the column header, and
+// leaves lr at the first row. It applies Decode's rules to them.
+func decodeHeader(lr *lineReader) (decodedHeader, error) {
+	first, err := lr.next()
+	if err != nil {
+		return decodedHeader{}, err
+	}
+	schema, key, err := parseSchemaLine(first)
+	if err != nil {
+		return decodedHeader{}, malformed(1, "%v", err)
+	}
+
+	h := decodedHeader{schema: schema, key: key}
+	var trade *TradeMeta
+	haveMeta := false
+	var header string
+	for {
+		line, err := lr.next()
+		if err != nil {
+			return decodedHeader{}, err
+		}
+		if !strings.HasPrefix(line, "#") {
+			header = line
+			break
+		}
+		switch {
+		case strings.HasPrefix(line, "# meta "):
+			if haveMeta {
+				return decodedHeader{}, malformed(lr.n, "more than one meta line")
+			}
+			dec := json.NewDecoder(strings.NewReader(strings.TrimPrefix(line, "# meta ")))
+			dec.DisallowUnknownFields()
+			var err error
+			if schema == SchemaTrade {
+				var tm tradeMetaJSON
+				if err = dec.Decode(&tm); err == nil {
+					h.meta, trade = tm.split()
+				}
+			} else {
+				err = dec.Decode(&h.meta)
+			}
+			if err != nil {
+				return decodedHeader{}, malformed(lr.n, "meta: %v", err)
+			}
+			if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+				return decodedHeader{}, malformed(lr.n, "meta: unexpected content after the metadata object")
+			}
+			haveMeta = true
+		case strings.HasPrefix(line, "# bad "):
+			b, err := parseBadLine(strings.TrimPrefix(line, "# bad "))
+			if err != nil {
+				return decodedHeader{}, malformed(lr.n, "%v", err)
+			}
+			h.bad = append(h.bad, b)
+		default:
+			return decodedHeader{}, malformed(lr.n, "unknown comment %q", line)
+		}
+	}
+	if !haveMeta {
+		return decodedHeader{}, malformed(lr.n, "no meta line before the column header")
+	}
+	names, _ := layoutOf(schema, &marketdata.Bar{})
+	if header != strings.Join(names, ",") {
+		return decodedHeader{}, malformed(lr.n, "columns %q, want %q", header, strings.Join(names, ","))
+	}
+	builtAt, err := parseTime(h.meta.BuiltAt)
+	if err != nil {
+		return decodedHeader{}, malformed(2, "meta built_at: %v", err)
+	}
+	h.build = Meta{RawFingerprint: h.meta.RawFingerprint, BuilderVersion: h.meta.BuilderVersion,
+		ValidatorVersion: h.meta.ValidatorVersion, AvailabilityPolicy: h.meta.AvailabilityPolicy, BuiltAt: builtAt, Trade: trade}
+	return h, nil
 }
 
 func checkMetaCounts(m metaJSON, f File) error {

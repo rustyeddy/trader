@@ -1,6 +1,7 @@
 package canonical
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -252,4 +253,72 @@ func TestGaps_TheArchivesOwnGaps(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLatestExpected_H1(t *testing.T) {
+	tests := []struct {
+		name string
+		now  time.Time
+		want time.Time
+	}{
+		{"mid-week: the bar still forming is not expected", utc(2024, 1, 10, 12).Add(30 * time.Minute), utc(2024, 1, 10, 11)},
+		{"on the hour: the bar that just closed", utc(2024, 1, 10, 12), utc(2024, 1, 10, 11)},
+		{"Saturday: Friday's last bar before the close", utc(2024, 1, 13, 10), at(t, 2024, 1, 12, 16)},
+		{"Sunday before the reopening bar closes", at(t, 2024, 1, 14, 17).Add(30 * time.Minute), at(t, 2024, 1, 12, 16)},
+		{"Sunday once the reopening bar closes", at(t, 2024, 1, 14, 18), at(t, 2024, 1, 14, 17)},
+		{"Christmas Day: the bar before the holiday window", at(t, 2024, 12, 25, 7), at(t, 2024, 12, 24, 11)},
+		{"in daylight saving time", at(t, 2024, 7, 10, 12), at(t, 2024, 7, 10, 11)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := LatestExpected(H1, tc.now, nil)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestLatestExpected_D1(t *testing.T) {
+	tests := []struct {
+		name string
+		now  time.Time
+		want time.Time
+	}{
+		{"after the 17:00 close: the day that just closed", at(t, 2024, 1, 10, 18), at(t, 2024, 1, 9, 17)},
+		{"at the close", at(t, 2024, 1, 10, 17), at(t, 2024, 1, 9, 17)},
+		{"before the close: the day still forming is not expected", at(t, 2024, 1, 10, 16), at(t, 2024, 1, 8, 17)},
+		{"Sunday: Thursday's bar, which closed on Friday", at(t, 2024, 1, 14, 12), at(t, 2024, 1, 11, 17)},
+		{"in daylight saving time", at(t, 2024, 7, 10, 18), at(t, 2024, 7, 9, 17)},
+		{"New Year's Day: the bar before the holiday window", at(t, 2025, 1, 1, 18), at(t, 2024, 12, 30, 17)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := LatestExpected(D1, tc.now, nil)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestLatestExpected_StepsBackPastAKnownProviderHole(t *testing.T) {
+	asked := []time.Time{}
+	known := func(open time.Time) (bool, error) {
+		asked = append(asked, open)
+		return open.Equal(utc(2024, 1, 10, 11)) || open.Equal(utc(2024, 1, 10, 10)), nil
+	}
+
+	got, err := LatestExpected(H1, utc(2024, 1, 10, 12), known)
+
+	require.NoError(t, err)
+	assert.Equal(t, utc(2024, 1, 10, 9), got)
+	assert.Equal(t, []time.Time{utc(2024, 1, 10, 11), utc(2024, 1, 10, 10), utc(2024, 1, 10, 9)}, asked)
+}
+
+func TestLatestExpected_RefusesAnUnsupportedIntervalAndReportsTheHoleListsError(t *testing.T) {
+	_, err := LatestExpected("m1", utc(2024, 1, 10, 12), nil)
+	assert.ErrorIs(t, err, ErrUnsupportedInterval)
+
+	broken := errors.New("list unreadable")
+	_, err = LatestExpected(H1, utc(2024, 1, 10, 12), func(time.Time) (bool, error) { return false, broken })
+	assert.ErrorIs(t, err, broken)
 }

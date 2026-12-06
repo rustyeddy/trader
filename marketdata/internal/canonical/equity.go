@@ -208,6 +208,30 @@ func USEquitySessionAt(open time.Time) (Session, error) {
 	return s, nil
 }
 
+// LatestUSEquitySession returns the latest session of CalendarUSEquityV2 whose
+// daily bar is available at now under PolicyUSEquityCloseV2: a session still
+// trading, or closed and not yet available, is not, and weekends and closures have
+// none. It reports ErrOutsideCalendar when the calendar does not reach now's date.
+func LatestUSEquitySession(now time.Time) (Session, error) {
+	ny, err := newYork()
+	if err != nil {
+		return Session{}, fmt.Errorf("canonical: %w", err)
+	}
+	y, m, d := now.In(ny).Date()
+	for day := time.Date(y, m, d, 12, 0, 0, 0, ny); ; day = day.AddDate(0, 0, -1) {
+		s, err := USEquitySession(day.Year(), day.Month(), day.Day())
+		if errors.Is(err, ErrNonSession) {
+			continue
+		}
+		if err != nil {
+			return Session{}, err
+		}
+		if !s.Available.After(now) {
+			return s, nil
+		}
+	}
+}
+
 // USEquityGaps returns the interior gaps of US equity daily bars, which must be
 // in ascending order and open at their sessions' opens: every run of sessions
 // with no bar between two stored bars. Weekends and full closures are not gaps

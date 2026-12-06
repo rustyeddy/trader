@@ -22,6 +22,7 @@ go run ./cmd/trader   # or run without building
 | `trader data download` | Downloads OANDA bid/ask candles into the raw store. Needs a token and the network. |
 | `trader data build` | Builds canonical bars from the raw store, or SPY and QQQ daily bars from a Stooq file. Needs no token and makes no network call. |
 | `trader data status` | Shows which canonical months a range can load (loaded, bad, missing, stale) without changing anything. Needs no token and makes no network call. |
+| `trader data summary` | Counts the market data the data root holds, one row per source and interval: current, behind, needs attention, raw only, unknown. Needs no instrument, range, token or network. |
 | `trader backtest` | Backtests canonical bars from the data store: EMAX on each instrument, one shared account. Needs no token and makes no network call. |
 
 Global flags, accepted by every command: `--log-level` (DEBUG, INFO, WARN, ERROR;
@@ -233,6 +234,68 @@ curl -s 'http://127.0.0.1:8080/v1/marketdata/bars?instrument=EURUSD&interval=h1&
 reads only the canonical files and needs no provider credentials. It listens on
 loopback only unless `TRADER_API_TOKEN` is set. The full contract, errors,
 authentication and an integration example are in [the REST API guide](rest-api.md).
+
+### Summarizing the data root
+
+```sh
+trader data summary
+trader data summary --format json
+```
+
+A one-screen inventory of everything under the data root, read-only, with no
+instrument, interval or range to give and no token or network. It takes `--config`,
+`--data-root` and `--format`, and finds the data root as the other commands do. It
+prints one row per source and interval, sorted by source and then by interval
+(shortest first):
+
+```
+Source     Interval  Instruments  Current  Behind  Needs attention  Raw only  Unknown
+alpaca     d1        15           0        0       0                15        0
+dukascopy  -         10           0        0       0                10        0
+oanda      m1        24           0        0       0                24        0
+oanda      h1        26           0        26      0                0         0
+oanda      h4        24           0        0       0                24        0
+oanda      d1        26           0        26      0                0         0
+stooq      d1        2            0        2       0                0         0
+```
+
+A source is a directory of the data root with a `raw`, `unzipped` or `canonical`
+stage. A series is one instrument at one interval with a partition file in any
+stage. An instrument directory of raw files that are not bar partitions, such as
+Dukascopy's hourly tick files, is one series with no interval, shown as `-`. Raw
+files outside an instrument directory, such as Stooq's bundles, name no instrument
+and are not counted. Each series counts once, in exactly one column:
+
+- **Current**: every canonical month is clean (no bad records) and from the build in
+  force, no month is missing between the first and the last, and the last bar is the
+  latest one the market calendar expects to be available now.
+- **Behind**: the same, but the last bar is older than that, by any amount.
+- **Needs attention**: a canonical month is stale (another build, or not readable as
+  canonical) or has bad records, a month is missing between the first and the last,
+  or the months are not one series (two Stooq snapshots).
+- **Raw only**: raw (or unzipped) files and no canonical month.
+- **Unknown**: the canonical months are sound, but the latest expected bar cannot be
+  told: an interval canonical does not support, or a date past the end of the US
+  equity calendar.
+
+The latest expected bar follows the calendar of the files' schema: the FX calendar
+for OANDA quote data (the weekly close, the year-end holidays and the reviewed known
+provider holes) and the US equity calendar for Stooq trade data. A bar is expected
+once its availability policy makes it available (`scheduled-close-v1`,
+`us-equity-close-v2`), so a bar still forming and a market closure never count as
+missing. No extra provider delay is modeled: a series one bar old is Behind until it
+is downloaded and built.
+
+The summary reads only the header of each canonical month (its build, bad-record
+count and last bar), not the bars, so it takes seconds and is not an audit: gaps
+inside a month and the raw cross-check are `trader data audit`'s, and `trader data
+status` shows each month. Run `--log-level DEBUG` to see each series with its last
+and expected bar; a series that needs attention or is unknown is logged with its
+reason at INFO. `--format json` prints the same rows as one object, `{"root",
+"as_of", "rows": [{"source", "interval", "instruments", "current", "behind",
+"needs_attention", "raw_only", "unknown"}]}`, with `""` for no interval. An empty
+data root prints `no market data under <root>` (JSON: `"rows": []`). The command
+always exits zero once it has read the data root: it reports, it does not gate.
 
 ### Auditing a range
 

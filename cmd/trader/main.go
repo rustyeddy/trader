@@ -48,12 +48,15 @@ type app struct {
 	// requestGap is the minimum spacing between provider requests.
 	requestGap time.Duration
 
+	// now is the clock a command judges freshness by; tests replace it.
+	now func() time.Time
+
 	prev   *slog.Logger // slog's default before install
 	closer io.Closer    // the log output; nil when none is open
 }
 
 func newApp() *app {
-	a := &app{run: trader.Run, getenv: os.Getenv, requestGap: defaultRequestGap}
+	a := &app{run: trader.Run, getenv: os.Getenv, requestGap: defaultRequestGap, now: time.Now}
 	a.cmd = &cobra.Command{
 		Use:           "trader",
 		Short:         "Backtest the EMAX scenarios and print a summary of each",
