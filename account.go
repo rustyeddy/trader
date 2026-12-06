@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	instr "github.com/rustyeddy/trader/instrument"
 	"github.com/rustyeddy/trader/marketdata"
 	"github.com/rustyeddy/trader/num"
 )
@@ -340,6 +339,9 @@ func (act *account) size(o *order, reserved reservation) error {
 		if err := m.checkOrderPrices(o); err != nil {
 			return fmt.Errorf("size %s: %w", o.action, err)
 		}
+		if err := m.checkStopless(o); err != nil {
+			return fmt.Errorf("size %s: %w", o.action, err)
+		}
 	}
 
 	switch o.action {
@@ -629,9 +631,9 @@ func (act *account) sizeOpen(o *order, m *market, reserved reservation) error {
 	return nil
 }
 
-// sizeStopless admits a stopless open (ADR-097), a long in an equity or an ETF,
-// at the quantity its strategy named, or rejects it; it is never resized. Any
-// other market is an invalid order, which stops the run. With no stop there is no risk to size
+// sizeStopless admits a stopless open (ADR-097), a long in an equity or an ETF
+// (validate and checkStopless have checked both), at the quantity its strategy
+// named, or rejects it; it is never resized. With no stop there is no risk to size
 // from, so, as at a broker, only these apply: the instrument's minimum and maximum
 // units (errOrderTooSmall, errOrderAboveMaxUnits), the margin the quantity needs at the
 // sizing price against what is available less what pending opens reserve
@@ -643,12 +645,6 @@ func (act *account) sizeOpen(o *order, m *market, reserved reservation) error {
 // Its risk record says it was sized by quantity (binding limit "quantity") and has
 // no planned risk or risk at the bound: they are unset, not zero.
 func (act *account) sizeStopless(o *order, m *market, reserved reservation) error {
-	// Only a long in a stock or a fund may be stopless; validate has checked the
-	// direction. A pair is never stopless: its margin allows 20x to 50x leverage.
-	if k := m.instrument.Kind(); k != instr.KindEquity && k != instr.KindETF {
-		return fmt.Errorf("size stopless open: %w: %s is a %s; only an equity or an ETF may be opened without a stop",
-			errInvalidOrder, m.key, k)
-	}
 	buffer, bound, bounded, err := entryBound(o, m)
 	if err != nil {
 		return err

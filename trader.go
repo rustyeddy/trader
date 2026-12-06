@@ -222,6 +222,14 @@ func (tr *trader) handleOrder(ctx context.Context, o *order) error {
 		// A strategy bug, not a trading outcome: stop before the account.
 		return fmt.Errorf("strategy order at %s %s: %w", o.instrument, o.Time.Format(time.DateOnly), err)
 	}
+	// So is a stopless open its market cannot take (ADR-097). It is checked
+	// before the broker's guards, which would only reject it. An unknown
+	// instrument is left to sizing, which refuses it as an error.
+	if m, ok := tr.account.markets.lookup(o.instrument); ok {
+		if err := m.checkStopless(o); err != nil {
+			return fmt.Errorf("strategy order at %s %s: %w", o.instrument, o.Time.Format(time.DateOnly), err)
+		}
+	}
 
 	tr.watch(o)
 	o.journal = tr.broker.journal // before the first record, so the requested line is kept

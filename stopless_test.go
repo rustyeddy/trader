@@ -188,15 +188,19 @@ func TestAccount_Size_Stopless_OnlyAnEquityOrAnETF(t *testing.T) {
 	assert.Contains(t, err.Error(), "only an equity or an ETF")
 }
 
-func TestCatalog_CheckOrderPrices_RefusesAnOffStepQuantity(t *testing.T) {
+func TestMarket_CheckStopless(t *testing.T) {
 	cat := withEquity(t, instr.KindEquity)
-	o := stoplessOpen(0)
-	o.quantity = num.MustParseQuantity("1.5")
+	offStep := stoplessOpen(0)
+	offStep.quantity = num.MustParseQuantity("1.5")
 
-	err := cat.byKey["SPY"].checkOrderPrices(o)
-
+	require.NoError(t, cat.byKey["SPY"].checkStopless(stoplessOpen(20)))
+	require.NoError(t, cat.byKey["EURUSD"].checkStopless(openOrderAt("EURUSD", long, eurusd1_10)), "an open with a stop passes")
+	err := cat.byKey["SPY"].checkStopless(offStep)
 	require.ErrorIs(t, err, errInvalidOrder)
 	assert.Contains(t, err.Error(), "unit step")
+	err = cat.byKey["EURUSD"].checkStopless(stoplessEURUSD())
+	require.ErrorIs(t, err, errInvalidOrder)
+	assert.Contains(t, err.Error(), "only an equity or an ETF")
 }
 
 func TestBroker_Reserved_AStoplessOpenAndPositionAreNotUnknown(t *testing.T) {
@@ -271,3 +275,54 @@ func TestJournal_AStoplessOpenRecordsItsQuantity(t *testing.T) {
 	assert.Equal(t, "quantity", lines[1].str("binding_limit"))
 	assert.Nil(t, lines[1]["planned_risk"], "absent: not worked out, not zero")
 }
+
+// A stopless open its market cannot take is a strategy bug that stops the run,
+// even when one of the broker's guards would have rejected it first: here an open
+// already pending on the instrument (errOpenPending), or a closeout.
+func TestTrader_HandleOrder_StoplessMarketIsCheckedBeforeTheBrokersGuards(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name  string
+		guard func(*trader)
+		order func() *order
+		want  string
+	}{
+		{"a pair, with an open pending", pendingEURUSD, stoplessEURUSD, "only an equity or an ETF"},
+		{"a pair, after a closeout", closedOut, stoplessEURUSD, "only an equity or an ETF"},
+		{"an off-step quantity, with an open pending", pendingSPY, func() *order {
+			o := stoplessOpen(0)
+			o.accountID, o.quantity = "", num.MustParseQuantity("1.5")
+			return o
+		}, "unit step"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			captureLogs(t)
+			br := newBroker("t", withEquity(t, instr.KindEquity))
+			tr := &trader{broker: br, account: br.addAccount("a", usd(10000))}
+			tc.guard(tr)
+			o := tc.order()
+
+			err := tr.handleOrder(ctx, o)
+
+			require.ErrorIs(t, err, errInvalidOrder)
+			assert.False(t, isRejection(err))
+			assert.Contains(t, err.Error(), tc.want)
+			assert.Empty(t, o.history, "refused before it was requested: nothing reached the account or broker")
+		})
+	}
+}
+
+func stoplessEURUSD() *order {
+	return &order{Time: testStart, instrument: "EURUSD", direction: long, action: open,
+		orderType: marketOrder, price: eurusd1_10, quantity: qty(1000)}
+}
+
+func pendingEURUSD(tr *trader) {
+	tr.broker.orders["EURUSD"] = []*order{{accountID: "a", instrument: "EURUSD", action: open, state: stateSubmitted}}
+}
+
+func pendingSPY(tr *trader) {
+	tr.broker.orders["SPY"] = []*order{{accountID: "a", instrument: "SPY", action: open, state: stateSubmitted}}
+}
+
+func closedOut(tr *trader) { tr.account.closeoutPending = true }
