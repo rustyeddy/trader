@@ -70,6 +70,10 @@ func (a *app) runBuildStooq(cmd *cobra.Command, f buildFlags, s stooqFlags) erro
 	})
 	if built.Fingerprint != "" {
 		say("snapshot: %s as of %s, archived at %s\n", built.Fingerprint, built.SnapshotAsOf, filepath.Join(store.Root(), built.SnapshotPath))
+		if built.Previous != "" && built.Previous != built.Fingerprint {
+			say("previous snapshot: %s, still archived\n", built.Previous)
+		}
+		say("against the series on disk: bars changed %d, added %d, removed %d\n", built.Changes.Changed, built.Changes.Added, built.Changes.Removed)
 		say("total: built %d, unchanged %d, replaced %d; good bars %d, bad records %d\n",
 			counts[service.Built], counts[service.Unchanged], counts[service.Replaced], good, bad)
 	}

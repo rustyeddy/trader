@@ -28,6 +28,10 @@ var (
 	// ErrSnapshotDate reports a snapshot date that is missing, malformed or
 	// earlier than the data.
 	ErrSnapshotDate = errors.New("service: unusable snapshot date")
+	// ErrNotPublished reports a strict build that archived its snapshot but
+	// published nothing: the snapshot has bad records, or lacks bars the series
+	// on disk has.
+	ErrNotPublished = errors.New("service: the snapshot was archived but not published")
 )
 
 // seriesProfile is what is known about a trade-price series that its rows do not
@@ -57,6 +61,19 @@ func SupportsSeries(source, instrument, interval string) bool {
 	return ok
 }
 
+// SupportedInstruments lists, in order, the instruments of the source whose
+// series at interval BuildSeries has the market rules of.
+func SupportedInstruments(source, interval string) []string {
+	var out []string
+	for id := range profiles {
+		if id.source == source && id.interval == interval {
+			out = append(out, id.instrument)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // Snapshot is the whole history of one series from one input, as BuildSeries
 // takes it.
 type Snapshot struct {
@@ -70,9 +87,32 @@ type Snapshot struct {
 	// File is the input's file name; Member and ArchiveSHA256 describe the ZIP the
 	// bytes were a member of, empty otherwise.
 	File, Member, ArchiveSHA256 string
+	// URL and RetrievedAt say where and when the bytes were downloaded; they are
+	// empty for a file the operator supplied. Like AsOf, they are recorded the
+	// first time the bytes are archived.
+	URL         string
+	RetrievedAt time.Time
 	// Partitions are the provider's reading of Data: one per month, in month
 	// order.
 	Partitions []marketdata.SourcePartition
+	// Strict publishes only a snapshot with no bad records that keeps every bar
+	// the series on disk has; any other is archived and ErrNotPublished, and the
+	// series on disk stays as it was.
+	Strict bool
+}
+
+// Changes compares a snapshot's bars with the bars on disk it replaces, by the
+// session each bar opens.
+type Changes struct {
+	// Changed counts sessions in both whose prices or volume differ: a
+	// re-adjustment rewrites past bars.
+	Changed int
+	// Added counts sessions only the snapshot has, and Removed those only the
+	// disk has.
+	Added, Removed int
+	// Unreadable counts months on disk that could not be read and so were not
+	// compared.
+	Unreadable int
 }
 
 // SeriesBuild is what one BuildSeries came to.
@@ -81,6 +121,14 @@ type SeriesBuild struct {
 	Fingerprint, AsOf string
 	// SnapshotPath is the archived input, relative to the data root.
 	SnapshotPath string
+	// Previous is the snapshot the series on disk came from, empty when there was
+	// none. If an interrupted build left months of more than one, it is the
+	// latest month's.
+	Previous string
+	// Changes compares the snapshot's bars with those on disk before the build.
+	Changes Changes
+	// LastBar is when the snapshot's latest bar opens; zero when it has none.
+	LastBar time.Time
 	// Months are the partitions published, in order. After a failure they are the
 	// ones that were published before it.
 	Months []Result
@@ -102,7 +150,9 @@ type SeriesBuild struct {
 // atomically, leaving alone those already built from the same input. A rebuild
 // that stops part way leaves months of two snapshots, which Load refuses, until it
 // is run again. A snapshot that lacks a month the series has on disk is refused
-// (ErrSnapshotConflict) and nothing is written. builtAt is provenance only.
+// (ErrSnapshotConflict) and nothing is written. Before publishing, the bars are
+// compared with those on disk (SeriesBuild.Changes), and a Strict build stops
+// there when the snapshot is not one to publish. builtAt is provenance only.
 func BuildSeries(ctx context.Context, s Snapshot, builtAt time.Time) (SeriesBuild, error) {
 	if err := ctx.Err(); err != nil {
 		return SeriesBuild{}, err
@@ -142,20 +192,35 @@ func BuildSeries(ctx context.Context, s Snapshot, builtAt time.Time) (SeriesBuil
 			return SeriesBuild{}, err
 		}
 	}
-	if err := covers(id, files); err != nil {
+	previous, changes, err := compareOnDisk(ctx, id, files)
+	if err != nil {
 		return SeriesBuild{}, err
 	}
 
-	rec, path, err := canonical.ArchiveSnapshot(ctx, id.source, id.instrument, s.Data, canonical.SnapshotRecord{
-		AsOf: asOf, File: s.File, Member: s.Member, ArchiveSHA256: s.ArchiveSHA256,
-	})
+	rec := canonical.SnapshotRecord{AsOf: asOf, File: s.File, Member: s.Member, ArchiveSHA256: s.ArchiveSHA256, URL: s.URL}
+	if !s.RetrievedAt.IsZero() {
+		rec.RetrievedAt = s.RetrievedAt.UTC().Format(time.RFC3339Nano)
+	}
+	rec, path, err := canonical.ArchiveSnapshot(ctx, id.source, id.instrument, s.Data, rec)
 	if err != nil {
 		return SeriesBuild{}, err
 	}
 	if rec.AsOf != asOf {
 		return SeriesBuild{}, fmt.Errorf("%w: another build recorded %s for these bytes; run the build again", ErrSnapshotDate, rec.AsOf)
 	}
-	out := SeriesBuild{Fingerprint: fingerprint, AsOf: asOf, SnapshotPath: path}
+	out := SeriesBuild{Fingerprint: fingerprint, AsOf: asOf, SnapshotPath: path, Previous: previous, Changes: changes, LastBar: lastBar(files)}
+	if s.Strict {
+		bad := 0
+		for _, f := range files {
+			bad += len(f.Bad)
+		}
+		switch {
+		case bad > 0:
+			return out, fmt.Errorf("%w: it has %d bad records", ErrNotPublished, bad)
+		case changes.Removed > 0:
+			return out, fmt.Errorf("%w: it lacks %d bars the series on disk has", ErrNotPublished, changes.Removed)
+		}
+	}
 	for _, f := range files {
 		outcome, err := canonical.Publish(ctx, f)
 		if err != nil {
@@ -289,12 +354,14 @@ func classifyTrade(symbol string, r marketdata.SourceRow, date time.Time) (marke
 	return b, "", nil
 }
 
-// covers refuses a snapshot that leaves out a month the series has on disk: those
-// files would stay behind from another snapshot.
-func covers(id seriesID, files []canonical.File) error {
+// compareOnDisk refuses a snapshot that leaves out a month the series has on disk
+// (those files would stay behind from another snapshot), and compares the
+// snapshot's bars with the bars on disk. previous is the snapshot of the latest
+// month on disk that could be read.
+func compareOnDisk(ctx context.Context, id seriesID, files []canonical.File) (previous string, c Changes, err error) {
 	existing, err := canonical.Months(id.source, id.instrument, canonical.Interval(id.interval))
 	if err != nil {
-		return err
+		return "", Changes{}, err
 	}
 	have := make(map[canonical.Key]bool, len(files))
 	for _, f := range files {
@@ -302,8 +369,49 @@ func covers(id seriesID, files []canonical.File) error {
 	}
 	for _, k := range existing {
 		if !have[k] {
-			return fmt.Errorf("%w: it has no rows for %04d-%02d, which has a canonical file", ErrSnapshotConflict, k.Year, int(k.Month))
+			return "", Changes{}, fmt.Errorf("%w: it has no rows for %04d-%02d, which has a canonical file", ErrSnapshotConflict, k.Year, int(k.Month))
 		}
 	}
-	return nil
+	old := map[int64]marketdata.Bar{}
+	for _, k := range existing {
+		f, err := canonical.Read(ctx, k)
+		if err := ctx.Err(); err != nil {
+			return "", Changes{}, err
+		}
+		if err != nil {
+			c.Unreadable++
+			continue
+		}
+		if f.Meta.Trade != nil {
+			previous = f.Meta.Trade.SnapshotFingerprint
+		}
+		for _, b := range f.Bars {
+			old[b.Time.Unix()] = b
+		}
+	}
+	for _, f := range files {
+		for _, b := range f.Bars {
+			prev, ok := old[b.Time.Unix()]
+			switch {
+			case !ok:
+				c.Added++
+			case prev.Trade != b.Trade || prev.Volume != b.Volume:
+				c.Changed++
+			}
+			delete(old, b.Time.Unix())
+		}
+	}
+	c.Removed = len(old)
+	return previous, c, nil
+}
+
+// lastBar is when the latest bar of files opens, zero when there is none.
+func lastBar(files []canonical.File) time.Time {
+	var last time.Time
+	for _, f := range files {
+		if n := len(f.Bars); n > 0 && f.Bars[n-1].Time.After(last) {
+			last = f.Bars[n-1].Time
+		}
+	}
+	return last
 }

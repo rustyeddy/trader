@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -221,4 +223,115 @@ func TestBuildSeries_RefusalsWriteNothing(t *testing.T) {
 	cancel()
 	_, err := BuildSeries(cancelled, good(), builtAt)
 	assert.ErrorIs(t, err, context.Canceled)
+}
+
+func TestBuildSeries_CountsTheBarsThatChangedWereAddedOrRemoved(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	first, err := BuildSeries(ctx, days("one", day(time.March, 4), day(time.March, 5), day(time.March, 6)), builtAt)
+	require.NoError(t, err)
+	assert.Empty(t, first.Previous, "nothing was on disk")
+	assert.Equal(t, Changes{Added: 3}, first.Changes)
+
+	next := days("two", day(time.March, 4), day(time.March, 5), day(time.April, 1))
+	next.Partitions[0].Rows[0].Bar.Trade.Close = px("500") // re-adjusted
+	next.Partitions[0].Rows[1].Bar.Volume = 7
+	got, err := BuildSeries(ctx, next, builtAt)
+
+	require.NoError(t, err)
+	assert.Equal(t, first.Fingerprint, got.Previous)
+	assert.Equal(t, Changes{Changed: 2, Added: 1, Removed: 1}, got.Changes)
+	assert.Equal(t, utc(2024, 4, 1, 13).Add(30*time.Minute), got.LastBar)
+
+	again, err := BuildSeries(ctx, next, builtAt)
+	require.NoError(t, err)
+	assert.Equal(t, got.Fingerprint, again.Previous)
+	assert.Equal(t, Changes{}, again.Changes, "the same snapshot changes nothing")
+}
+
+func TestBuildSeries_AMonthOnDiskThatCannotBeReadIsCountedNotCompared(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	_, err := BuildSeries(ctx, days("one", day(time.March, 4), day(time.April, 1)), builtAt)
+	require.NoError(t, err)
+	require.NoError(t, store.Write(ctx, "stooq/canonical/SPY/2024/03/SPY-2024-03-d1.csv", []byte("not canonical\n")))
+
+	got, err := BuildSeries(ctx, days("two", day(time.March, 4), day(time.April, 1)), builtAt)
+
+	require.NoError(t, err)
+	assert.Equal(t, Changes{Added: 1, Unreadable: 1}, got.Changes)
+	assert.Equal(t, Replaced, got.Months[0].Action, "the unreadable file is replaced")
+}
+
+func TestBuildSeries_RecordsWhereAndWhenADownloadWasRetrieved(t *testing.T) {
+	storetest.Root(t)
+	s := days("one", day(time.March, 4))
+	s.URL, s.RetrievedAt = "https://stooq.example/q/d/l/?s=spy.us&i=d", time.Date(2026, 9, 10, 21, 5, 0, 0, time.FixedZone("x", 3600))
+
+	got, err := BuildSeries(context.Background(), s, builtAt)
+
+	require.NoError(t, err)
+	rec, err := store.Read(strings.TrimSuffix(got.SnapshotPath, ".raw") + ".json")
+	require.NoError(t, err)
+	var record canonical.SnapshotRecord
+	require.NoError(t, json.Unmarshal(rec, &record))
+	assert.Equal(t, s.URL, record.URL)
+	assert.Equal(t, "2026-09-10T20:05:00Z", record.RetrievedAt, "in UTC")
+}
+
+func TestBuildSeries_StrictArchivesButDoesNotPublishABadSnapshot(t *testing.T) {
+	for name, tc := range map[string]struct {
+		next func() Snapshot
+		want string
+	}{
+		"bad records": {func() Snapshot {
+			return days("two", day(time.March, 4), day(time.March, 5), day(time.March, 9)) // a Saturday
+		}, "1 bad records"},
+		"bars removed": {func() Snapshot { return days("two", day(time.March, 4)) }, "lacks 1 bars"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storetest.Root(t)
+			ctx := context.Background()
+			first, err := BuildSeries(ctx, days("one", day(time.March, 4), day(time.March, 5)), builtAt)
+			require.NoError(t, err)
+			before, err := store.Read(first.Months[0].Path)
+			require.NoError(t, err)
+			next := tc.next()
+			next.Strict = true
+
+			got, err := BuildSeries(ctx, next, builtAt)
+
+			require.ErrorIs(t, err, ErrNotPublished)
+			assert.ErrorContains(t, err, tc.want)
+			assert.Empty(t, got.Months)
+			assert.Equal(t, first.Fingerprint, got.Previous)
+			after, err := store.Read(first.Months[0].Path)
+			require.NoError(t, err)
+			assert.Equal(t, before, after, "the last good series stays in place")
+			raw, err := store.Read(got.SnapshotPath)
+			require.NoError(t, err)
+			assert.Equal(t, "two", string(raw), "the download is kept as received")
+		})
+	}
+}
+
+func TestBuildSeries_StrictPublishesAGoodSnapshot(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	_, err := BuildSeries(ctx, days("one", day(time.March, 4)), builtAt)
+	require.NoError(t, err)
+	next := days("two", day(time.March, 4), day(time.March, 5))
+	next.Strict = true
+
+	got, err := BuildSeries(ctx, next, builtAt)
+
+	require.NoError(t, err)
+	assert.Equal(t, Replaced, got.Months[0].Action)
+	assert.Equal(t, got.Fingerprint, spyFile(t, time.March).Meta.Trade.SnapshotFingerprint)
+}
+
+func TestSupportedInstruments(t *testing.T) {
+	assert.Equal(t, []string{"QQQ", "SPY"}, SupportedInstruments("stooq", "d1"))
+	assert.Empty(t, SupportedInstruments("stooq", "h1"))
+	assert.Empty(t, SupportedInstruments("oanda", "d1"))
 }

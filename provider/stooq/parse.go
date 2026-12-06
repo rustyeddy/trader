@@ -28,11 +28,18 @@ var (
 	ErrUnsupportedSeries = errors.New("stooq: unsupported series")
 )
 
-const header = "<TICKER>,<PER>,<DATE>,<TIME>,<OPEN>,<HIGH>,<LOW>,<CLOSE>,<VOL>,<OPENINT>"
+// The two formats Parse reads, told apart by their header line: the member of a
+// bulk archive, and the single-symbol download (DownloadURL).
+const (
+	header         = "<TICKER>,<PER>,<DATE>,<TIME>,<OPEN>,<HIGH>,<LOW>,<CLOSE>,<VOL>,<OPENINT>"
+	downloadHeader = "Date,Open,High,Low,Close,Volume"
+)
 
 // Parse maps the daily history of the US symbol (such as "SPY") to one partition
 // per calendar month of the rows' dates, in month order, each with its rows in
-// file order. A row keeps its 1-based position among the file's data rows, and a
+// file order. It reads either format, chosen by the header line: the bulk
+// archive's member, whose rows name the ticker and are checked against symbol, or
+// the single-symbol download, whose rows do not. A row keeps its 1-based position among the file's data rows, and a
 // partition's fingerprint is of the exact bytes of its rows, line endings
 // included.
 //
@@ -49,18 +56,28 @@ func Parse(symbol string, data []byte) ([]marketdata.SourcePartition, error) {
 	if n := len(lines); n > 0 && len(lines[n-1]) == 0 {
 		lines = lines[:n-1] // the file ends with a newline
 	}
-	if len(lines) == 0 || trimEOL(lines[0]) != header {
-		return nil, fmt.Errorf("%w: the first line is not %s", ErrMalformedData, header)
+	var first string
+	if len(lines) > 0 {
+		first = trimEOL(lines[0])
+	}
+	var parseLine func(string) (marketdata.SourceRow, error)
+	switch first {
+	case header:
+		ticker := symbol + ".US"
+		parseLine = func(l string) (marketdata.SourceRow, error) { return parseRow(ticker, l) }
+	case downloadHeader:
+		parseLine = parseDownloadRow
+	default:
+		return nil, fmt.Errorf("%w: the first line is neither %s nor %s", ErrMalformedData, header, downloadHeader)
 	}
 	if len(lines) == 1 {
 		return nil, fmt.Errorf("%w: no data rows", ErrMalformedData)
 	}
-	ticker := symbol + ".US"
 	byMonth := map[time.Time]*marketdata.SourcePartition{}
 	raw := map[time.Time][]byte{}
 	for i, line := range lines[1:] {
 		n := i + 1
-		row, err := parseRow(ticker, trimEOL(line))
+		row, err := parseLine(trimEOL(line))
 		if err != nil {
 			return nil, fmt.Errorf("data row %d: %w", n, err)
 		}
@@ -93,38 +110,54 @@ func trimEOL(line []byte) string {
 	return strings.TrimSuffix(strings.TrimSuffix(string(line), "\n"), "\r")
 }
 
-// parseRow reads one data row of ticker.
+// parseRow reads one data row of ticker in the bulk archive's format.
 func parseRow(ticker, line string) (marketdata.SourceRow, error) {
-	var none marketdata.SourceRow
 	f := strings.Split(line, ",")
 	if len(f) != 10 {
-		return none, fmt.Errorf("%w: %d fields, want 10", ErrMalformedData, len(f))
+		return marketdata.SourceRow{}, fmt.Errorf("%w: %d fields, want 10", ErrMalformedData, len(f))
 	}
 	switch {
 	case f[0] != ticker:
-		return none, fmt.Errorf("%w: ticker %q, want %s", ErrUnsupportedSeries, f[0], ticker)
+		return marketdata.SourceRow{}, fmt.Errorf("%w: ticker %q, want %s", ErrUnsupportedSeries, f[0], ticker)
 	case f[1] != "D" || f[3] != "000000":
-		return none, fmt.Errorf("%w: period %q at time %q, want daily (D, 000000)", ErrUnsupportedSeries, f[1], f[3])
+		return marketdata.SourceRow{}, fmt.Errorf("%w: period %q at time %q, want daily (D, 000000)", ErrUnsupportedSeries, f[1], f[3])
 	case f[9] != "0":
-		return none, fmt.Errorf("%w: open interest %q, want 0 for a share series", ErrUnsupportedSeries, f[9])
+		return marketdata.SourceRow{}, fmt.Errorf("%w: open interest %q, want 0 for a share series", ErrUnsupportedSeries, f[9])
 	}
-	date, err := time.Parse("20060102", f[2])
+	return parseValues("20060102", f[2], f[4:9])
+}
+
+// parseDownloadRow reads one data row of the single-symbol download:
+// Date,Open,High,Low,Close,Volume with the date as YYYY-MM-DD.
+func parseDownloadRow(line string) (marketdata.SourceRow, error) {
+	f := strings.Split(line, ",")
+	if len(f) != 6 {
+		return marketdata.SourceRow{}, fmt.Errorf("%w: %d fields, want 6", ErrMalformedData, len(f))
+	}
+	return parseValues(time.DateOnly, f[0], f[1:])
+}
+
+// parseValues reads a row's date in the layout and its open, high, low, close and
+// volume, the same in both formats.
+func parseValues(layout, day string, values []string) (marketdata.SourceRow, error) {
+	var none marketdata.SourceRow
+	date, err := time.Parse(layout, day)
 	if err != nil {
-		return none, fmt.Errorf("%w: date %q is not YYYYMMDD", ErrMalformedData, f[2])
+		return none, fmt.Errorf("%w: date %q is not %s", ErrMalformedData, day, layout)
 	}
 	row := marketdata.SourceRow{Complete: true, Bar: marketdata.Bar{Time: date}}
 	var prices [4]num.Price
 	for k := range prices {
-		p, err := num.ParsePrice(f[4+k])
+		p, err := num.ParsePrice(values[k])
 		switch {
 		case errors.Is(err, num.ErrPrecision), errors.Is(err, num.ErrRange), errors.Is(err, num.ErrNegative):
 			row.Unrepresentable = true
 		case err != nil:
-			return none, fmt.Errorf("%w: price %q: %w", ErrMalformedData, f[4+k], err)
+			return none, fmt.Errorf("%w: price %q: %w", ErrMalformedData, values[k], err)
 		}
 		prices[k] = p
 	}
-	volume, whole, err := parseVolume(f[8])
+	volume, whole, err := parseVolume(values[4])
 	if err != nil {
 		return none, err
 	}

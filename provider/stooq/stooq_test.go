@@ -21,6 +21,9 @@ func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
 const head = "<TICKER>,<PER>,<DATE>,<TIME>,<OPEN>,<HIGH>,<LOW>,<CLOSE>,<VOL>,<OPENINT>\r\n"
 
+// downloadHead is the header of the single-symbol download.
+const downloadHead = "Date,Open,High,Low,Close,Volume\r\n"
+
 // line is a synthetic data row for date, YYYYMMDD.
 func line(date string) string { return "SPY.US,D," + date + ",000000,10,11.5,9.25,10.1234,100,0\r\n" }
 

@@ -64,13 +64,14 @@ type downloadFlags struct {
 	interval    string
 	from, to    string
 	baseURL     string
+	source      string
 }
 
 func newDownloadCmd(a *app) *cobra.Command {
 	var f downloadFlags
 	cmd := &cobra.Command{
 		Use:   "download",
-		Short: "Download OANDA candles into the raw store",
+		Short: "Download OANDA candles, or refresh Stooq daily equity history",
 		Long: `Download OANDA bid/ask candles for a UTC range into the raw store, one month
 partition file at a time:
 
@@ -81,10 +82,34 @@ candle the provider still reports as forming is never stored (a price that is
 still moving belongs to a tick feed, not to the immutable candle archive). The token is read
 only from ` + envOANDAToken + `. The data root is --data-root, then ` + envDataRoot + `, then
 marketdata.root in the config file, then the default ` + store.DefaultRoot + `; --instrument, --interval and --base-url also
-fall back to that file.`,
+fall back to that file.
+
+With --source stooq it refreshes Stooq's daily US equity history (SPY and QQQ,
+ADR-095): one request per symbol, no credential, and the whole history each time,
+since Stooq re-adjusts past prices on every ex-dividend date:
+
+  trader data download --source stooq --instrument SPY
+
+Each download is kept as received, with its URL and retrieval time, under
+stooq/snapshots/<SYM>/<sha256>.raw (and .json); no earlier snapshot is ever
+overwritten. It is built as a new snapshot of the series, dated the UTC day it was
+retrieved, and the bars that changed, were added or were removed against the series
+on disk are counted. Nothing is published unless the whole download is good: a
+failed request, a file that cannot be read, a bad record or a bar the series on
+disk has and the download lacks leaves the last good series in place and fails the
+command. Without --instrument every supported symbol is refreshed. --from, --to and
+--interval do not apply; --base-url is Stooq's host (default https://stooq.com), and
+the config file's instruments and base_url, which describe OANDA, are not used.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return a.runDownload(cmd, f)
+			switch f.source {
+			case "oanda":
+				return a.runDownload(cmd, f)
+			case "stooq":
+				return a.runDownloadStooq(cmd, f)
+			default:
+				return fmt.Errorf("--source %q is not oanda or stooq", f.source)
+			}
 		},
 	}
 	fl := cmd.Flags()
@@ -94,7 +119,8 @@ fall back to that file.`,
 	fl.StringVar(&f.interval, "interval", "", "m1, h1, h4 or d1 (default: marketdata.interval)")
 	fl.StringVar(&f.from, "from", "", "first instant, UTC: YYYY-MM-DD or RFC 3339 (required)")
 	fl.StringVar(&f.to, "to", "", "end of the range, exclusive, UTC: YYYY-MM-DD or RFC 3339 (required)")
-	fl.StringVar(&f.baseURL, "base-url", "", "OANDA REST host (default: marketdata.base_url, then the practice host)")
+	fl.StringVar(&f.baseURL, "base-url", "", "OANDA REST host (default: marketdata.base_url, then the practice host); with --source stooq, Stooq's host")
+	fl.StringVar(&f.source, "source", "oanda", "where to download from: oanda or stooq")
 	return cmd
 }
 

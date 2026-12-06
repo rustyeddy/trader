@@ -65,6 +65,7 @@ a boundary, add its test and prove it fails (see AGENTS.md).
 
 ```
 download:  OANDA REST --provider/oanda--> raw partition  (<root>/oanda/raw/...)
+refresh:   Stooq CSV  --provider/stooq--> snapshot + whole series (<root>/stooq/snapshots/..., stooq/canonical/...)
 build:     raw partition --ReadSourcePartition--> marketdata.SourcePartition
              --marketdata/service.Build--> canonical file (<root>/oanda/canonical/...)
 ```
@@ -93,6 +94,15 @@ build:     raw partition --ReadSourcePartition--> marketdata.SourcePartition
   against its raw partition independently of `Build`'s code; `service.VerifyCanonical`
   reads the raw (`oanda.ReadSourcePartition`), calls it per month, and `--sample`
   picks months evenly (`sampleMonths`).
+- `service.RefreshStooq` (`trader data download --source stooq`, #789) fetches each
+  symbol's whole Stooq history through `provider/stooq.Client` (one request, no
+  credential), parses it with `stooq.Parse` and builds it with
+  `marketdata/service.BuildSeries`, the same path as `BuildStooq`, with `Strict` set:
+  the bytes are archived with their URL and retrieval time, and a snapshot with bad
+  records or fewer bars than the series on disk is not published. `BuildSeries`
+  compares the new bars with those on disk (`Changes`) before publishing, and the
+  series is judged afterwards with `InventorySeries`. Tests inject a `DailyFetcher` or
+  an `httptest` server.
 - `rest` (`trader serve`, [REST API](rest-api.md)) is the HTTP transport: it normalizes
   the query parameters, calls `service.ReadBars` and writes JSON; reading, paging, the
   partial-by-default policy and the report of what is missing are `ReadBars`' (which

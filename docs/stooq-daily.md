@@ -1,8 +1,8 @@
 # Stooq daily bars: SPY and QQQ
 
 Trader builds two equity series, SPY and QQQ daily trade-price bars, from Stooq's daily
-history (ADR-095, #735, #740). They can be built and read. They cannot be backtested yet
-(#736).
+history (ADR-095, #735, #740). They can be built, refreshed from Stooq (#789) and read.
+They cannot be backtested yet (#736).
 
 ## Input
 
@@ -14,15 +14,75 @@ or that file extracted, unchanged:
 SPY.US,D,20050225,000000,92.7949,93.8716,92.7097,93.6948,79289004,0
 ```
 
-The monthly raw-v1 files under `stooq/unzipped/` and the single-symbol
-`Date,Open,High,Low,Close,Volume` download are **not** inputs: a series is one whole
-history from one set of bytes, so its adjusted prices are consistent. The input is only
-read. Nothing is downloaded.
+or the single-symbol download that `trader data download --source stooq` fetches
+([Refresh](#refresh)), which has no ticker column, so the symbol is not checked:
+
+```
+Date,Open,High,Low,Close,Volume
+2005-02-25,92.7949,93.8716,92.7097,93.6948,79289004
+```
+
+The monthly raw-v1 files under `stooq/unzipped/` are **not** inputs: a series is one
+whole history from one set of bytes, so its adjusted prices are consistent. The two
+formats are different bytes, so they are different snapshots even where every price
+agrees (ADR-095). `trader data build` only reads its input.
 
 | Symbol | Member of `d_us_txt.zip` |
 |---|---|
 | SPY | `data/daily/us/nyse etfs/2/spy.us.txt` |
 | QQQ | `data/daily/us/nasdaq etfs/qqq.us.txt` |
+
+## Refresh
+
+```sh
+trader data download --data-root "$root" --source stooq --instrument SPY
+```
+
+This brings a series up to the latest session Stooq has published. Without
+`--instrument` it refreshes SPY and QQQ.
+
+- **One request per symbol**, no credential, no retry:
+  `https://stooq.com/q/d/l/?i=d&s=spy.us` (`--base-url` changes the host). The whole
+  history is downloaded every time, because Stooq re-adjusts all past prices on every
+  ex-dividend date (ADR-073).
+- **Kept as received.** The response body is archived unchanged at
+  `stooq/snapshots/<SYM>/<sha256>.raw`, and its `.json` record adds the `url` and the
+  `retrieved_at` time (UTC) to the fields below. The snapshot date is the UTC day it was
+  retrieved. No snapshot is ever overwritten: a download identical to one already
+  archived is the same snapshot, and its first record stands.
+- **A new snapshot, validated before publishing.** The download is built as the whole
+  series. Nothing is published, and the series on disk stays as it was, when the
+  request fails, Stooq answers with something other than CSV (an HTML page, for
+  example), the file cannot be read, any row is a bad record, or the download lacks a
+  bar or a month the series on disk has. The command then reports the failure and exits
+  non-zero; a download that was read is still archived. Each symbol is refreshed on its
+  own, so one failure does not stop the other.
+- **Changes are counted** against the series on disk, by session: bars whose prices or
+  volume changed (a re-adjustment), bars added and bars removed.
+- **The previous snapshot stays retrievable** at
+  `stooq/snapshots/<SYM>/<previous sha256>.raw`. The canonical files hold one snapshot
+  at a time; to read an earlier one, link its `.raw` and `.json` into
+  `stooq/snapshots/<SYM>/` of a scratch root and build it there (see [Build](#build))
+  with `--input stooq/snapshots/<SYM>/<sha256>.raw`; its recorded date is reused.
+
+Output, for each symbol:
+
+```
+SPY: downloaded N bytes from https://stooq.com/q/d/l/?i=d&s=spy.us at <retrieved, UTC>
+SPY: snapshot sha256:<new> as of <date>, archived at <root>/stooq/snapshots/SPY/<new>.raw
+SPY: previous snapshot sha256:<old>, still archived under <root>/stooq/snapshots/SPY
+SPY: against the series on disk: bars changed N, added N, removed 0
+SPY: months built N, unchanged N, replaced N; good bars N, bad records 0
+SPY: current, last bar <date>, latest expected <date>
+```
+
+The last line is `trader data summary`'s judgement of the series. `behind` after a good
+refresh means Stooq has not published the latest session yet.
+
+On 2026-12-06 Stooq answered an automated request for this URL with an HTML page that
+asks the browser to run a script (a proof-of-work check), not with CSV. The refresh
+reports that as a failed download and changes nothing; Trader does not try to get past
+the check.
 
 ## Build
 
@@ -49,7 +109,7 @@ bytes are built and reused afterwards, whatever is passed later.
 
 ```
 <root>/stooq/snapshots/<SYM>/<sha256>.raw        the input bytes, unchanged
-<root>/stooq/snapshots/<SYM>/<sha256>.json       date, file name, member, ZIP hash
+<root>/stooq/snapshots/<SYM>/<sha256>.json       date, file name, member, ZIP hash; URL and retrieval time for a download
 <root>/stooq/canonical/<SYM>/YYYY/MM/<SYM>-YYYY-MM-d1.csv   canonical-trade-v1
 ```
 
@@ -72,7 +132,8 @@ Running the command again leaves every month `unchanged`.
   number) and **a date outside the calendar** (1999 to 2026) fail the build with nothing
   written.
 - **A new download** replaces the whole series. Old snapshots stay archived. A snapshot
-  that lacks a month already on disk is refused. A rebuild that stops part way leaves two
+  that lacks a month already on disk is refused. The build prints the previous snapshot
+  and the bars that changed, were added or were removed. A rebuild that stops part way leaves two
   snapshots, which reads refuse until it is run again.
 - **A new calendar version** makes built files stale: run the build again.
 - **Rebuilding from the archive** is the same command with

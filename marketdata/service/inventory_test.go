@@ -288,3 +288,19 @@ func TestCompareIntervals(t *testing.T) {
 	slices.SortStableFunc(got, compareIntervals)
 	assert.Equal(t, []string{"m1", "m15", "h1", "h4", "d1", "d1", "w1", "q", "x9", ""}, got)
 }
+
+func TestInventorySeries_JudgesOneSeriesAsInventoryDoes(t *testing.T) {
+	storetest.Root(t)
+	_, err := BuildSeries(context.Background(), days("a", day(1, 8), day(1, 9)), builtAt)
+	require.NoError(t, err)
+	for now, want := range map[time.Time]SeriesState{utc(2024, 1, 10, 12): Current, utc(2024, 1, 10, 21): Behind} {
+		got, err := InventorySeries(context.Background(), "stooq", "SPY", "d1", now)
+
+		require.NoError(t, err)
+		assert.Equal(t, want, got.State)
+		assert.Equal(t, stateOf(t, inventory(t, now), "stooq", "SPY", "d1"), got)
+	}
+	none, err := InventorySeries(context.Background(), "stooq", "QQQ", "d1", utc(2024, 1, 10, 12))
+	require.NoError(t, err)
+	assert.Equal(t, Unknown, none.State, "a series with no canonical month")
+}

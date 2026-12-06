@@ -19,7 +19,7 @@ go run ./cmd/trader   # or run without building
 | Command | What it does |
 |---|---|
 | `trader` | Backtests the six EMAX scenarios in `testdata/emax` and prints a summary of each. Deterministic: the output is the same every run. |
-| `trader data download` | Downloads OANDA bid/ask candles into the raw store. Needs a token and the network. |
+| `trader data download` | Downloads OANDA bid/ask candles into the raw store. Needs a token and the network. With `--source stooq`, refreshes SPY and QQQ daily bars from Stooq as a new snapshot; no token. |
 | `trader data build` | Builds canonical bars from the raw store, or SPY and QQQ daily bars from a Stooq file. Needs no token and makes no network call. |
 | `trader data status` | Shows which canonical months a range can load (loaded, bad, missing, stale) without changing anything. Needs no token and makes no network call. |
 | `trader data summary` | Counts the market data the data root holds, one row per source and interval: current, behind, needs attention, raw only, unknown. Needs no instrument, range, token or network. |
@@ -108,6 +108,21 @@ audited currency pairs.
   then reported; a 403 is not retried.
 - Output: one line per month, `<path>: fetched N, added N, kept N, not stored
   (incomplete) N`, then a total.
+
+`--source stooq` refreshes the Stooq daily equity series (SPY and QQQ) instead:
+
+```sh
+trader data download --data-root /srv/data --source stooq --instrument SPY
+```
+
+One request per symbol, no token, and the whole history each time (Stooq rewrites
+past prices on every ex-dividend date). Each download is archived as received, with
+its URL and retrieval time, and built as a new snapshot; nothing is published unless
+the whole download is good, so a failed refresh leaves the last good series in place
+and exits non-zero. It prints the new and previous snapshots, the bars that changed,
+were added or were removed, and whether the series is now current. Without
+`--instrument` both symbols are refreshed. See
+[Stooq daily bars](stooq-daily.md#refresh).
 
 ### trader data build
 
