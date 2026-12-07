@@ -157,10 +157,15 @@ func Publish(ctx context.Context, f File) (Outcome, error) {
 	if err := Encode(ctx, &buf, f); err != nil {
 		return "", err
 	}
+	return publishEncoded(ctx, f, path, buf.Bytes())
+}
+
+// publishEncoded is Publish once f is validated and encoded as data.
+func publishEncoded(ctx context.Context, f File, path string, data []byte) (Outcome, error) {
 	outcome := Built
-	err = store.Update(ctx, path, func(old []byte, exists bool) ([]byte, error) {
+	err := store.Update(ctx, path, func(old []byte, exists bool) ([]byte, error) {
 		if !exists {
-			return buf.Bytes(), nil
+			return data, nil
 		}
 		prev, derr := Decode(bytes.NewReader(old))
 		if derr == nil && prev.Key == f.Key && prev.Meta.SameBuild(f.Meta) {
@@ -168,10 +173,93 @@ func Publish(ctx context.Context, f File) (Outcome, error) {
 			return nil, store.ErrUnchanged
 		}
 		outcome = Replaced
-		return buf.Bytes(), nil
+		return data, nil
 	})
 	if err != nil {
 		return "", fmt.Errorf("canonical: publish: %w", err)
 	}
 	return outcome, nil
+}
+
+// PublishSeries publishes files, the months of one series, as one change: a
+// failure part way does not leave the series with months of two builds. It
+// validates and encodes every file, and reads every partition's bytes on disk,
+// before it writes any. Then it publishes each file in order as Publish does. If
+// a month fails, or ctx is cancelled between months, each month it already wrote
+// is put back as it was (its previous bytes, or no file when there was none), so
+// the previous series stays readable, and nothing is reported published.
+//
+// The outcomes are one per file, in order. After a failure an outcome is set
+// only for a month that is still the new build's: one whose putting back failed
+// too, which the error names. The series then has months of two builds, which
+// a reader refuses, until it is published again.
+//
+// A reader that reads while the months are being replaced can still see months
+// of both builds and refuse them, never a partial file. The previous bytes are
+// read before the writes, not under their locks: as with Write, the contract is
+// one builder per series.
+func PublishSeries(ctx context.Context, files []File) ([]Outcome, error) {
+	type staged struct {
+		path      string
+		data, old []byte
+		existed   bool
+	}
+	stage := make([]staged, len(files))
+	for i, f := range files {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		path, err := f.Key.Path()
+		if err != nil {
+			return nil, err
+		}
+		if err := f.Validate(); err != nil {
+			return nil, err
+		}
+		var buf bytes.Buffer
+		if err := Encode(ctx, &buf, f); err != nil {
+			return nil, err
+		}
+		old, err := store.Read(path)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return nil, fmt.Errorf("canonical: %w", err)
+		}
+		stage[i] = staged{path: path, data: buf.Bytes(), old: old, existed: err == nil}
+	}
+	outcomes := make([]Outcome, len(files))
+	for i, f := range files {
+		err := ctx.Err()
+		if err == nil {
+			outcomes[i], err = publishEncoded(ctx, f, stage[i].path, stage[i].data)
+		}
+		if err == nil {
+			continue
+		}
+		err = fmt.Errorf("%04d-%02d: %w", f.Key.Year, int(f.Key.Month), err)
+		// Put back what was written, even if ctx is what stopped the publish.
+		back := context.WithoutCancel(ctx)
+		for j := i - 1; j >= 0; j-- {
+			if outcomes[j] == Unchanged {
+				outcomes[j] = ""
+				continue
+			}
+			s := stage[j]
+			var rerr error
+			if s.existed {
+				rerr = store.Write(back, s.path, s.old)
+			} else {
+				rerr = store.Remove(back, s.path)
+			}
+			if rerr != nil {
+				err = errors.Join(err, fmt.Errorf("canonical: %s could not be put back, so the series has months of two builds until it is published again: %w", s.path, rerr))
+				continue
+			}
+			outcomes[j] = ""
+		}
+		outcomes[i] = ""
+		return outcomes, err
+	}
+	return outcomes, nil
 }

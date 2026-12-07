@@ -122,6 +122,12 @@ func Inventory(ctx context.Context, now time.Time) ([]SeriesInventory, error) {
 	return out, nil
 }
 
+// InventorySeries judges one series as Inventory does, from the headers of its
+// canonical months at now. A series with no canonical month is Unknown.
+func InventorySeries(ctx context.Context, source, instrument, interval string, now time.Time) (SeriesInventory, error) {
+	return seriesState(ctx, SeriesInventory{Source: source, Instrument: instrument, Interval: interval}, now)
+}
+
 // holding is one series a source has files for, and whether any is canonical.
 type holding struct {
 	instrument, interval string

@@ -38,6 +38,10 @@ type SnapshotRecord struct {
 	File          string `json:"file"`
 	Member        string `json:"member,omitempty"`
 	ArchiveSHA256 string `json:"archive_sha256,omitempty"`
+	// URL and RetrievedAt (RFC 3339, UTC) say where and when Trader downloaded
+	// the bytes; both are empty for a file the operator supplied.
+	URL         string `json:"url,omitempty"`
+	RetrievedAt string `json:"retrieved_at,omitempty"`
 }
 
 // Fingerprint identifies exact bytes: "sha256:" and 64 lower-case hex digits.

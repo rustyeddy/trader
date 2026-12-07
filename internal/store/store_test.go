@@ -101,6 +101,31 @@ func TestWrite_CancelledBeforeCommitLeavesTheFileUntouched(t *testing.T) {
 	assert.Equal(t, "old", string(got))
 }
 
+func TestRemove_DeletesAFileAndAMissingOneIsNotAnError(t *testing.T) {
+	root := storetest.Root(t)
+	ctx := context.Background()
+	require.NoError(t, store.Write(ctx, "d/f.csv", []byte("x")))
+
+	require.NoError(t, store.Remove(ctx, "d/f.csv"))
+
+	_, err := store.Read("d/f.csv")
+	require.ErrorIs(t, err, fs.ErrNotExist)
+	assert.DirExists(t, filepath.Join(root, "d"), "no directory is removed")
+	require.NoError(t, store.Remove(ctx, "d/f.csv"), "already gone")
+}
+
+func TestRemove_RefusesAnEscapingPathAndHonoursCancellation(t *testing.T) {
+	storetest.Root(t)
+	require.NoError(t, store.Write(context.Background(), "f.csv", []byte("x")))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	require.ErrorIs(t, store.Remove(context.Background(), "../f.csv"), store.ErrInvalidPath)
+	require.ErrorIs(t, store.Remove(ctx, "f.csv"), context.Canceled)
+	_, err := store.Read("f.csv")
+	assert.NoError(t, err, "a cancelled Remove leaves the file")
+}
+
 func TestRead_MissingFileIsNotExist(t *testing.T) {
 	storetest.Root(t)
 

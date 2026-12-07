@@ -40,6 +40,22 @@ func TestParse_MapsRowsToMonthlyPartitionsExactly(t *testing.T) {
 	}
 }
 
+func TestParse_ReadsTheSingleSymbolDownloadAsTheArchiveMember(t *testing.T) {
+	rows := "2024-02-29,10,11.5,9.25,10.1234,100\r\n2024-03-01,10,11.5,9.25,10.1234,100\r\n"
+
+	got, err := Parse("SPY", []byte(downloadHead+rows))
+	member, merr := Parse("SPY", []byte(head+line("20240229")+line("20240301")))
+
+	require.NoError(t, err)
+	require.NoError(t, merr)
+	require.Len(t, got, 2)
+	assert.Equal(t, sum("2024-03-01,10,11.5,9.25,10.1234,100\r\n"), got[1].Fingerprint, "of the month's exact bytes")
+	for i := range got {
+		assert.Equal(t, member[i].Rows, got[i].Rows, "the same rows, whichever format")
+		require.NoError(t, got[i].Validate())
+	}
+}
+
 func TestParse_AcceptsLFAndAMissingFinalNewline(t *testing.T) {
 	data := strings.TrimSuffix(strings.ReplaceAll(head+line("20240301")+line("20240304"), "\r\n", "\n"), "\n")
 
@@ -101,7 +117,10 @@ func TestParse_RejectsWhatItCannotRead(t *testing.T) {
 	}{
 		"empty":              {"", ErrMalformedData},
 		"header only":        {head, ErrMalformedData},
-		"loose download":     {"Date,Open,High,Low,Close,Volume\n2024-03-01,1,1,1,1,1\n", ErrMalformedData},
+		"an HTML page":       {"<!DOCTYPE html><html><body>verify your browser</body></html>", ErrMalformedData},
+		"download fields":    {downloadHead + "2024-03-01,1,1,1,1\r\n", ErrMalformedData},
+		"download date":      {downloadHead + "20240301,1,1,1,1,1\r\n", ErrMalformedData},
+		"download header":    {"Date,Open,High,Low,Close\r\n2024-03-01,1,1,1,1\r\n", ErrMalformedData},
 		"raw-v1 partition":   {"# schema=raw-v1 source=stooq instrument=SPY tf=d1 year=2024 month=03\n", ErrMalformedData},
 		"field count":        {row("SPY.US,D,20240301,000000,10,11,9,10,100"), ErrMalformedData},
 		"blank line":         {head + line("20240301") + "\r\n" + line("20240304"), ErrMalformedData},

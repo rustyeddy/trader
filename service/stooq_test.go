@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io/fs"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/rustyeddy/trader/internal/store"
 	"github.com/rustyeddy/trader/internal/store/storetest"
 	mdservice "github.com/rustyeddy/trader/marketdata/service"
+	"github.com/rustyeddy/trader/provider/stooq"
 )
 
 const stooqHeader = "<TICKER>,<PER>,<DATE>,<TIME>,<OPEN>,<HIGH>,<LOW>,<CLOSE>,<VOL>,<OPENINT>\r\n"
@@ -179,4 +181,195 @@ func TestReadBars_A2000BarIsNotAvailableAtTheStockClose(t *testing.T) {
 		assert.Len(t, page.Bars, bars, asOf.Format(time.RFC3339Nano))
 		assert.Equal(t, "us-equity-close-v2", page.Data.AvailabilityPolicy)
 	}
+}
+
+// fakeStooq answers FetchDaily from bodies, by symbol; a symbol in fail fails.
+type fakeStooq struct {
+	bodies    map[string]string
+	fail      map[string]error
+	retrieved time.Time
+	calls     []string
+}
+
+func (f *fakeStooq) FetchDaily(_ context.Context, symbol string) (stooq.Download, error) {
+	f.calls = append(f.calls, symbol)
+	if err := f.fail[symbol]; err != nil {
+		return stooq.Download{}, err
+	}
+	return stooq.Download{Data: []byte(f.bodies[symbol]), URL: "https://stooq.example/q/d/l/?s=" + strings.ToLower(symbol) + ".us&i=d",
+		File: strings.ToLower(symbol) + "_us_d.csv", RetrievedAt: f.retrieved}, nil
+}
+
+const downloadHeader = "Date,Open,High,Low,Close,Volume\r\n"
+
+// downloadRows is a single-symbol download with one good row per date, all with
+// the close given.
+func downloadRows(close string, dates ...string) string {
+	out := downloadHeader
+	for _, d := range dates {
+		out += d + ",500.1234,501,499," + close + ",1000\r\n"
+	}
+	return out
+}
+
+// refresh runs RefreshStooq at now and returns what it reported.
+func refresh(t *testing.T, f *fakeStooq, now time.Time, symbols ...string) ([]StooqRefresh, error) {
+	t.Helper()
+	var got []StooqRefresh
+	err := RefreshStooq(context.Background(), nil, f, StooqRefreshRequest{Instruments: symbols, Now: now},
+		func(r StooqRefresh) { got = append(got, r) })
+	return got, err
+}
+
+// After the 2024-03-05 session's bar is available, before the next one's.
+var afterTuesday = utc(2024, 3, 5, 22)
+
+func TestRefreshStooq_BuildsADownloadAsANewSnapshotThatIsCurrent(t *testing.T) {
+	storetest.Root(t)
+	body := downloadRows("500.5", "2024-03-04", "2024-03-05")
+	f := &fakeStooq{bodies: map[string]string{"SPY": body}, retrieved: afterTuesday.Add(-time.Minute)}
+
+	got, err := refresh(t, f, afterTuesday, "SPY")
+
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	r := got[0]
+	require.NoError(t, r.Err)
+	assert.Equal(t, []string{"SPY"}, f.calls, "one request")
+	assert.Equal(t, len(body), r.Bytes)
+	assert.Equal(t, "2024-03-05", r.SnapshotAsOf, "the UTC day it was retrieved")
+	assert.Empty(t, r.Previous)
+	assert.Equal(t, mdservice.Changes{Added: 2}, r.Changes)
+	assert.Equal(t, []int{1, 0, 0, 2, 0}, []int{r.Built, r.Unchanged, r.Replaced, r.Good, r.Bad})
+	assert.Equal(t, mdservice.Current, r.Series.State)
+	assert.Equal(t, r.Series.Expected, r.Series.LastBar)
+	raw, err := store.Read(r.SnapshotPath)
+	require.NoError(t, err)
+	assert.Equal(t, body, string(raw), "kept as received")
+	record, err := store.Read(strings.TrimSuffix(r.SnapshotPath, ".raw") + ".json")
+	require.NoError(t, err)
+	assert.Contains(t, string(record), `"retrieved_at": "2024-03-05T21:59:00Z"`)
+	assert.Contains(t, string(record), `"file": "spy_us_d.csv"`)
+
+	page, err := ReadBars(context.Background(), nil, BarsRequest{Source: "stooq", Instrument: "SPY", Interval: "d1",
+		From: utc(2024, 3, 1, 0), To: utc(2024, 4, 1, 0), Strict: true})
+	require.NoError(t, err)
+	assert.Len(t, page.Bars, 2)
+	assert.Equal(t, r.Fingerprint, page.Data.SnapshotFingerprint)
+}
+
+func TestRefreshStooq_AReAdjustedHistoryIsANewSnapshotAndTheOldOneStaysArchived(t *testing.T) {
+	storetest.Root(t)
+	f := &fakeStooq{bodies: map[string]string{"SPY": downloadRows("500.5", "2024-03-04", "2024-03-05")}, retrieved: afterTuesday}
+	first, err := refresh(t, f, afterTuesday, "SPY")
+	require.NoError(t, err)
+	f.bodies["SPY"] = downloadRows("500", "2024-03-04", "2024-03-05", "2024-03-06") // an ex-dividend day rewrote the past
+	f.retrieved = afterTuesday.Add(24 * time.Hour)
+
+	got, err := refresh(t, f, f.retrieved, "SPY")
+
+	require.NoError(t, err)
+	r := got[0]
+	assert.NotEqual(t, first[0].Fingerprint, r.Fingerprint)
+	assert.Equal(t, first[0].Fingerprint, r.Previous)
+	assert.Equal(t, mdservice.Changes{Changed: 2, Added: 1}, r.Changes)
+	assert.Equal(t, 1, r.Replaced)
+	assert.Equal(t, mdservice.Current, r.Series.State)
+	old, err := store.Read(first[0].SnapshotPath)
+	require.NoError(t, err)
+	assert.Equal(t, downloadRows("500.5", "2024-03-04", "2024-03-05"), string(old), "the previous snapshot is retrievable")
+
+	again, err := refresh(t, f, f.retrieved.Add(time.Hour), "SPY")
+	require.NoError(t, err)
+	assert.Equal(t, r.Fingerprint, again[0].Fingerprint, "the same bytes are the same snapshot")
+	assert.Equal(t, mdservice.Changes{}, again[0].Changes)
+	assert.Equal(t, 1, again[0].Unchanged)
+}
+
+func TestRefreshStooq_AFailedRefreshKeepsTheLastGoodSeriesAndTheRestCarryOn(t *testing.T) {
+	good := downloadRows("500.5", "2024-03-04", "2024-03-05")
+	for name, tc := range map[string]struct {
+		body    string
+		fail    error
+		want    error
+		archive bool // whether the download is archived
+	}{
+		"download fails":    {fail: stooq.ErrDownload, want: stooq.ErrDownload},
+		"an HTML page":      {body: "<!DOCTYPE html><html></html>", want: stooq.ErrMalformedData},
+		"another ticker":    {body: stooqHeader + strings.Replace(stooqRow("20240304", "10"), "SPY", "QQQ", 1), want: stooq.ErrUnsupportedSeries},
+		"a bad record":      {body: good + "2024-03-09,500,501,499,500,1000\r\n", want: mdservice.ErrNotPublished, archive: true},
+		"bars removed":      {body: downloadRows("500.5", "2024-03-04"), want: mdservice.ErrNotPublished, archive: true},
+		"an old month lost": {body: downloadRows("500.5", "2024-04-01"), want: mdservice.ErrSnapshotConflict},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storetest.Root(t)
+			f := &fakeStooq{bodies: map[string]string{"SPY": good, "QQQ": strings.ReplaceAll(good, "500.5", "500.25")}, retrieved: afterTuesday}
+			_, err := refresh(t, f, afterTuesday, "SPY")
+			require.NoError(t, err)
+			march := "stooq/canonical/SPY/2024/03/SPY-2024-03-d1.csv"
+			before, err := store.Read(march)
+			require.NoError(t, err)
+			f.bodies["SPY"], f.fail = tc.body, map[string]error{"SPY": tc.fail}
+			f.retrieved = utc(2024, 4, 2, 0)
+
+			got, err := refresh(t, f, afterTuesday.Add(time.Hour), "SPY", "QQQ")
+
+			require.ErrorIs(t, err, ErrRefreshFailed)
+			assert.ErrorContains(t, err, "SPY")
+			require.Len(t, got, 2)
+			assert.ErrorIs(t, got[0].Err, tc.want)
+			assert.Zero(t, got[0].Built+got[0].Replaced, "nothing published")
+			after, err := store.Read(march)
+			require.NoError(t, err)
+			assert.Equal(t, before, after, "the last good series stays in place")
+			snapshots, err := store.List("stooq/snapshots/SPY")
+			require.NoError(t, err)
+			if tc.archive {
+				assert.Len(t, snapshots, 4, "the download is kept beside the good one")
+			} else {
+				assert.Len(t, snapshots, 2)
+			}
+			require.NoError(t, got[1].Err, "QQQ is still refreshed")
+			assert.Equal(t, mdservice.Current, got[1].Series.State)
+		})
+	}
+}
+
+func TestRefreshStooq_RefreshesEverySupportedSymbolByDefault(t *testing.T) {
+	storetest.Root(t)
+	body := downloadRows("500.5", "2024-03-05")
+	f := &fakeStooq{bodies: map[string]string{"SPY": body, "QQQ": body}, retrieved: afterTuesday}
+
+	got, err := refresh(t, f, afterTuesday)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"QQQ", "SPY"}, f.calls)
+	assert.Len(t, got, 2)
+}
+
+func TestRefreshStooq_RefusesBeforeAnyRequest(t *testing.T) {
+	storetest.Root(t)
+	f := &fakeStooq{}
+
+	_, err := refresh(t, f, afterTuesday, "SPY", "IWM")
+
+	assert.ErrorContains(t, err, `stooq supports only QQQ and SPY d1, not "IWM"`)
+	assert.Empty(t, f.calls)
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	err = RefreshStooq(cancelled, nil, f, StooqRefreshRequest{}, nil)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, f.calls)
+	files, err := store.List("")
+	require.NoError(t, err)
+	assert.Empty(t, files)
+}
+
+func TestDownloadStooq_RefusesABadBaseURLBeforeAnyRequest(t *testing.T) {
+	storetest.Root(t)
+
+	err := DownloadStooq(context.Background(), nil, StooqConfig{BaseURL: "ftp://stooq.com"}, StooqRefreshRequest{}, nil)
+
+	assert.ErrorContains(t, err, "not an absolute http or https URL")
 }

@@ -2,7 +2,12 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -221,4 +226,278 @@ func TestBuildSeries_RefusalsWriteNothing(t *testing.T) {
 	cancel()
 	_, err := BuildSeries(cancelled, good(), builtAt)
 	assert.ErrorIs(t, err, context.Canceled)
+}
+
+func TestBuildSeries_CountsTheBarsThatChangedWereAddedOrRemoved(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	first, err := BuildSeries(ctx, days("one", day(time.March, 4), day(time.March, 5), day(time.March, 6)), builtAt)
+	require.NoError(t, err)
+	assert.Empty(t, first.Previous, "nothing was on disk")
+	assert.Equal(t, Changes{Added: 3}, first.Changes)
+
+	next := days("two", day(time.March, 4), day(time.March, 5), day(time.April, 1))
+	next.Partitions[0].Rows[0].Bar.Trade.Close = px("500") // re-adjusted
+	next.Partitions[0].Rows[1].Bar.Volume = 7
+	got, err := BuildSeries(ctx, next, builtAt)
+
+	require.NoError(t, err)
+	assert.Equal(t, first.Fingerprint, got.Previous)
+	assert.Equal(t, Changes{Changed: 2, Added: 1, Removed: 1, NewGaps: 17}, got.Changes, "March 6 to 29 are missing")
+	assert.Equal(t, utc(2024, 4, 1, 13).Add(30*time.Minute), got.LastBar)
+
+	again, err := BuildSeries(ctx, next, builtAt)
+	require.NoError(t, err)
+	assert.Equal(t, got.Fingerprint, again.Previous)
+	assert.Equal(t, Changes{KeptGaps: 17}, again.Changes, "the same snapshot changes nothing")
+}
+
+func TestBuildSeries_AMonthOnDiskThatCannotBeReadIsCountedNotCompared(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	_, err := BuildSeries(ctx, days("one", day(time.March, 4), day(time.April, 1)), builtAt)
+	require.NoError(t, err)
+	require.NoError(t, store.Write(ctx, "stooq/canonical/SPY/2024/03/SPY-2024-03-d1.csv", []byte("not canonical\n")))
+
+	got, err := BuildSeries(ctx, days("two", day(time.March, 4), day(time.April, 1)), builtAt)
+
+	require.NoError(t, err)
+	assert.Equal(t, Changes{Added: 1, Unreadable: 1, NewGaps: 18}, got.Changes)
+	assert.Equal(t, Replaced, got.Months[0].Action, "the unreadable file is replaced")
+}
+
+func TestBuildSeries_RecordsWhereAndWhenADownloadWasRetrieved(t *testing.T) {
+	storetest.Root(t)
+	s := days("one", day(time.March, 4))
+	s.URL, s.RetrievedAt = "https://stooq.example/q/d/l/?s=spy.us&i=d", time.Date(2026, 9, 10, 21, 5, 0, 0, time.FixedZone("x", 3600))
+
+	got, err := BuildSeries(context.Background(), s, builtAt)
+
+	require.NoError(t, err)
+	rec, err := store.Read(strings.TrimSuffix(got.SnapshotPath, ".raw") + ".json")
+	require.NoError(t, err)
+	var record canonical.SnapshotRecord
+	require.NoError(t, json.Unmarshal(rec, &record))
+	assert.Equal(t, s.URL, record.URL)
+	assert.Equal(t, "2026-09-10T20:05:00Z", record.RetrievedAt, "in UTC")
+}
+
+func TestBuildSeries_StrictArchivesButDoesNotPublishABadSnapshot(t *testing.T) {
+	for name, tc := range map[string]struct {
+		next func() Snapshot
+		want string
+	}{
+		"bad records": {func() Snapshot {
+			return days("two", day(time.March, 4), day(time.March, 5), day(time.March, 9)) // a Saturday
+		}, "1 bad records"},
+		"bars removed": {func() Snapshot { return days("two", day(time.March, 4)) }, "lacks 1 bars"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storetest.Root(t)
+			ctx := context.Background()
+			first, err := BuildSeries(ctx, days("one", day(time.March, 4), day(time.March, 5)), builtAt)
+			require.NoError(t, err)
+			before, err := store.Read(first.Months[0].Path)
+			require.NoError(t, err)
+			next := tc.next()
+			next.Strict = true
+
+			got, err := BuildSeries(ctx, next, builtAt)
+
+			require.ErrorIs(t, err, ErrNotPublished)
+			assert.ErrorContains(t, err, tc.want)
+			assert.Empty(t, got.Months)
+			assert.Equal(t, first.Fingerprint, got.Previous)
+			after, err := store.Read(first.Months[0].Path)
+			require.NoError(t, err)
+			assert.Equal(t, before, after, "the last good series stays in place")
+			raw, err := store.Read(got.SnapshotPath)
+			require.NoError(t, err)
+			assert.Equal(t, "two", string(raw), "the download is kept as received")
+		})
+	}
+}
+
+func TestBuildSeries_StrictPublishesAGoodSnapshot(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	_, err := BuildSeries(ctx, days("one", day(time.March, 4)), builtAt)
+	require.NoError(t, err)
+	next := days("two", day(time.March, 4), day(time.March, 5))
+	next.Strict = true
+
+	got, err := BuildSeries(ctx, next, builtAt)
+
+	require.NoError(t, err)
+	assert.Equal(t, Replaced, got.Months[0].Action)
+	assert.Equal(t, got.Fingerprint, spyFile(t, time.March).Meta.Trade.SnapshotFingerprint)
+}
+
+// loadSPY reads the SPY series from March 2024 through the month last through
+// the normal, strict reader.
+func loadSPY(t *testing.T, last time.Month) (LoadResult, error) {
+	t.Helper()
+	return Load(context.Background(), LoadRequest{Source: "stooq", Instrument: "SPY", Interval: "d1",
+		From: utc(2024, time.March, 1, 0), To: utc(2024, last+1, 1, 0)})
+}
+
+// readOnly makes the root-relative directory dir unwritable for the test, so a
+// write into it fails; the files in it stay readable.
+func readOnly(t *testing.T, root, dir string) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	abs := filepath.Join(root, dir)
+	require.NoError(t, os.MkdirAll(abs, 0o755))
+	require.NoError(t, os.Chmod(abs, 0o555))
+	t.Cleanup(func() { _ = os.Chmod(abs, 0o755) })
+}
+
+func TestBuildSeries_AFailedMonthPutsBackTheMonthsAlreadyPublished(t *testing.T) {
+	// March 29 2024 is Good Friday, so March 28 and April 1 are consecutive
+	// sessions and the series on disk has no gap: the strict reader accepts it.
+	for name, tc := range map[string]struct {
+		old, next []time.Time
+		failDir   string
+	}{
+		"the second month fails": {
+			old:     []time.Time{day(time.March, 28), day(time.April, 1)},
+			next:    []time.Time{day(time.March, 27), day(time.March, 28), day(time.April, 1), day(time.April, 2)},
+			failDir: "stooq/canonical/SPY/2024/04",
+		},
+		"a month new to the disk is removed": {
+			old:     []time.Time{day(time.March, 28)},
+			next:    []time.Time{day(time.March, 28), day(time.April, 1), day(time.May, 1)},
+			failDir: "stooq/canonical/SPY/2024/05",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := storetest.Root(t)
+			ctx := context.Background()
+			first, err := BuildSeries(ctx, days("one", tc.old...), builtAt)
+			require.NoError(t, err)
+			last := tc.old[len(tc.old)-1].Month()
+			before, err := loadSPY(t, last)
+			require.NoError(t, err)
+			march, err := store.Read(first.Months[0].Path)
+			require.NoError(t, err)
+			readOnly(t, root, tc.failDir)
+
+			got, err := BuildSeries(ctx, days("two", tc.next...), builtAt)
+
+			require.Error(t, err)
+			assert.Empty(t, got.Months, "nothing is left published")
+			after, err := loadSPY(t, last)
+			require.NoError(t, err, "the previous series is still readable")
+			assert.Equal(t, first.Fingerprint, after.Data.SnapshotFingerprint)
+			assert.Equal(t, before.Series.Bars, after.Series.Bars)
+			back, err := store.Read(first.Months[0].Path)
+			require.NoError(t, err)
+			assert.Equal(t, march, back, "March is put back byte for byte")
+			_, err = store.Read("stooq/canonical/SPY/2024/04/SPY-2024-04-d1.csv")
+			if len(first.Months) == 1 {
+				assert.ErrorIs(t, err, fs.ErrNotExist, "a month that had no file has none again")
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestBuildSeries_AFailedPublicationLeavesNoMonthOfTheNewSnapshot(t *testing.T) {
+	root := storetest.Root(t)
+	ctx := context.Background()
+	_, err := BuildSeries(ctx, days("one", day(time.March, 28), day(time.April, 1)), builtAt)
+	require.NoError(t, err)
+	readOnly(t, root, "stooq/canonical/SPY/2024/04")
+	next := days("two", day(time.March, 28), day(time.April, 1))
+	next.Strict = true
+
+	got, err := BuildSeries(ctx, next, builtAt)
+
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrNotPublished, "it was a publication that failed")
+	assert.ErrorContains(t, err, "2024-04")
+	assert.Empty(t, got.Months)
+	assert.NotEqual(t, got.Fingerprint, spyFile(t, time.March).Meta.Trade.SnapshotFingerprint)
+}
+
+func TestBuildSeries_StrictRefusesASnapshotThatIntroducesAGap(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	// The history ends on Tuesday March 5; the download keeps it and adds
+	// Thursday the 7th but not Wednesday the 6th.
+	first, err := BuildSeries(ctx, days("one", day(time.March, 4), day(time.March, 5)), builtAt)
+	require.NoError(t, err)
+	next := days("two", day(time.March, 4), day(time.March, 5), day(time.March, 7))
+	next.Strict = true
+
+	got, err := BuildSeries(ctx, next, builtAt)
+
+	require.ErrorIs(t, err, ErrNotPublished)
+	assert.ErrorContains(t, err, "1 sessions missing")
+	assert.Equal(t, Changes{Added: 1, NewGaps: 1}, got.Changes)
+	assert.Empty(t, got.Months)
+	after, err := loadSPY(t, time.March)
+	require.NoError(t, err, "the strict reader still reads the last good series")
+	assert.Equal(t, first.Fingerprint, after.Data.SnapshotFingerprint)
+}
+
+func TestBuildSeries_StrictKeepsAGapTheSeriesOnDiskAlreadyHas(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	// The series on disk lacks Tuesday March 5 to Thursday March 7, as SPY's
+	// history lacks 2011-02-17; the download fills the 6th only and adds the 11th.
+	_, err := BuildSeries(ctx, days("one", day(time.March, 4), day(time.March, 8)), builtAt)
+	require.NoError(t, err)
+	next := days("two", day(time.March, 4), day(time.March, 6), day(time.March, 8), day(time.March, 11))
+	next.Strict = true
+
+	got, err := BuildSeries(ctx, next, builtAt)
+
+	require.NoError(t, err)
+	assert.Equal(t, Changes{Added: 2, KeptGaps: 2}, got.Changes)
+	_, err = loadSPY(t, time.March)
+	var incomplete *IncompleteError
+	require.ErrorAs(t, err, &incomplete, "a kept gap is still a gap, not a known hole")
+	require.Len(t, incomplete.Gaps, 2)
+	for _, g := range incomplete.Gaps {
+		assert.Equal(t, Unexplained, g.Kind)
+	}
+}
+
+func TestBuildSeries_StrictRefusesWhenAMonthOnDiskCannotBeRead(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	// Good Friday (March 29) makes March 28 and April 1 consecutive sessions, so
+	// the snapshot below introduces no gap: only the unreadable month stops it.
+	first, err := BuildSeries(ctx, days("one", day(time.March, 26), day(time.March, 27), day(time.March, 28), day(time.April, 1)), builtAt)
+	require.NoError(t, err)
+	corrupt := []byte("not canonical\n")
+	require.NoError(t, store.Write(ctx, first.Months[0].Path, corrupt))
+	next := days("two", day(time.March, 28), day(time.April, 1)) // fewer sessions
+	next.Strict = true
+
+	got, err := BuildSeries(ctx, next, builtAt)
+
+	require.ErrorIs(t, err, ErrNotPublished)
+	assert.ErrorContains(t, err, "1 months on disk could not be read")
+	assert.Equal(t, Changes{Added: 1, Unreadable: 1}, got.Changes, "the lost March sessions cannot be counted")
+	assert.Empty(t, got.Months)
+	after, err := store.Read(first.Months[0].Path)
+	require.NoError(t, err)
+	assert.Equal(t, corrupt, after, "the month is left for the operator, not overwritten")
+}
+
+func TestSupportedInstruments(t *testing.T) {
+	assert.Equal(t, []string{"QQQ", "SPY"}, SupportedInstruments("stooq", "d1"))
+	assert.Empty(t, SupportedInstruments("stooq", "h1"))
+	assert.Empty(t, SupportedInstruments("oanda", "d1"))
+}
+
+func TestChanges_String(t *testing.T) {
+	assert.Equal(t, "bars changed 1, added 2, removed 0", Changes{Changed: 1, Added: 2}.String())
+	assert.Equal(t, "bars changed 0, added 0, removed 3, months not compared (unreadable) 1, new missing sessions 2, missing sessions kept 1",
+		Changes{Removed: 3, Unreadable: 1, NewGaps: 2, KeptGaps: 1}.String())
 }

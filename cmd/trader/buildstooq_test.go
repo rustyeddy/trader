@@ -40,10 +40,19 @@ func TestDataBuildStooq_BuildsAndPrintsTheSnapshotAndTotals(t *testing.T) {
 	assert.Contains(t, out, filepath.Join(root, "stooq/canonical/SPY/2024/03/SPY-2024-03-d1.csv")+": built, good 1, bad 0")
 	assert.Contains(t, out, "snapshot: sha256:")
 	assert.Contains(t, out, "as of 2026-09-10, archived at "+filepath.Join(root, "stooq/snapshots/SPY"))
+	assert.Contains(t, out, "against the series on disk: bars changed 0, added 1, removed 0")
+	assert.NotContains(t, out, "previous snapshot")
 	assert.Contains(t, out, "total: built 1, unchanged 0, replaced 0; good bars 1, bad records 0")
 	again, _, err := runData(t, nil, args...)
 	require.NoError(t, err)
 	assert.Contains(t, again, "unchanged 1")
+	assert.Contains(t, again, "bars changed 0, added 0, removed 0")
+
+	putStooqInput(t, "SPY.US,D,20240301,000000,10,11,9,10.25,100,0\n") // re-adjusted
+	next, _, err := runData(t, nil, args...)
+	require.NoError(t, err)
+	assert.Contains(t, next, "previous snapshot: sha256:")
+	assert.Contains(t, next, "bars changed 1, added 0, removed 0")
 }
 
 func TestDataBuildStooq_BadRecordsArePublishedAndFailTheCommand(t *testing.T) {
