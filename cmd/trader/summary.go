@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -81,8 +80,8 @@ the default ` + store.DefaultRoot + `.`,
 // runSummary resolves the data root, asks the application service for the
 // summary and formats it. Transport only: no provider and no domain package.
 func (a *app) runSummary(cmd *cobra.Command, f summaryFlags) error {
-	if f.format != formatText && f.format != formatJSON {
-		return fmt.Errorf("--format %q: want %s or %s", f.format, formatText, formatJSON)
+	if err := checkFormat(f.format); err != nil {
+		return err
 	}
 	cfg, err := loadConfig(f.config, cmd.Flags().Changed("config"))
 	if err != nil {
@@ -100,15 +99,10 @@ func (a *app) runSummary(cmd *cobra.Command, f summaryFlags) error {
 	}
 	out := cmd.OutOrStdout()
 	if f.format == formatJSON {
-		enc := json.NewEncoder(out)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(struct {
+		return writeJSON(out, struct {
 			Root string `json:"root"`
 			service.DataSummary
-		}{store.Root(), summary}); err != nil {
-			return wrapWrite(err)
-		}
-		return nil
+		}{store.Root(), summary}, "write summary")
 	}
 	if len(summary.Rows) == 0 {
 		_, err := fmt.Fprintf(out, "no market data under %s\n", store.Root())

@@ -97,6 +97,9 @@ type MonthStatus struct {
 	Good, Bad int
 	// Reason says why a month is stale or bad.
 	Reason string
+	// BadReasons counts the file's bad records by reason (incomplete, duplicate,
+	// non-session and the rest); nil when it has none.
+	BadReasons map[string]int
 }
 
 // GapKind says whether the market calendar explains a gap in a series.
@@ -144,6 +147,11 @@ type LoadResult struct {
 	// Data describes a trade-price series, from its files; nil for quote data and
 	// when no file was read. It is set on a failure after the files agreed.
 	Data *DataInfo
+	// FirstBar and LastBar are when the first and the last bar read in [From, To)
+	// open: the observed coverage, zero when no bar was read. They are the bars of
+	// the months that could be used (Loaded, and Bad when allowed), and are set on
+	// an ErrIncomplete failure too, when those bars are not returned.
+	FirstBar, LastBar time.Time
 }
 
 // IncompleteError is the ErrIncomplete error: the months or the gaps that stopped
@@ -253,12 +261,15 @@ func Load(ctx context.Context, req LoadRequest) (LoadResult, error) {
 			}
 		}
 	}
+	if len(bars) > 0 {
+		result.FirstBar, result.LastBar = bars[0].Time, bars[len(bars)-1].Time
+	}
 	if len(stopped) > 0 {
 		return result, &IncompleteError{Instrument: req.Instrument, Months: stopped}
 	}
 	gaps, err := interiorGaps(req.Source, req.Instrument, interval, result.Data != nil, bars)
 	if err != nil {
-		return LoadResult{Months: result.Months, Data: result.Data}, err
+		return LoadResult{Months: result.Months, Data: result.Data, FirstBar: result.FirstBar, LastBar: result.LastBar}, err
 	}
 	var unexplained []Gap
 	for _, g := range gaps {
@@ -280,6 +291,17 @@ func Load(ctx context.Context, req LoadRequest) (LoadResult, error) {
 	}
 	result.Series.Bars = bars
 	return result, nil
+}
+
+// FirstExpectedSession returns when the first US equity session whose daily bar
+// opens in [from, to) and is available at now opens, and false when the range
+// expects none: weekends and exchange closures are not sessions, and a session not
+// yet available is not expected (canonical.FirstUSEquitySessionIn). A trade-price
+// series observed with no bar in a range that expects one has no coverage there,
+// which Load does not judge: it judges only the gaps between bars.
+func FirstExpectedSession(from, to, now time.Time) (time.Time, bool, error) {
+	s, ok, err := canonical.FirstUSEquitySessionIn(from.UTC(), to.UTC(), now)
+	return s.Open, ok, err
 }
 
 // interiorGaps returns the gaps between bars, which are in ascending order, under
@@ -361,6 +383,12 @@ func loadMonth(ctx context.Context, req LoadRequest, interval canonical.Interval
 		return st, canonical.File{}, err
 	}
 	st.Good, st.Bad = len(f.Bars), len(f.Bad)
+	for _, b := range f.Bad {
+		if st.BadReasons == nil {
+			st.BadReasons = map[string]int{}
+		}
+		st.BadReasons[string(b.Reason)]++
+	}
 	if reason := staleReason(f.Meta); reason != "" {
 		st.State, st.Reason = Stale, reason
 		return st, f, nil

@@ -110,7 +110,11 @@ See [rest-api.md](rest-api.md#trade-price-data) for the `data` object. A strict 
 (`partial=false`) of a range that covers an unexplained gap fails: there is no row for
 that session, and it is not on a known-holes list until it is confirmed (ADR-095).
 
-`trader data status`, `verify` and `audit` cover OANDA data only.
+`trader data status --source stooq` and `trader data audit --source stooq` check a
+range: every month, the bar count, missing sessions on the US equity calendar,
+bad records by reason (a duplicate date among them), and the snapshot and adjustment
+the series was built from; see the [User's Guide](UsersGuide.md#stooq-daily-bars).
+`audit` has no raw cross-check for Stooq, and `trader data verify` covers OANDA only.
 
 ## Check against your own copy
 

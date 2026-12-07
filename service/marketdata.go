@@ -23,6 +23,7 @@ import (
 	"github.com/rustyeddy/trader/marketdata"
 	mdservice "github.com/rustyeddy/trader/marketdata/service"
 	"github.com/rustyeddy/trader/provider/oanda"
+	"github.com/rustyeddy/trader/provider/stooq"
 )
 
 // ErrPartitionsFailed reports that BuildCanonical finished but one or more
@@ -310,11 +311,20 @@ const (
 // could not be loaded as asked. Each failure is in its SeriesResult.
 var ErrNotLoadable = errors.New("service: series not loadable")
 
+// The sources whose canonical data LoadSeries reads: OANDA's quote bars and
+// Stooq's daily trade bars (ADR-095).
+const (
+	SourceOANDA = "oanda"
+	SourceStooq = stooq.Source
+)
+
 // LoadRequest is what one load asks for: every instrument's canonical bars at one
 // interval whose opening time is in [From, To). The values come from the
 // transport. By default a month that is missing or has bad records fails the
 // instrument; AllowMissing and AllowBad accept them. A stale month never loads.
 type LoadRequest struct {
+	// Source is SourceOANDA or SourceStooq; empty means SourceOANDA.
+	Source      string
 	Instruments []string
 	// Interval is the lower-case token, h1 or d1.
 	Interval     string
@@ -335,13 +345,41 @@ type SeriesResult struct {
 	// gaps, never the weekly close. Present when the months loaded, whether or not
 	// the gaps failed the load.
 	Gaps []Gap
+	// FirstBar and LastBar are when the first and last bar read in the range open,
+	// zero when none was: the observed coverage, set also when Err is (see
+	// marketdata/service.LoadResult).
+	FirstBar, LastBar time.Time
+	// Data describes a trade-price series (a Stooq one) from its files: the
+	// snapshot it was built from, its adjustment and its calendar. Nil for quote
+	// data and when no file was read.
+	Data *DataInfo
 	// Err is why the instrument could not be loaded: an incomplete range, a gap
 	// the calendar does not explain, or a failure to read.
 	Err error
 }
 
+// readableSource is the source a read of the instruments names (empty means
+// SourceOANDA), or why they cannot be read from it: a source other than SourceOANDA
+// and SourceStooq, or a Stooq series other than SPY and QQQ d1.
+func readableSource(source string, instruments []string, interval string) (string, error) {
+	if source == "" {
+		source = SourceOANDA
+	}
+	if source != SourceOANDA && source != SourceStooq {
+		return "", fmt.Errorf("source %q (%s or %s)", source, SourceOANDA, SourceStooq)
+	}
+	for _, symbol := range instruments {
+		if source == SourceStooq && !mdservice.SupportsSeries(source, symbol, interval) {
+			return "", fmt.Errorf("stooq has only SPY and QQQ d1, not %q %q", symbol, interval)
+		}
+	}
+	return source, nil
+}
+
 // LoadSeries loads the canonical series for req, one instrument at a time, from
-// the OANDA canonical files. An instrument that cannot be loaded as asked is
+// the source's canonical files. A Stooq series is judged on the US equity session
+// calendar, so weekends and exchange holidays are not gaps (see
+// marketdata/service.Load). An instrument that cannot be loaded as asked is
 // reported in its result and the rest carry on; at the end ErrNotLoadable is
 // returned if any failed. Cancellation stops the run at once and returns the
 // context's error. Nothing is written. log may be nil.
@@ -355,6 +393,10 @@ func LoadSeries(ctx context.Context, log *slog.Logger, req LoadRequest) ([]Serie
 	if !req.To.After(req.From) {
 		return nil, errors.New("load: --to must be after --from")
 	}
+	source, err := readableSource(req.Source, req.Instruments, req.Interval)
+	if err != nil {
+		return nil, fmt.Errorf("load: %w", err)
+	}
 	var results []SeriesResult
 	failed := 0
 	for _, symbol := range req.Instruments {
@@ -362,13 +404,14 @@ func LoadSeries(ctx context.Context, log *slog.Logger, req LoadRequest) ([]Serie
 			return results, err
 		}
 		got, err := mdservice.Load(ctx, mdservice.LoadRequest{
-			Source: "oanda", Instrument: symbol, Interval: req.Interval, From: req.From, To: req.To,
+			Source: source, Instrument: symbol, Interval: req.Interval, From: req.From, To: req.To,
 			AllowBad: req.AllowBad, AllowMissing: req.AllowMissing,
 		})
 		if cerr := ctx.Err(); cerr != nil {
 			return results, cerr
 		}
-		res := SeriesResult{Instrument: symbol, Series: got.Series, Months: got.Months, Gaps: got.Gaps, Err: err}
+		res := SeriesResult{Instrument: symbol, Series: got.Series, Months: got.Months, Gaps: got.Gaps, Data: got.Data,
+			FirstBar: got.FirstBar, LastBar: got.LastBar, Err: err}
 		if err != nil {
 			failed++
 			log.Warn("series not loaded", "symbol", symbol, "error", err)

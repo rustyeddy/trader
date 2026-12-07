@@ -273,6 +273,36 @@ func TestLatestUSEquitySession(t *testing.T) {
 	}
 }
 
+func TestFirstUSEquitySessionIn(t *testing.T) {
+	later := minute(2025, 1, 2, 0, 0)
+	tests := []struct {
+		name     string
+		from, to time.Time
+		now      time.Time
+		want     time.Time // the session's open; zero when none is expected
+	}{
+		{"a weekday range expects its first session", minute(2024, 11, 26, 0, 0), minute(2024, 11, 30, 0, 0), later, minute(2024, 11, 26, 14, 30)},
+		{"a session opening before from is not in the range", minute(2024, 11, 26, 15, 0), minute(2024, 11, 30, 0, 0), later, minute(2024, 11, 27, 14, 30)},
+		{"a range holding the open but ending before noon New York", minute(2024, 11, 26, 14, 0), minute(2024, 11, 26, 16, 0), later, minute(2024, 11, 26, 14, 30)},
+		{"a range ending one minute after the open", minute(2024, 11, 26, 14, 30), minute(2024, 11, 26, 14, 31), later, minute(2024, 11, 26, 14, 30)},
+		{"to is exclusive", minute(2024, 11, 26, 0, 0), minute(2024, 11, 26, 14, 30), later, time.Time{}},
+		{"Thanksgiving and a weekend expect none", minute(2024, 11, 28, 0, 0), minute(2024, 11, 29, 0, 0), later, time.Time{}},
+		{"a weekend expects none", minute(2024, 11, 30, 0, 0), minute(2024, 12, 2, 0, 0), later, time.Time{}},
+		{"a session not yet available is not expected", minute(2024, 11, 27, 0, 0), minute(2024, 11, 28, 0, 0), minute(2024, 11, 27, 20, 59), time.Time{}},
+		{"once available it is", minute(2024, 11, 27, 0, 0), minute(2024, 11, 28, 0, 0), minute(2024, 11, 27, 21, 0), minute(2024, 11, 27, 14, 30)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok, err := FirstUSEquitySessionIn(tc.from, tc.to, tc.now)
+			require.NoError(t, err)
+			assert.Equal(t, !tc.want.IsZero(), ok)
+			assert.Equal(t, tc.want, got.Open)
+		})
+	}
+	_, _, err := FirstUSEquitySessionIn(minute(2027, 1, 4, 0, 0), minute(2027, 1, 6, 0, 0), minute(2027, 2, 1, 0, 0))
+	assert.ErrorIs(t, err, ErrOutsideCalendar)
+}
+
 func TestLatestUSEquitySession_OutsideTheCalendar(t *testing.T) {
 	_, err := LatestUSEquitySession(minute(2027, 1, 5, 12, 0))
 	assert.ErrorIs(t, err, ErrOutsideCalendar)

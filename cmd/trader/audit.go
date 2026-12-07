@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -23,6 +24,7 @@ const (
 
 type auditFlags struct {
 	buildFlags
+	source                 string
 	allowBad, allowMissing bool
 	sample                 int
 	format                 string
@@ -37,20 +39,28 @@ func newAuditCmd(a *app) *cobra.Command {
 For each instrument it combines:
 
   months   loaded, bad, missing or stale (a file from another build)
-  gaps     bars missing inside the series against the FX calendar: weekends are not
-           reported, year-end holidays are known closures, anything else is
-           unexplained
-  raw      each canonical file against the raw partition it was built from (the
-           checks of trader data verify): raw rows accounted for, exact prices and
-           volume, bad-record reasons, the raw fingerprint and build, and canonical
-           validity (duplicate or out-of-order times, invalid OHLC)
+  coverage when the first and the last bar observed in the range open, or none;
+           shown also for a series that is not loadable, from its usable months
+  gaps     bars missing inside the series against the market calendar of its
+           source (see below)
+  raw      oanda only: each canonical file against the raw partition it was built
+           from (the checks of trader data verify): raw rows accounted for, exact
+           prices and volume, bad-record reasons, the raw fingerprint and build, and
+           canonical validity (duplicate or out-of-order times, invalid OHLC). A
+           stooq series has no raw partitions: the cross-check is skipped and the
+           report says so; its duplicate dates and other rejected rows are the bad
+           records of its months, counted by reason
+
+` + sourceHelp + `
 
 The command exits non-zero if the data is not sound: a stale month, a bad or
 missing month or an unexplained gap (unless --allow-bad / --allow-missing accept
-them, as they do for status), or a file that disagrees with its raw. --format json
+them, as they do for status), a Stooq series with no bar in a range that expects
+a trading session by now (unless --allow-missing; a range of only weekends and
+exchange holidays expects none), or a file that disagrees with its raw. --format json
 prints the whole report as one JSON object for tools; the default is text. --sample N
 limits the raw cross-check to N months per instrument; months and gaps always cover
-the whole range. h1 and d1 only; OANDA only. It reads only and needs no token or
+the whole range. h1 and d1 only. It reads only and needs no token or
 network. The data root is --data-root, then ` + envDataRoot + `, then marketdata.root in
 the config file, then the default ` + store.DefaultRoot + `.`,
 		Args: cobra.NoArgs,
@@ -61,8 +71,9 @@ the config file, then the default ` + store.DefaultRoot + `.`,
 	fl := cmd.Flags()
 	fl.StringVar(&f.config, "config", "", configFlagUsage)
 	fl.StringVar(&f.dataRoot, "data-root", "", "data root (default: "+envDataRoot+", then marketdata.root in the config file, then "+store.DefaultRoot+")")
-	fl.StringSliceVar(&f.instruments, "instrument", nil, "instrument, such as EURUSD; repeat or separate with commas (default: marketdata.instruments)")
-	fl.StringVar(&f.interval, "interval", "", "h1 or d1 (default: marketdata.interval)")
+	fl.StringVar(&f.source, "source", service.SourceOANDA, sourceFlagUsage)
+	fl.StringSliceVar(&f.instruments, "instrument", nil, "instrument, such as EURUSD or SPY; repeat or separate with commas (default for oanda: marketdata.instruments)")
+	fl.StringVar(&f.interval, "interval", "", "h1 or d1 (default: marketdata.interval for oanda, d1 for stooq)")
 	fl.StringVar(&f.from, "from", "", "first instant, UTC: YYYY-MM-DD or RFC 3339 (required)")
 	fl.StringVar(&f.to, "to", "", "end of the range, exclusive, UTC: YYYY-MM-DD or RFC 3339 (required)")
 	fl.BoolVar(&f.allowBad, "allow-bad", false, "accept months that have bad records")
@@ -75,17 +86,17 @@ the config file, then the default ` + store.DefaultRoot + `.`,
 // runAudit resolves the options and hands the request to the application service,
 // then formats the report. Transport only: no provider and no domain package.
 func (a *app) runAudit(cmd *cobra.Command, f auditFlags) error {
-	if f.format != formatText && f.format != formatJSON {
-		return fmt.Errorf("--format %q: want %s or %s", f.format, formatText, formatJSON)
+	if err := checkFormat(f.format); err != nil {
+		return err
 	}
-	opts, err := a.resolveRange(cmd, f.buildFlags)
+	opts, err := a.resolveSourceRange(cmd, f.buildFlags, f.source)
 	if err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 	defer stop()
 
-	req := service.AuditRequest{Instruments: opts.symbols, Interval: opts.interval, From: opts.from, To: opts.to,
+	req := service.AuditRequest{Source: f.source, Instruments: opts.symbols, Interval: opts.interval, From: opts.from, To: opts.to,
 		AllowBad: f.allowBad, AllowMissing: f.allowMissing, Sample: f.sample}
 	report, err := service.Audit(ctx, logging.WithComponent(slog.Default(), logging.ComponentMarketData), req)
 	if err != nil && !errors.Is(err, service.ErrAuditFailed) {
@@ -93,12 +104,7 @@ func (a *app) runAudit(cmd *cobra.Command, f auditFlags) error {
 	}
 	out := cmd.OutOrStdout()
 	if f.format == formatJSON {
-		enc := json.NewEncoder(out)
-		enc.SetIndent("", "  ")
-		if werr := enc.Encode(report); werr != nil {
-			return errors.Join(err, fmt.Errorf("write report: %w", werr))
-		}
-		return err
+		return errors.Join(err, writeJSON(out, report, "write report"))
 	}
 	var writeErr error // the first failure to write the report
 	say := func(format string, args ...any) {
@@ -113,13 +119,16 @@ func (a *app) runAudit(cmd *cobra.Command, f auditFlags) error {
 func writeAuditText(say func(string, ...any), r service.AuditReport) {
 	for _, ia := range r.Instruments {
 		say("%s\n", ia.Instrument)
+		if ia.Data != nil {
+			say("  data: %s\n", dataText(*ia.Data))
+		}
 		for _, m := range ia.Months {
 			line := fmt.Sprintf("  %04d-%02d: %s", m.Year, m.Month, m.State)
 			switch m.State {
 			case "loaded":
 				line += fmt.Sprintf(", good %d", m.Good)
 			case "bad":
-				line += fmt.Sprintf(", good %d, bad %d", m.Good, m.Bad)
+				line += fmt.Sprintf(", good %d, bad %d%s", m.Good, m.Bad, badReasonsText(m.BadReasons))
 			case "stale":
 				line += ": " + m.Reason
 			}
@@ -153,6 +162,7 @@ func writeAuditText(say func(string, ...any), r service.AuditReport) {
 				}
 			}
 		}
+		say("  %s\n", coverageText(ia.SeriesStatus, time.RFC3339))
 		if ia.LoadError != "" {
 			say("  not loadable: %s\n", ia.LoadError)
 		}
@@ -162,12 +172,33 @@ func writeAuditText(say func(string, ...any), r service.AuditReport) {
 	say("total: months %d (loaded %d, bad %d, missing %d, stale %d); bars %d; gaps %d unexplained, %d known closures, %d known holes; raw verified %d, failed %d, unverifiable %d, no raw %d, no canonical %d, findings %d\n",
 		s.Months, s.MonthsLoaded, s.MonthsBad, s.MonthsMissing, s.MonthsStale, s.Bars, s.GapsUnexplained, s.GapsClosure, s.GapsKnownHole,
 		s.RawVerified, s.RawFailed, s.RawUnverifiable, s.RawNoRaw, s.RawNoCanonical, s.RawFindings)
-	if r.Sample > 0 {
+	if r.RawSkipped != "" {
+		say("note: no raw cross-check: %s\n", r.RawSkipped)
+	}
+	if r.Sample > 0 && r.RawSkipped == "" {
 		// Months and gaps were checked over the whole range; the raw cross-check
 		// only over a sample, so an OK certifies only that part.
 		say("note: sampled: the raw cross-check covered %d of %d months\n", s.RawChecked, s.Months)
 	}
 	say("audit: %s\n", okText(r.OK))
+}
+
+// checkFormat refuses an output format other than text and json.
+func checkFormat(format string) error {
+	if format != formatText && format != formatJSON {
+		return fmt.Errorf("--format %q: want %s or %s", format, formatText, formatJSON)
+	}
+	return nil
+}
+
+// writeJSON writes v as one indented JSON object; a failure is named by what.
+func writeJSON(w io.Writer, v any, what string) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(v); err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	return nil
 }
 
 func okText(ok bool) string {

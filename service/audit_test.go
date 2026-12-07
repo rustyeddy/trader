@@ -35,7 +35,7 @@ func TestAudit_SoundDataPassesAndIsCounted(t *testing.T) {
 	assert.Equal(t, "loaded", ia.Months[0].State)
 	require.Len(t, ia.Raw, 1)
 	assert.Equal(t, "verified", ia.Raw[0].State)
-	assert.Equal(t, AuditSummary{Months: 1, MonthsLoaded: 1, Bars: 5, RawVerified: 1, RawChecked: 1}, got.Summary)
+	assert.Equal(t, AuditSummary{StatusSummary: StatusSummary{Months: 1, MonthsLoaded: 1, Bars: 5}, RawVerified: 1, RawChecked: 1}, got.Summary)
 }
 
 func TestAudit_AnUnexplainedGapFailsUnlessAllowedAndIsStillReported(t *testing.T) {
@@ -171,6 +171,94 @@ func TestAudit_TheReportIsMachineReadable(t *testing.T) {
 	assert.Equal(t, "EURUSD", inst["instrument"])
 	assert.Equal(t, []any{}, inst["gaps"], "an empty list, never null")
 	assert.Contains(t, back["summary"], "months_loaded")
+	assert.NotContains(t, back, "raw_skipped", "an OANDA audit cross-checks raw")
+	assert.NotContains(t, inst, "data", "quote data has no data description")
+}
+
+func TestAudit_AStooqSeriesIsJudgedOnTheEquityCalendarAndSkipsTheRawCrossCheck(t *testing.T) {
+	storetest.Root(t)
+	fingerprint := buildSPY(t, stooqRow("20240328", "10"), stooqRow("20240401", "20"))
+	req := AuditRequest{Source: SourceStooq, Instruments: []string{"SPY"}, Interval: "d1", From: utc(2024, 3, 1, 0), To: utc(2024, 5, 1, 0), Sample: 1}
+
+	got, err := Audit(context.Background(), nil, req)
+
+	require.NoError(t, err)
+	assert.True(t, got.OK)
+	assert.Equal(t, SourceStooq, got.Source)
+	assert.Contains(t, got.RawSkipped, "no raw partitions")
+	require.Len(t, got.Instruments, 1)
+	spy := got.Instruments[0]
+	assert.True(t, spy.OK)
+	assert.Empty(t, spy.Gaps, "Good Friday and the weekend are closures")
+	assert.Equal(t, []AuditPartition{}, spy.Raw)
+	require.NotNil(t, spy.Data)
+	assert.Equal(t, fingerprint, spy.Data.SnapshotFingerprint)
+	assert.Equal(t, "total-return", spy.Data.Adjustment)
+	assert.Equal(t, AuditSummary{StatusSummary: StatusSummary{Months: 2, MonthsLoaded: 2, Bars: 2}}, got.Summary,
+		"nothing is cross-checked against raw")
+}
+
+func TestAudit_AStooqSeriesWithAMissingSessionOrADuplicateDateFails(t *testing.T) {
+	for name, rows := range map[string]string{
+		"missing session": stooqRow("20240326", "10") + stooqRow("20240328", "20"),
+		"duplicate date":  stooqRow("20240328", "10") + stooqRow("20240328", "20"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			storetest.Root(t)
+			buildSPY(t, rows)
+			req := AuditRequest{Source: SourceStooq, Instruments: []string{"SPY"}, Interval: "d1", From: utc(2024, 3, 1, 0), To: utc(2024, 4, 1, 0)}
+
+			got, err := Audit(context.Background(), nil, req)
+
+			require.ErrorIs(t, err, ErrAuditFailed)
+			assert.False(t, got.Instruments[0].OK)
+			assert.Equal(t, 1, got.Summary.InstrumentsFailing)
+			assert.Equal(t, 1, got.Summary.GapsUnexplained+got.Summary.MonthsBad, "the gap or the bad month is what failed it")
+		})
+	}
+}
+
+func TestAudit_AStrictStooqAuditFailsWhenTheRangeExpectsASessionAndHasNoBars(t *testing.T) {
+	storetest.Root(t)
+	buildSPY(t, septemberSPY...) // ends on September 10, inside a loaded month
+	req := AuditRequest{Source: SourceStooq, Instruments: []string{"SPY"}, Interval: "d1", From: utc(2026, 9, 14, 0), To: utc(2026, 9, 18, 0)}
+
+	got, err := Audit(context.Background(), nil, req)
+
+	require.ErrorIs(t, err, ErrAuditFailed)
+	assert.False(t, got.OK)
+	spy := got.Instruments[0]
+	assert.False(t, spy.OK)
+	assert.Nil(t, spy.FirstBar, "the coverage stays empty")
+	assert.Nil(t, spy.LastBar)
+	assert.Contains(t, spy.LoadError, "2026-09-14T13:30:00Z", "the first expected session is named")
+	assert.Equal(t, 1, got.Summary.InstrumentsFailing)
+
+	// A short window holding the 13:30Z open and ending before noon New York.
+	short := req
+	short.From, short.To = utc(2026, 9, 14, 13), utc(2026, 9, 14, 15)
+	got, err = Audit(context.Background(), nil, short)
+	require.ErrorIs(t, err, ErrAuditFailed, "the session opening inside a short window is expected too")
+	assert.Contains(t, got.Instruments[0].LoadError, "2026-09-14T13:30:00Z")
+
+	req.AllowMissing = true
+	allowed, err := Audit(context.Background(), nil, req)
+	require.NoError(t, err, "missing data the request allows is not a failure")
+	assert.True(t, allowed.OK)
+}
+
+func TestAudit_ARangeOfOnlyAWeekendAndAHolidayExpectsNoSession(t *testing.T) {
+	storetest.Root(t)
+	buildSPY(t, septemberSPY...)
+	// Saturday the 5th to Labor Day the 7th: the market is closed throughout.
+	req := AuditRequest{Source: SourceStooq, Instruments: []string{"SPY"}, Interval: "d1", From: utc(2026, 9, 5, 0), To: utc(2026, 9, 8, 0)}
+
+	got, err := Audit(context.Background(), nil, req)
+
+	require.NoError(t, err)
+	assert.True(t, got.OK)
+	assert.Nil(t, got.Instruments[0].FirstBar)
+	assert.Empty(t, got.Instruments[0].LoadError)
 }
 
 func TestAudit_RefusesWhatItCannotRun(t *testing.T) {
@@ -186,11 +274,19 @@ func TestAudit_RefusesWhatItCannotRun(t *testing.T) {
 	_, errReversed := Audit(context.Background(), nil, reversed)
 	_, errNegative := Audit(context.Background(), nil, negative)
 	_, errCancelled := Audit(cancelled, nil, auditReq("EURUSD"))
+	otherSource := auditReq("EURUSD")
+	otherSource.Source = "alpaca"
+	_, errSource := Audit(context.Background(), nil, otherSource)
+	notStooq := auditReq("EURUSD")
+	notStooq.Source = SourceStooq
+	_, errNotStooq := Audit(context.Background(), nil, notStooq)
 
 	assert.Error(t, noInstrument)
 	assert.Error(t, errReversed)
 	assert.Error(t, errNegative)
 	assert.ErrorIs(t, errCancelled, context.Canceled)
+	assert.ErrorContains(t, errSource, `source "alpaca"`)
+	assert.ErrorContains(t, errNotStooq, "stooq has only SPY and QQQ d1")
 }
 
 func TestAudit_ACanonicalMonthWhoseRawIsGoneCannotBeCertified(t *testing.T) {
