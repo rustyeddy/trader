@@ -10,11 +10,12 @@ import (
 	"github.com/rustyeddy/trader/num"
 )
 
-// errUnsupportedInstrument reports a catalog entry the engine cannot value yet:
-// a kind other than a currency pair, a settlement currency different from the
-// quote currency, or a contract multiplier other than 1 (ADR-088). An account
-// values only a pair quoted in its own currency or, converting at the pair's own
-// quotes, one whose base is its currency (ADR-096); account.size refuses others.
+// errUnsupportedInstrument reports a catalog entry the engine cannot value yet: a
+// kind other than a currency pair, an equity or an ETF; a pair whose settlement
+// currency is not its quote currency; or a contract multiplier other than 1
+// (ADR-088, ADR-098). An account values only a market priced in its own currency
+// or, converting at the pair's own quotes, a pair whose base is its currency
+// (ADR-096); account.size refuses others.
 var errUnsupportedInstrument = errors.New("instrument not supported")
 
 // errNotTradable reports an order for a market whose listing is not tradable.
@@ -35,8 +36,14 @@ type tradingRules struct {
 	// entryBuffer is how far past its sizing price a market or stop entry may
 	// fill, as a price distance: the account sizes its risk over the stop distance
 	// plus this, and a worse fill is rejected. Zero is a deliberate setting that
-	// allows no adverse move. Nil is unset, and such entries are refused.
+	// allows no adverse move. Nil is unset, and such entries are refused, unless
+	// entryBufferRate is set.
 	entryBuffer *num.Price
+	// entryBufferRate is the entry buffer as a fraction of the sizing price, for a
+	// market whose prices are scaled by an adjustment (ADR-098): the buffer of an
+	// entry is its price times this, rounded up to the tick. A market sets at most
+	// one of entryBuffer and entryBufferRate.
+	entryBufferRate *num.Rate
 	// unbounded bypasses the price bound: entries are sized on the stop distance
 	// alone and fill at any price. It exists for the engine's own tests; no market
 	// a run trades sets it.
@@ -68,8 +75,8 @@ type market struct {
 	listing    instr.Listing
 	rules      tradingRules
 
-	base     num.Currency // the currency one unit is an amount of
-	quote    num.Currency // the currency prices and profit are denominated in
+	base     num.Currency // the currency one unit is an amount of; none for an equity or an ETF
+	quote    num.Currency // the currency prices and profit are denominated in: an equity's settlement currency
 	tick     num.Price    // from the listing's Spec
 	unitStep num.Quantity // from the listing's Spec
 }
@@ -80,6 +87,11 @@ type market struct {
 type catalog struct {
 	byKey    map[string]*market
 	bySymbol map[string]*market // engine key or the listing's provider symbol
+
+	// researchOnly, when not empty, is why a run on these markets is not evidence
+	// of executable performance (ADR-095): the Evidence reasons every such run
+	// records. Only a catalog built for such data sets it.
+	researchOnly []string
 }
 
 // newCatalog validates the entries and returns the catalog, or an error if any
@@ -124,16 +136,22 @@ func newMarket(e marketConfig) (*market, error) {
 		return nil, fmt.Errorf("%w: %q lists %s, not its instrument %s", errCatalog, e.key, e.listing.InstrumentID(), id)
 	}
 
-	// The supported valuation contract (ADR-088): a currency pair settling in
-	// its quote currency, with a multiplier of 1.
-	quote, ok := e.instrument.Quote()
-	base, _ := e.instrument.Base() // a pair has both
+	// The supported valuation contract (ADR-088, ADR-098): a currency pair
+	// settling in its quote currency, or an equity or an ETF priced in its
+	// settlement currency, with a multiplier of 1.
 	spec := e.listing.Spec()
-	if !ok {
-		return nil, fmt.Errorf("%w: %q is a %s; only currency pairs are valued", errUnsupportedInstrument, e.key, e.instrument.Kind())
-	}
-	if !spec.SettlementCurrency().Equal(quote) {
-		return nil, fmt.Errorf("%w: %q settles in %s, not its quote currency %s", errUnsupportedInstrument, e.key, spec.SettlementCurrency(), quote)
+	var base, quote num.Currency
+	switch k := e.instrument.Kind(); k {
+	case instr.KindCurrencyPair:
+		base, _ = e.instrument.Base() // a pair has both
+		quote, _ = e.instrument.Quote()
+		if !spec.SettlementCurrency().Equal(quote) {
+			return nil, fmt.Errorf("%w: %q settles in %s, not its quote currency %s", errUnsupportedInstrument, e.key, spec.SettlementCurrency(), quote)
+		}
+	case instr.KindEquity, instr.KindETF:
+		quote = spec.SettlementCurrency() // a share has no base currency
+	default:
+		return nil, fmt.Errorf("%w: %q is a %s; only currency pairs, equities and ETFs are valued", errUnsupportedInstrument, e.key, k)
 	}
 	if spec.Multiplier().Cmp(rateOne) != 0 {
 		return nil, fmt.Errorf("%w: %q has a contract multiplier of %s; only 1 is valued", errUnsupportedInstrument, e.key, spec.Multiplier())
@@ -145,6 +163,17 @@ func newMarket(e marketConfig) (*market, error) {
 	}
 	if !r.maxUnits.IsZero() && r.minUnits.Cmp(r.maxUnits) > 0 {
 		return nil, fmt.Errorf("%w: %q has a minimum of %s above its maximum of %s", errCatalog, e.key, r.minUnits, r.maxUnits)
+	}
+	if r.entryBuffer != nil && r.entryBufferRate != nil {
+		return nil, fmt.Errorf("%w: %q has an entry buffer both as a price and as a rate", errCatalog, e.key)
+	}
+	if b := r.entryBufferRate; b != nil {
+		if r.unbounded {
+			return nil, fmt.Errorf("%w: %q has an entry buffer and bypasses the price bound", errCatalog, e.key)
+		}
+		if b.Sign() < 0 || b.Cmp(rateOne) >= 0 {
+			return nil, fmt.Errorf("%w: %q has an entry buffer rate of %s, not in [0, 1)", errCatalog, e.key, b)
+		}
 	}
 	if b := r.entryBuffer; b != nil {
 		if r.unbounded {
@@ -173,6 +202,12 @@ func newMarket(e marketConfig) (*market, error) {
 		key: e.key, instrument: e.instrument, listing: e.listing, rules: r,
 		base: base, quote: quote, tick: spec.TickSize(), unitStep: spec.QuantityIncrement(),
 	}, nil
+}
+
+// isEquity reports whether m is an equity or an ETF: a share, not a currency pair.
+func (m *market) isEquity() bool {
+	k := m.instrument.Kind()
+	return k == instr.KindEquity || k == instr.KindETF
 }
 
 // minUnits is the smallest size an open in m may have: the configured minimum,
@@ -229,9 +264,9 @@ func (m *market) checkStopless(o *order) error {
 	if !o.stopless() {
 		return nil
 	}
-	if k := m.instrument.Kind(); k != instr.KindEquity && k != instr.KindETF {
+	if !m.isEquity() {
 		return fmt.Errorf("%w: %s is a %s; only an equity or an ETF may be opened without a stop",
-			errInvalidOrder, m.key, k)
+			errInvalidOrder, m.key, m.instrument.Kind())
 	}
 	if ok, err := o.quantity.DivisibleBy(m.unitStep); err != nil || !ok {
 		return fmt.Errorf("%w: quantity %s is not a multiple of %s's unit step %s", errInvalidOrder, o.quantity, m.key, m.unitStep)
@@ -407,4 +442,61 @@ func defaultCatalog() (*catalog, error) {
 	jpyAllowance := num.MustParsePrice("0.10")
 	jpy.rules.stopSpreadAllowance = &jpyAllowance
 	return newCatalog(eur, gbp, aud, nzd, cad, chf, jpy)
+}
+
+// sourceStooq is the source whose bars the engine trades on stooqCatalog. Which
+// markets a run trades is chosen by the source of its bars
+// (marketdata.Series.Source): SPY is in the catalog only of a Stooq run, so the
+// settings an FX run records do not change (ADR-095). Which sources a run may name
+// is the application's to check, not the engine's.
+const sourceStooq = "stooq"
+
+// catalogFor is the catalog of a run on bars from source: stooqCatalog for
+// Stooq, and defaultCatalog, the FX markets, for any other source.
+func catalogFor(source string) (*catalog, error) {
+	if source == sourceStooq {
+		return stooqCatalog()
+	}
+	return defaultCatalog()
+}
+
+// spyEntryBufferRate is SPY's entry buffer as a fraction of its sizing price
+// (ADR-098, Proposed): 2%, the smallest whole percent that covers 99% of the
+// next-session opens of the Stooq SPY series, 2005-02-25 to 2026-09-10, on the
+// side a long buys (99.06%; 1%: 95.40%). A rate, not a price, because the
+// dividend adjustment scales every earlier price: a rate admits the same
+// entries whatever the adjustment factor, and a price distance would not.
+var spyEntryBufferRate = num.MustParseRate("0.02")
+
+// stooqCatalog is the market of a run on Stooq's daily trade bars (ADR-095,
+// ADR-098), and every run on it is research-only: SPY, an ETF listed on NYSE Arca, settling in USD with a multiplier of 1.
+// Its tick is 0.00000001, the scale of the canonical prices, so adjusted prices
+// are never rounded; it trades whole shares, at least one; its margin rate is 1,
+// a cash account with no leverage; and its entry buffer is spyEntryBufferRate.
+// QQQ, which Stooq also serves, has no market yet.
+func stooqCatalog() (*catalog, error) {
+	ins, err := instr.NewETF("ARCX", "SPY")
+	if err != nil {
+		return nil, err
+	}
+	spec, err := instr.NewSpec(num.MustParsePrice("0.00000001"), oneUnit, rateOne, usdCurrency)
+	if err != nil {
+		return nil, err
+	}
+	listing, err := instr.NewListing(instr.ListingParams{
+		Instrument: ins, Provider: "SIM", Venue: "ARCX", Symbol: "SPY", Spec: spec, Tradable: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	buffer := spyEntryBufferRate
+	c, err := newCatalog(marketConfig{key: "SPY", instrument: ins, listing: listing,
+		rules: tradingRules{marginRate: rateOne, minUnits: oneUnit, entryBufferRate: &buffer}})
+	if err != nil {
+		return nil, err
+	}
+	// Stooq's daily prices are dividend-adjusted trade prices (ADR-073, ADR-095),
+	// and no commission, spread or slippage is charged on them.
+	c.researchOnly = []string{ReasonAdjustedPrices, ReasonNoQuotes, ReasonCostsNone}
+	return c, nil
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -829,4 +830,184 @@ func TestRunSeriesWith_AUSDBaseRunIsInUSDAndReproducibleFromItsJournal(t *testin
 	for _, field := range []string{"risk_rate", "spread_allowance", "pnl_quote", `"pnl"`, "conversion_"} {
 		assert.NotContains(t, eurJournal.String(), field, "a market in the account currency converts nothing")
 	}
+}
+
+// spyDays is a Stooq SPY daily series (ADR-095) of trade bars only, one per
+// weekday from Monday 4 March 2024: each opens at 09:30 New York (14:30 UTC) and is
+// available at the 16:00 close (21:00 UTC). Each day is open, high, low, close.
+func spyDays(days ...[4]string) marketdata.Series {
+	s := marketdata.Series{Source: "stooq", Instrument: "SPY", Interval: "d1"}
+	day := time.Date(2024, 3, 4, 14, 30, 0, 0, time.UTC)
+	for _, d := range days {
+		for day.Weekday() == time.Saturday || day.Weekday() == time.Sunday {
+			day = day.AddDate(0, 0, 1)
+		}
+		s.Bars = append(s.Bars, marketdata.Bar{Instrument: "SPY", Time: day, AvailableAt: day.Add(6*time.Hour + 30*time.Minute),
+			Trade: marketdata.OHLC{Open: num.MustParsePrice(d[0]), High: num.MustParsePrice(d[1]),
+				Low: num.MustParsePrice(d[2]), Close: num.MustParsePrice(d[3])}, Volume: 1000})
+		day = day.AddDate(0, 0, 1)
+	}
+	return s
+}
+
+// spyScenario is the fixed-data SPY scenario (#736): EMAX's first signal is short
+// and is refused; its long, decided at the 13 March close of 104, fills at the
+// next session's open, 104.5, on the trade series; the 18 March open gaps below its
+// stop, 102.96, and the stop fills at that open, 101; the next short is refused;
+// the next long, decided at the 22 March close of 110.5, would fill at the 25 March
+// open of 113, past its 2% bound of 112.71, and is rejected.
+var spyScenario = spyDays(
+	[4]string{"100", "100.5", "99.5", "100"},    // Mon 4 March
+	[4]string{"100", "100.2", "98.8", "99"},     // Tue 5
+	[4]string{"99", "99.1", "97.9", "98"},       // Wed 6
+	[4]string{"98", "98.1", "96.9", "97"},       // Thu 7: short, refused
+	[4]string{"97", "97.1", "95.9", "96"},       // Fri 8
+	[4]string{"96.5", "98.2", "96.4", "98"},     // Mon 11
+	[4]string{"98.5", "101.2", "98.4", "101"},   // Tue 12
+	[4]string{"101.5", "104.2", "101.4", "104"}, // Wed 13: long decided at 104
+	[4]string{"104.5", "106.2", "104.4", "106"}, // Thu 14: fills at the open, 104.5
+	[4]string{"105", "107.2", "104.9", "107"},   // Fri 15: the stop holds
+	[4]string{"101", "101.5", "99", "100"},      // Mon 18: gaps through the stop, filled at 101
+	[4]string{"100", "100.5", "99", "99.5"},     // Tue 19: short, refused
+	[4]string{"99.5", "101.2", "99.4", "101"},   // Wed 20
+	[4]string{"101", "103.2", "100.9", "103"},   // Thu 21
+	[4]string{"110", "111", "109", "110.5"},     // Fri 22: long decided at 110.5, bound 112.71
+	[4]string{"113", "114", "112", "113.5"},     // Mon 25: opens past the bound, rejected
+	[4]string{"113.5", "114", "113", "113.8"},   // Tue 26
+)
+
+// runSPYScenario runs spyScenario, accepted as research-only, and returns its
+// result, its journal and its account journal.
+func runSPYScenario(t *testing.T) (*Result, string, string) {
+	t.Helper()
+	var journal, account bytes.Buffer
+	res, err := RunSeriesWith(context.Background(), RunOptions{Journal: &journal, Account: &account, ResearchOnly: true},
+		"spy", time.Time{}, spyScenario)
+	require.NoError(t, err)
+	return res, journal.String(), account.String()
+}
+
+func TestRunSeriesWith_SPYTradeBarsScenario(t *testing.T) {
+	captureLogs(t)
+	res, journal, _ := runSPYScenario(t)
+
+	var out bytes.Buffer
+	require.NoError(t, res.Write(&out))
+	assert.Equal(t, `spy: 17 bars
+  orders: submitted 3, filled 2, rejected 3, cancelled 0, pending 0
+  trades: closed 1, wins 0, losses 1, break-even 0
+  money: realized -$112.00, unrealized $0.00, balance $9888.00, equity $9888.00
+  open: none
+  evidence: research-only (adjusted-prices, no-quotes, costs-none)
+`, out.String())
+
+	lines := journalLines(t, journal)
+	byOrder := func(order int, state string) map[string]any {
+		t.Helper()
+		for _, l := range lines {
+			if l["order"] == float64(order) && l["state"] == state {
+				return l
+			}
+		}
+		t.Fatalf("no %s line for order %d", state, order)
+		return nil
+	}
+	// The first short is refused before it is sized: no share is sold short.
+	assert.Equal(t, "short sale of a share: SPY", byOrder(1, "rejected")["reason"])
+	assert.Equal(t, "2024-03-07T14:30:00Z", byOrder(1, "requested")["time"])
+	// The long is sized at its decision close, 104: a 1.04 stop distance (1%) and a
+	// 2.08 entry buffer (2% of 104), so 100 of risk / 3.12 = 32 whole shares.
+	sized := byOrder(2, "sized")
+	assert.Equal(t, "32", sized["units"])
+	assert.Equal(t, "risk", sized["binding_limit"])
+	assert.Equal(t, "2.08", sized["entry_buffer"])
+	assert.Equal(t, "106.08", sized["price_bound"])
+	assert.Equal(t, map[string]any{"amount": "33.28", "currency": "USD"}, sized["planned_risk"])
+	assert.Equal(t, map[string]any{"amount": "99.84", "currency": "USD"}, sized["risk_at_bound"])
+	// It fills at the next session's open on the trade series, with no spread.
+	fill := byOrder(2, "filled")
+	assert.Equal(t, "2024-03-14T14:30:00Z", fill["time"])
+	assert.Equal(t, "104.5", fill["fill_price"])
+	assert.Equal(t, "trade", fill["price_basis"])
+	assert.NotContains(t, fill, "spread", "a trade bar has no spread")
+	// The stop, 104 less 1.04, is gapped through: it fills at the open, 101.
+	assert.Equal(t, "102.96", byOrder(3, "requested")["price"])
+	stop := byOrder(3, "filled")
+	assert.Equal(t, "2024-03-18T14:30:00Z", stop["time"])
+	assert.Equal(t, "101", stop["fill_price"])
+	assert.Equal(t, "trade", stop["price_basis"])
+	assert.Equal(t, map[string]any{"amount": "78.72", "currency": "USD"}, stop["excess_loss"], "32 x (104.5 - 101) = 112, less 33.28 planned")
+	assert.Equal(t, "short sale of a share: SPY", byOrder(4, "rejected")["reason"])
+	// The last long would open past its bound, 110.5 + 2.21, and is rejected.
+	assert.Equal(t, "112.71", byOrder(5, "sized")["price_bound"])
+	assert.Equal(t, "fill price outside the entry bound: SPY would fill at 113, the bound is 112.71", byOrder(5, "rejected")["reason"])
+
+	s := res.Summary()
+	assert.Equal(t, &Evidence{Class: EvidenceResearchOnly, Reasons: []string{"adjusted-prices", "no-quotes", "costs-none"}}, s.Evidence)
+	assert.Equal(t, 1, s.Orders.OutsideBound)
+	assert.Equal(t, []PriceSeries{{Instrument: "SPY", Bars: 17, QuotedBars: 0}}, s.PriceSeries)
+	// Equity peaked at 10080 (32 x (107 - 104.5)) on 15 March and fell to 9888.
+	require.NotNil(t, s.MaxDrawdown)
+	assert.Equal(t, num.MustParseMoney("192", usdCurrency), s.MaxDrawdown.Amount)
+	assert.Equal(t, num.MustParseRate("1.9047619"), s.MaxDrawdown.Pct)
+	assert.Equal(t, num.MustParseRate("-1.12"), s.NetReturnPct)
+	require.Len(t, s.Settings.Instruments, 1)
+	spy := s.Settings.Instruments[0]
+	assert.Equal(t, "SPY", spy.Instrument)
+	assert.Equal(t, rateOne, spy.MarginRate)
+	assert.Equal(t, num.MustParseRate("0.02"), *spy.EntryBufferRate)
+	assert.Nil(t, spy.EntryBuffer)
+	assert.Equal(t, ConversionNone, spy.Conversion)
+}
+
+// The same frozen bars give the same run, byte for byte: the journal, the account
+// journal and the summary. Nothing in them is wall-clock time.
+func TestRunSeriesWith_SPYTradeBarsScenarioIsDeterministic(t *testing.T) {
+	captureLogs(t)
+	first, journal1, account1 := runSPYScenario(t)
+	second, journal2, account2 := runSPYScenario(t)
+
+	assert.Equal(t, journal1, journal2)
+	assert.Equal(t, account1, account2)
+	assert.Equal(t, first.Summary(), second.Summary())
+}
+
+func TestRunSeriesWith_AStooqRunMustBeAcceptedAsResearchOnly(t *testing.T) {
+	captureLogs(t)
+	var journal bytes.Buffer
+
+	_, err := RunSeriesWith(context.Background(), RunOptions{Journal: &journal}, "spy", time.Time{}, spyScenario)
+
+	require.ErrorIs(t, err, ErrResearchOnly)
+	assert.Contains(t, err.Error(), "adjusted-prices, no-quotes, costs-none")
+	assert.Empty(t, journal.String(), "nothing is traded")
+}
+
+func TestRunSeriesWith_TheSourceChoosesTheMarkets(t *testing.T) {
+	captureLogs(t)
+	fx := spyScenario
+	fx.Source = "oanda"
+	_, err := RunSeriesWith(context.Background(), RunOptions{ResearchOnly: true}, "spy", time.Time{}, fx)
+	require.ErrorIs(t, err, errUnknownInstrument, "SPY is not an FX market")
+
+	eur := wave("EURUSD", 1, upThenDown...)
+	eur.Source = "stooq"
+	_, err = RunSeriesWith(context.Background(), RunOptions{ResearchOnly: true}, "eur", time.Time{}, eur)
+	require.ErrorIs(t, err, errUnknownInstrument, "a Stooq run has SPY alone")
+
+	eur.Source = "oanda"
+	_, err = RunSeriesWith(context.Background(), RunOptions{ResearchOnly: true}, "mixed", time.Time{}, eur, spyScenario)
+	require.ErrorContains(t, err, "a run trades one source")
+}
+
+// journalLines decodes a journal, one JSON object per line.
+func journalLines(t *testing.T, journal string) []map[string]any {
+	t.Helper()
+	var lines []map[string]any
+	for _, l := range strings.Split(strings.TrimSpace(journal), "\n") {
+		var m map[string]any
+		require.NoError(t, json.Unmarshal([]byte(l), &m))
+		lines = append(lines, m)
+	}
+	return lines
 }

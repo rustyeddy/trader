@@ -554,14 +554,14 @@ func TestRunBacktest_NothingRunsWithoutSomewhereToRecordIt(t *testing.T) {
 		assert.ErrorContains(t, err, "results root")
 	})
 	t.Run("an unsupported source is refused before a run exists", func(t *testing.T) {
-		// stooq is a source Trader reads but cannot backtest yet (#736); the others
-		// are not sources at all, or not spelled as Trader spells them.
-		for _, source := range []string{"stooq", "alpaca", "nosuch", "OANDA", " oanda"} {
+		// stooq is now a source a backtest can trade (#736); these are not
+		// sources Trader can backtest, or not spelled as Trader spells them.
+		for _, source := range []string{"alpaca", "nosuch", "OANDA", " oanda", "Stooq"} {
 			req := backtestReq(t, "EURUSD")
 			req.Source = source
 			run, err := RunBacktest(context.Background(), nil, req)
 			assert.Nil(t, run, source)
-			assert.ErrorContains(t, err, fmt.Sprintf("source %q is not supported (supported: oanda)", source))
+			assert.ErrorContains(t, err, fmt.Sprintf("source %q is not supported (supported: oanda, stooq)", source))
 			entries, rerr := os.ReadDir(req.ResultsRoot)
 			require.NoError(t, rerr)
 			assert.Empty(t, entries, "no run, so no directory: %q", source)
@@ -570,14 +570,14 @@ func TestRunBacktest_NothingRunsWithoutSomewhereToRecordIt(t *testing.T) {
 }
 
 func TestBacktestSource(t *testing.T) {
-	for in, want := range map[string]string{"": SourceOANDA, SourceOANDA: SourceOANDA} {
+	for in, want := range map[string]string{"": SourceOANDA, SourceOANDA: SourceOANDA, SourceStooq: SourceStooq} {
 		got, err := backtestSource(in)
 		require.NoError(t, err, in)
 		assert.Equal(t, want, got, in)
 	}
-	for _, in := range []string{SourceStooq, "alpaca", "Oanda"} {
+	for _, in := range []string{"alpaca", "Oanda", "Stooq"} {
 		_, err := backtestSource(in)
-		assert.EqualError(t, err, fmt.Sprintf("source %q is not supported (supported: oanda)", in))
+		assert.EqualError(t, err, fmt.Sprintf("source %q is not supported (supported: oanda, stooq)", in))
 	}
 }
 
@@ -884,7 +884,7 @@ func TestRunBacktest_ACancelledRunIsReturnedWithTheCancelledStatus(t *testing.T)
 func TestRunBacktest_ARefusedRequestReturnsNoRun(t *testing.T) {
 	storetest.Root(t)
 	req := backtestReq(t, "EURUSD")
-	req.Source = "stooq"
+	req.Source = "alpaca"
 
 	run, err := RunBacktest(context.Background(), nil, req)
 
@@ -978,4 +978,126 @@ func TestRunBacktest_AccountJournalReconcilesWithTheRecord(t *testing.T) {
 	last := lines[len(lines)-1]
 	assert.Equal(t, 0, rat(last.Equity.Amount).Cmp(rat(recFile.Result.Equity.Amount)))
 	assert.Equal(t, 0, rat(last.Balance.Amount).Cmp(rat(recFile.Result.Balance.Amount)))
+}
+
+// spyMarch is a Stooq SPY history of every session of March 2024 (Good Friday,
+// the 29th, is a holiday) whose closes fall, rise and fall again, so EMAX both
+// opens a long and is refused a short. skip leaves a session out.
+func spyMarch(t *testing.T, skip string) string {
+	t.Helper()
+	closes := []int{500, 498, 496, 494, 492, 495, 499, 503, 507, 511, 509, 505, 501, 497, 493, 490, 488, 486, 485, 484}
+	var rows []string
+	i := 0
+	for d := utc(2024, 3, 1, 0); d.Month() == time.March && i < len(closes); d = d.AddDate(0, 0, 1) {
+		if d.Weekday() == time.Saturday || d.Weekday() == time.Sunday || d.Day() == 29 {
+			continue
+		}
+		date := d.Format("20060102")
+		c := closes[i]
+		i++
+		if date == skip {
+			continue
+		}
+		rows = append(rows, fmt.Sprintf("SPY.US,D,%s,000000,%d.5,%d.9,%d.1,%d,1000,0\r\n", date, c, c+1, c-1, c))
+	}
+	return buildSPY(t, rows...)
+}
+
+// spyRequest is a Stooq SPY d1 backtest of March 2024, accepted as research-only.
+func spyRequest(t *testing.T) BacktestRequest {
+	return BacktestRequest{Source: SourceStooq, Instruments: []string{"SPY"}, Interval: "d1",
+		From: utc(2024, 3, 1, 0), To: utc(2024, 4, 1, 0), ResearchOnly: true, ResultsRoot: t.TempDir()}
+}
+
+var researchOnly = map[string]any{"class": "research-only", "reasons": []any{"adjusted-prices", "no-quotes", "costs-none"}}
+
+// A Stooq SPY run (ADR-095) trades the trade series, records that it is
+// research-only from the start, and records the snapshot its bars came from.
+func TestRunBacktest_AStooqSPYRunIsResearchOnlyAndRecordsItsData(t *testing.T) {
+	storetest.Root(t)
+	fingerprint := spyMarch(t, "")
+	req := spyRequest(t)
+
+	res, err := RunBacktest(context.Background(), nil, req)
+
+	require.NoError(t, err)
+	run := readRunDir(t, res.Dir)
+	assert.Equal(t, results.Completed, run.rec["status"])
+	assert.Equal(t, SourceStooq, run.rec["source"])
+	assert.Equal(t, researchOnly, run.rec["evidence"])
+	assert.Equal(t, researchOnly, run.rec["result"].(map[string]any)["evidence"])
+	assert.Equal(t, []any{map[string]any{"instrument": "SPY", "price_basis": "trade", "currency": "USD", "volume_unit": "shares",
+		"adjustment": "total-return", "adjustment_evidence": "observed", "availability_policy": "us-equity-close-v2",
+		"calendar": "us-equity-calendar-v3", "snapshot_fingerprint": fingerprint, "snapshot_as_of": "2026-09-10",
+		"bars": float64(20), "first_bar": "2024-03-01T14:30:00Z", "last_bar": "2024-03-28T13:30:00Z"}}, run.rec["data"])
+	instruments := run.rec["settings"].(map[string]any)["instruments"].([]any)
+	require.Len(t, instruments, 1)
+	assert.Equal(t, "SPY", instruments[0].(map[string]any)["instrument"])
+
+	var fills, shorts int
+	for _, e := range run.events {
+		if e["state"] == "filled" {
+			fills++
+			assert.Equal(t, "trade", e["price_basis"])
+		}
+		if e["state"] == "rejected" && e["reason"] == "short sale of a share: SPY" {
+			shorts++
+		}
+	}
+	assert.Positive(t, fills, "the long fills")
+	assert.Positive(t, shorts, "the short is refused")
+	assert.Equal(t, results.Completed, res.Status)
+}
+
+// A Stooq run that fails keeps its evidence class: it was recorded as the run began.
+func TestRunBacktest_AFailedStooqRunKeepsItsEvidence(t *testing.T) {
+	storetest.Root(t)
+	spyMarch(t, "20240312") // a session the calendar expects
+
+	res, err := RunBacktest(context.Background(), nil, spyRequest(t))
+
+	require.ErrorIs(t, err, ErrNotLoadable)
+	run := readRunDir(t, res.Dir)
+	assert.Equal(t, results.Failed, run.rec["status"])
+	assert.Equal(t, researchOnly, run.rec["evidence"])
+	assert.NotContains(t, run.rec, "data", "nothing loaded")
+}
+
+// A Stooq run that does not accept being research-only is refused before a run
+// exists; so is a series Stooq does not serve.
+func TestRunBacktest_AStooqRunMustBeAcceptedAsResearchOnly(t *testing.T) {
+	storetest.Root(t)
+	spyMarch(t, "")
+	req := spyRequest(t)
+	req.ResearchOnly = false
+
+	run, err := RunBacktest(context.Background(), nil, req)
+
+	require.ErrorIs(t, err, trader.ErrResearchOnly)
+	assert.Nil(t, run)
+	entries, rerr := os.ReadDir(req.ResultsRoot)
+	require.NoError(t, rerr)
+	assert.Empty(t, entries, "no run, so no directory")
+
+	req = spyRequest(t)
+	req.Interval = "h1"
+	_, err = RunBacktest(context.Background(), nil, req)
+	require.ErrorContains(t, err, `stooq has only SPY and QQQ d1`)
+}
+
+// An OANDA run records no evidence class and no data object, as before.
+func TestRunBacktest_AnOANDARunHasNoEvidenceOrData(t *testing.T) {
+	storetest.Root(t)
+	continuousMonth(t, "EURUSD", time.January, 110000, wave...)
+	buildCanonical(t, janToMar("EURUSD"))
+	req := backtestReq(t, "EURUSD")
+	req.ResearchOnly = true // accepting it changes nothing
+
+	res, err := RunBacktest(context.Background(), nil, req)
+
+	require.NoError(t, err)
+	run := readRunDir(t, res.Dir)
+	assert.NotContains(t, run.rec, "evidence")
+	assert.NotContains(t, run.rec, "data")
+	assert.NotContains(t, run.rec["result"], "evidence")
 }

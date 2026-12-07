@@ -53,6 +53,10 @@ type Summary struct {
 	// frame (the scenario regression).
 	MaxDrawdown        *Drawdown `json:"max_drawdown,omitempty"`
 	MaxPercentDrawdown *Drawdown `json:"max_percent_drawdown,omitempty"`
+	// Evidence is set when the run's result is not evidence of executable
+	// performance: a run on Stooq's adjusted trade prices is research-only
+	// (ADR-095). The engine sets it from the run's markets; absent otherwise.
+	Evidence *Evidence `json:"evidence,omitempty"`
 	// PriceSeries says, per instrument, how many of the traded bars had both a bid
 	// and an ask, on which orders traded on their side (#750, #761; see
 	// Settings.FillPricePolicy). Absent for a run made before it was
@@ -139,6 +143,9 @@ func (r *Result) Summary() Summary {
 		}
 	}
 	s.MaxDrawdown, s.MaxPercentDrawdown = x.drawdown, x.percentDrawdown
+	if e := x.evidence; e != nil {
+		s.Evidence = &Evidence{Class: e.Class, Reasons: slices.Clone(e.Reasons)}
+	}
 	s.PriceSeries = slices.Clone(x.priceSeries)
 	for _, p := range x.open {
 		s.Open = append(s.Open, Position{Instrument: p.instrument, Direction: p.direction.String(), Units: p.units,
@@ -194,6 +201,13 @@ type RunOptions struct {
 	// indicators from them, and an order in its answer to one is an error. The
 	// connection stays open; whoever accepted it closes it.
 	Remote *remotestrat.Client
+
+	// ResearchOnly accepts a run whose result can only be research-only
+	// (RunEvidence): one on Stooq's dividend-adjusted trade prices (ADR-095).
+	// Without it such a run is refused with ErrResearchOnly before anything is
+	// traded. It changes nothing else, and does not make a run research-only: the
+	// engine decides that from the run's markets.
+	ResearchOnly bool
 }
 
 // RunSeries backtests the series, which a reader has already loaded, on one
@@ -223,10 +237,10 @@ func RunSeries(ctx context.Context, name string, tradeFrom time.Time, series ...
 	return RunSeriesWith(ctx, RunOptions{}, name, tradeFrom, series...)
 }
 
-// newRunBroker builds what every RunSeries run trades on: the broker, its markets
-// and the one account.
-func newRunBroker() (*broker, *account, error) {
-	markets, err := defaultCatalog()
+// newRunBroker builds what every RunSeries run on bars from source trades on: the
+// broker, the source's markets (catalogFor) and the one account.
+func newRunBroker(source string) (*broker, *account, error) {
+	markets, err := catalogFor(source)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -241,9 +255,22 @@ func RunSeriesWith(ctx context.Context, opts RunOptions, name string, tradeFrom 
 	if len(series) == 0 {
 		return nil, errors.New("run: no series")
 	}
-	br, act, err := newRunBroker()
+	// A run trades one source, on that source's markets (catalogFor), so the
+	// sources are checked before the markets are chosen.
+	for _, s := range series[1:] {
+		if s.Source != series[0].Source {
+			return nil, fmt.Errorf("run: %s is from %q and %s from %q: a run trades one source", series[0].Instrument, series[0].Source, s.Instrument, s.Source)
+		}
+	}
+	source := series[0].Source
+	br, act, err := newRunBroker(source)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("run: %w", err)
+	}
+	evidence := br.markets.evidence()
+	if evidence != nil && !opts.ResearchOnly {
+		return nil, fmt.Errorf("run: %w: %s bars are %s (%s)", ErrResearchOnly, source,
+			evidence.Class, strings.Join(evidence.Reasons, ", "))
 	}
 	settings := settingsOf(br, act) // as the run starts
 	markets := br.markets
@@ -276,12 +303,7 @@ func RunSeriesWith(ctx context.Context, opts RunOptions, name string, tradeFrom 
 		priceSeries = append(priceSeries, count)
 	}
 	slices.Sort(instruments)
-	for _, s := range run[1:] {
-		if s.Source != run[0].Source {
-			return nil, fmt.Errorf("run: %s is from %q and %s from %q: a run trades one source", run[0].Instrument, run[0].Source, s.Instrument, s.Source)
-		}
-	}
-	settings.Source = run[0].Source
+	settings.Source = source
 
 	var strat strategy
 	if opts.Remote != nil {
@@ -314,7 +336,7 @@ func RunSeriesWith(ctx context.Context, opts RunOptions, name string, tradeFrom 
 	if err != nil {
 		return nil, err
 	}
-	res.settings = settings
+	res.settings, res.evidence = settings, evidence
 	slices.SortFunc(priceSeries, func(a, b PriceSeries) int { return strings.Compare(a.Instrument, b.Instrument) })
 	res.priceSeries = priceSeries
 	// The last observation is the account the summary reports, or the run is wrong.

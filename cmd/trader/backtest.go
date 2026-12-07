@@ -16,8 +16,9 @@ import (
 // backtestFlags are the options of `trader backtest`: status's, plus the source.
 type backtestFlags struct {
 	statusFlags
-	source      string
-	resultsRoot string
+	source       string
+	resultsRoot  string
+	researchOnly bool
 }
 
 func newBacktestCmd(a *app) *cobra.Command {
@@ -45,6 +46,16 @@ summary and its maximum equity drawdowns), events.jsonl (every order transition)
 and account.jsonl (the account's equity after every frame). The results root is --results-root, then
 ` + envResultsRoot + `, then results.root in the config file, then the default ` + service.DefaultResultsRoot + `.
 A run that fails or is cancelled is journaled too, with its status and why.
+
+--source stooq backtests Stooq's SPY daily trade bars (ADR-095, ADR-098): the
+prices are dividend-adjusted trade prices with no bid or ask, and no commission,
+spread or slippage is charged, so the result is research-only, not evidence of
+executable performance. Such a run is refused unless --research-only accepts it,
+and run.json then records "evidence": {"class": "research-only", ...} and the
+snapshot, adjustment and calendar of the bars ("data"). With --source stooq,
+--instrument is required, --interval defaults to d1, and the config file's
+instrument list and interval are not used. SPY trades whole shares on a cash
+account (margin rate 1) and is never sold short.
 `,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -54,9 +65,10 @@ A run that fails or is cancelled is journaled too, with its status and why.
 	fl := cmd.Flags()
 	fl.StringVar(&f.config, "config", "", configFlagUsage)
 	fl.StringVar(&f.dataRoot, "data-root", "", "data root (default: "+envDataRoot+", then marketdata.root in the config file, then "+store.DefaultRoot+")")
-	fl.StringVar(&f.source, "source", "oanda", "the provider whose canonical bars are traded (one Trader can backtest)")
-	fl.StringSliceVar(&f.instruments, "instrument", nil, "instrument, such as EURUSD; repeat or separate with commas (default: marketdata.instruments)")
-	fl.StringVar(&f.interval, "interval", "", "h1 or d1 (default: marketdata.interval)")
+	fl.StringVar(&f.source, "source", service.SourceOANDA, "the provider whose canonical bars are traded (one Trader can backtest: oanda or stooq)")
+	fl.BoolVar(&f.researchOnly, "research-only", false, "accept a research-only run: required by --source stooq")
+	fl.StringSliceVar(&f.instruments, "instrument", nil, "instrument, such as EURUSD or SPY; repeat or separate with commas (default for oanda: marketdata.instruments)")
+	fl.StringVar(&f.interval, "interval", "", "h1 or d1 (default: marketdata.interval for oanda, d1 for stooq)")
 	fl.StringVar(&f.from, "from", "", "first instant, UTC: YYYY-MM-DD or RFC 3339 (required)")
 	fl.StringVar(&f.to, "to", "", "end of the range, exclusive, UTC: YYYY-MM-DD or RFC 3339 (required)")
 	fl.StringVar(&f.resultsRoot, "results-root", "", "results root (default: "+envResultsRoot+", then results.root in the config file, then "+service.DefaultResultsRoot+")")
@@ -68,7 +80,7 @@ A run that fails or is cancelled is journaled too, with its status and why.
 // runBacktest resolves the options (flag, environment, file), hands the request to
 // the application service and prints what it returns. Transport only.
 func (a *app) runBacktest(cmd *cobra.Command, f backtestFlags) error {
-	opts, err := a.resolveRange(cmd, f.buildFlags)
+	opts, err := a.resolveSourceRange(cmd, f.buildFlags, f.source)
 	if err != nil {
 		return err
 	}
@@ -77,7 +89,7 @@ func (a *app) runBacktest(cmd *cobra.Command, f backtestFlags) error {
 
 	res, err := service.RunBacktest(ctx, logging.WithComponent(slog.Default(), logging.ComponentMarketData), service.BacktestRequest{
 		Source: f.source, Instruments: opts.symbols, Interval: opts.interval, From: opts.from, To: opts.to,
-		AllowBad: f.allowBad, AllowMissing: f.allowMissing,
+		AllowBad: f.allowBad, AllowMissing: f.allowMissing, ResearchOnly: f.researchOnly,
 		ResultsRoot: orDefault(resolveRoot(f.resultsRoot, a.getenv(envResultsRoot), opts.resultsRoot), service.DefaultResultsRoot),
 	})
 	if err != nil {

@@ -197,7 +197,9 @@ func TestServe_ABadClientEndsOnlyItsRunAndTheNextRunSucceeds(t *testing.T) {
 
 // A client names the source its run trades. Naming oanda is naming none; a source
 // Trader cannot backtest is refused before a run exists, with an error that says
-// which sources it can, and the server goes on to the next client.
+// which sources it can, and the server goes on to the next client. A Stooq run is
+// research-only (ADR-099) and the protocol has no way to accept that yet (#790),
+// so it too is refused before a run exists.
 func TestServe_AClientNamesTheSourceAndAnUnsupportedOneIsRefusedBeforeARunExists(t *testing.T) {
 	root := storetest.Root(t)
 	putWave(t, root, "EURUSD", 110000)
@@ -207,14 +209,18 @@ func TestServe_AClientNamesTheSourceAndAnUnsupportedOneIsRefusedBeforeARunExists
 	req := strategy.RunRequest{Instruments: []string{"EURUSD"}, Interval: "h1", From: utc(2024, 1, 1, 0), To: utc(2024, 2, 1, 0)}
 	idle := func([]marketdata.Bar, []strategy.Event) ([]strategy.Order, error) { return nil, nil }
 
-	for _, source := range []string{"stooq", "nosuch"} {
-		bad := req
-		bad.Source = source
-		res, err := strategy.Run(context.Background(), addr, bad, idle)
-		require.Error(t, err, source)
-		assert.Nil(t, res)
-		assert.ErrorContains(t, err, `the trader refused the run: backtest: source "`+source+`" is not supported (supported: oanda)`)
-	}
+	bad := req
+	bad.Source = "nosuch"
+	res, err := strategy.Run(context.Background(), addr, bad, idle)
+	require.Error(t, err)
+	assert.Nil(t, res)
+	assert.ErrorContains(t, err, `the trader refused the run: backtest: source "nosuch" is not supported (supported: oanda, stooq)`)
+
+	spy := strategy.RunRequest{Source: "stooq", Instruments: []string{"SPY"}, Interval: "d1", From: utc(2024, 1, 1, 0), To: utc(2024, 2, 1, 0)}
+	res, err = strategy.Run(context.Background(), addr, spy, idle)
+	require.Error(t, err)
+	assert.Nil(t, res)
+	assert.ErrorContains(t, err, "the trader refused the run: backtest: a research-only run was not accepted")
 	assert.Empty(t, runDirs(t, results), "a refused source makes no run")
 
 	for _, source := range []string{"", "oanda"} {
