@@ -107,9 +107,13 @@ available about eight hours later than before: a strategy acting at the next ope
 still has the bar, one acting the same evening does not. If the verification shows
 a bar is final at 20:00 the cutoff can move back, under a new policy name.
 
-As built on 2026-12-07 (retrieved 2026-12-07T02:34:36Z), the series has 2,747 bars
-in 132 months, 2016-01-04 to 2026-12-04, no bad records and no missing session, and
-`trader data summary` counts it as current.
+As built on 2026-12-07 (retrieved 2026-12-07T02:34:36Z, version
+`20261207T171023.434073024Z-d6472a92a46c`), the series has 2,747 bars in 132 months,
+2016-01-04 to 2026-12-04, no bad records and no missing session; `trader data audit`
+passes and `trader data summary` counts it as current. The output of this PR's first
+build (old layout, `us-equity-extended-v1`, calendar v2) was moved to
+`alpaca/pre-versions/canonical/` first, since a strict build cannot compare with
+months it cannot read (ADR-098, Consequences).
 
 ## Read
 

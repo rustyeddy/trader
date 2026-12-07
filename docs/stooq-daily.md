@@ -85,10 +85,12 @@ published, as a new snapshot. It is not how Trader keeps equity data current (Al
   volume changed (a re-adjustment), bars added and bars removed, months that could not
   be compared, and new and kept missing sessions.
 - **The previous snapshot stays retrievable** at
-  `stooq/snapshots/<SYM>/<previous sha256>.raw`. The canonical files hold one snapshot
-  at a time; to read an earlier one, link its `.raw` and `.json` into
-  `stooq/snapshots/<SYM>/` of a scratch root and build it there (see [Build](#build))
-  with `--input stooq/snapshots/<SYM>/<sha256>.raw`; its recorded date is reused.
+  `stooq/snapshots/<SYM>/<previous sha256>.raw`, and the version built from it stays
+  under `stooq/versions/<SYM>/d1/<id>/` (the refresh prints its id). Reads use the
+  current version only; to read an earlier snapshot through Trader, link its `.raw`
+  and `.json` into `stooq/snapshots/<SYM>/` of a scratch root and build it there (see
+  [Build](#build)) with `--input stooq/snapshots/<SYM>/<sha256>.raw`; its recorded
+  date is reused.
 
 Output, for each symbol:
 
