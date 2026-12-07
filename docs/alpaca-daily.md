@@ -89,8 +89,8 @@ nothing.
 - **Times.** `time` is 09:30 New York, as for Stooq (14:30Z or 13:30Z). `available_at`
   is 04:15 New York on the next calendar day, on early-close days too
   (`us-equity-overnight-v1`). See [Availability](#availability).
-- The canonical header records `"feed":"sip"`; the REST `data` object and
-  `trader data build` print it.
+- The canonical header records `"feed":"sip"`; the REST `data` object, `trader data
+  build` and the `data:` line of `trader data status` and `audit` print it.
 
 ## Availability
 
@@ -117,4 +117,11 @@ in 132 months, 2016-01-04 to 2026-12-04, no bad records and no missing session, 
 curl -s 'http://127.0.0.1:8080/v1/marketdata/bars?source=alpaca&instrument=SPY&interval=d1&from=2024-03-01&to=2024-04-01'
 ```
 
-`trader data status` and `audit` do not take `--source` yet (#788, #791).
+```sh
+trader data status --data-root /srv/data --source alpaca --instrument SPY --from 2016-01-01 --to 2026-12-05
+trader data audit  --data-root /srv/data --source alpaca --instrument SPY --from 2016-01-01 --to 2026-12-05
+```
+
+Both name the feed and the version read on their `data:` line (and in `--format json`),
+and a strict audit of a range that expects a session available under
+`us-equity-overnight-v1` and has no bar fails, as for Stooq.

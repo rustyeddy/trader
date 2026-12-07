@@ -185,7 +185,7 @@ func TestAudit_AStooqSeriesIsJudgedOnTheEquityCalendarAndSkipsTheRawCrossCheck(t
 	require.NoError(t, err)
 	assert.True(t, got.OK)
 	assert.Equal(t, SourceStooq, got.Source)
-	assert.Contains(t, got.RawSkipped, "no raw partitions")
+	assert.Contains(t, got.RawSkipped, "built from one snapshot")
 	require.Len(t, got.Instruments, 1)
 	spy := got.Instruments[0]
 	assert.True(t, spy.OK)

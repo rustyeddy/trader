@@ -451,7 +451,7 @@ func spyLoad(from, to time.Time) LoadRequest {
 func TestLoad_ATradeSeriesComesWithItsDataAndNoGapForClosures(t *testing.T) {
 	storetest.Root(t)
 	// 28 March, Good Friday the 29th, a weekend, then 1 April.
-	_, err := BuildSeries(context.Background(), days("one", day(time.March, 28), day(time.April, 1)), builtAt)
+	built, err := BuildSeries(context.Background(), days("one", day(time.March, 28), day(time.April, 1)), builtAt)
 	require.NoError(t, err)
 
 	got, err := Load(context.Background(), spyLoad(day(time.March, 1), day(time.May, 1)))
@@ -461,7 +461,7 @@ func TestLoad_ATradeSeriesComesWithItsDataAndNoGapForClosures(t *testing.T) {
 	assert.Empty(t, got.Gaps)
 	assert.Equal(t, &DataInfo{AvailabilityPolicy: "us-equity-close-v2", Calendar: "us-equity-calendar-v3", PriceBasis: "trade",
 		Currency: "USD", VolumeUnit: "shares", Adjustment: "total-return", AdjustmentEvidence: "observed",
-		SnapshotFingerprint: canonical.Fingerprint([]byte("one")), SnapshotAsOf: "2026-09-10"}, got.Data)
+		SnapshotFingerprint: canonical.Fingerprint([]byte("one")), SnapshotAsOf: "2026-09-10", Version: built.Version}, got.Data)
 	require.NoError(t, got.Series.Validate())
 }
 
@@ -585,4 +585,31 @@ func TestLoad_APublicationDuringALoadIsNotSeen(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, second.Fingerprint, after.Data.SnapshotFingerprint)
 	assert.Equal(t, px("500.25"), after.Series.Bars[1].Trade.Close)
+}
+
+// TestFirstExpectedSession_FollowsTheSeriesAvailabilityPolicy: the same session
+// is expected from 16:00 New York for Stooq (us-equity-close-v2) and only from
+// 04:15 the next day for Alpaca (us-equity-overnight-v1).
+func TestFirstExpectedSession_FollowsTheSeriesAvailabilityPolicy(t *testing.T) {
+	from, to := day(time.November, 27), day(time.November, 28)
+	open := utc(2024, 11, 27, 14).Add(30 * time.Minute)
+	for _, tc := range []struct {
+		source string
+		now    time.Time
+		want   bool
+	}{
+		{"stooq", utc(2024, 11, 27, 21), true},
+		{"alpaca", utc(2024, 11, 27, 21), false},
+		{"alpaca", utc(2024, 11, 28, 9).Add(14 * time.Minute), false},
+		{"alpaca", utc(2024, 11, 28, 9).Add(15 * time.Minute), true},
+	} {
+		got, ok, err := FirstExpectedSession(tc.source, "SPY", "d1", from, to, tc.now)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, ok, "%s at %s", tc.source, tc.now)
+		if ok {
+			assert.Equal(t, open, got)
+		}
+	}
+	_, _, err := FirstExpectedSession("alpaca", "QQQ", "d1", from, to, utc(2024, 12, 1, 0))
+	assert.ErrorIs(t, err, ErrUnsupportedSeries)
 }

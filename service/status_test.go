@@ -47,7 +47,8 @@ func TestStatus_AStooqSeriesIsJudgedOnTheEquityCalendarAndNamesItsData(t *testin
 	assert.Empty(t, spy.LoadError)
 	assert.Equal(t, &SeriesData{PriceBasis: "trade", Currency: "USD", VolumeUnit: "shares", Adjustment: "total-return",
 		AdjustmentEvidence: "observed", AvailabilityPolicy: "us-equity-close-v2", Calendar: "us-equity-calendar-v3",
-		SnapshotFingerprint: fingerprint, SnapshotAsOf: "2026-09-10"}, spy.Data)
+		SnapshotFingerprint: fingerprint, SnapshotAsOf: "2026-09-10", Version: spy.Data.Version}, spy.Data)
+	assert.Regexp(t, `^\d{8}T\d{6}\.\d{9}Z-`+fingerprint[len("sha256:"):][:12]+`$`, spy.Data.Version)
 	assert.Equal(t, []AuditMonth{
 		{Year: 2024, Month: 3, State: "loaded", Path: currentPath(t, "stooq", "SPY", utc(2024, 3, 1, 0)), Good: 1},
 		{Year: 2024, Month: 4, State: "loaded", Path: currentPath(t, "stooq", "SPY", utc(2024, 4, 1, 0)), Good: 1},

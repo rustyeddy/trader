@@ -48,6 +48,9 @@ type DataInfo struct {
 	// Feed is the provider's data feed, such as "sip", for a source that has more
 	// than one; empty otherwise.
 	Feed string
+	// Version is the published version of the series that was read (ADR-098);
+	// empty for a series read where it was before versions.
+	Version string
 }
 
 // MonthState is what one month's canonical file came to.
@@ -254,6 +257,9 @@ func Load(ctx context.Context, req LoadRequest) (LoadResult, error) {
 			if first == nil {
 				read := f
 				first, result.Data = &read, dataInfo(f.Meta)
+				if result.Data != nil {
+					result.Data.Version = series.Version
+				}
 			} else if diff := seriesDifference(first.Meta, f.Meta); diff != "" {
 				return LoadResult{}, fmt.Errorf("%w: %s %04d-%02d and %04d-%02d differ in %s", ErrMixedSeries, req.Instrument,
 					first.Key.Year, int(first.Key.Month), ms.Year(), int(ms.Month()), diff)
@@ -306,13 +312,18 @@ func Load(ctx context.Context, req LoadRequest) (LoadResult, error) {
 }
 
 // FirstExpectedSession returns when the first US equity session whose daily bar
-// opens in [from, to) and is available at now opens, and false when the range
+// opens in [from, to) and is available at now, under the availability policy of
+// the trade-price series (its profile), opens, and false when the range
 // expects none: weekends and exchange closures are not sessions, and a session not
 // yet available is not expected (canonical.FirstUSEquitySessionIn). A trade-price
 // series observed with no bar in a range that expects one has no coverage there,
 // which Load does not judge: it judges only the gaps between bars.
-func FirstExpectedSession(from, to, now time.Time) (time.Time, bool, error) {
-	s, ok, err := canonical.FirstUSEquitySessionIn(from.UTC(), to.UTC(), now)
+func FirstExpectedSession(source, instrument, interval string, from, to, now time.Time) (time.Time, bool, error) {
+	p, ok := profiles[seriesID{source, instrument, interval}]
+	if !ok {
+		return time.Time{}, false, fmt.Errorf("%w: %s %s %s", ErrUnsupportedSeries, source, instrument, interval)
+	}
+	s, ok, err := canonical.FirstUSEquitySessionIn(p.policy, from.UTC(), to.UTC(), now)
 	return s.Open, ok, err
 }
 

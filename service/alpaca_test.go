@@ -238,3 +238,43 @@ func TestAlpacaRefresh_TheDownloadCutoffIsTheBarsAvailability(t *testing.T) {
 		assert.Equal(t, stamp.Add(alpaca.FinalAfter), page.Bars[i].AvailableAt, b.T)
 	}
 }
+
+// TestAlpacaStatusAndAudit_NameTheFeedAndApplyTheStrictCoverageCheck: status and
+// audit read --source alpaca like stooq, name the feed and the version in the
+// data, skip the raw cross-check, and a strict audit of a range that expects an
+// available session and has no bar fails, as it does for stooq.
+func TestAlpacaStatusAndAudit_NameTheFeedAndApplyTheStrictCoverageCheck(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	built, err := refreshAlpaca(t, &fakeDaily{bars: novemberBars("600")}, utc(2024, 12, 1, 12))
+	require.NoError(t, err)
+	november := LoadRequest{Source: SourceAlpaca, Instruments: []string{"SPY"}, Interval: "d1", From: utc(2024, 11, 1, 0), To: utc(2024, 12, 1, 0)}
+
+	status, err := Status(ctx, nil, november)
+
+	require.NoError(t, err)
+	assert.Equal(t, SourceAlpaca, status.Source)
+	data := status.Instruments[0].Data
+	require.NotNil(t, data)
+	assert.Equal(t, "sip", data.Feed)
+	assert.Equal(t, "us-equity-overnight-v1", data.AvailabilityPolicy)
+	assert.Equal(t, built.Fingerprint, data.SnapshotFingerprint)
+	assert.Equal(t, built.Version, data.Version)
+
+	audit, err := Audit(ctx, nil, AuditRequest{Source: SourceAlpaca, Instruments: []string{"SPY"}, Interval: "d1",
+		From: november.From, To: november.To})
+	require.NoError(t, err)
+	assert.True(t, audit.OK)
+	assert.Contains(t, audit.RawSkipped, "the alpaca series is built from one snapshot")
+
+	// November 4 to 8 2024 are sessions, long available, in a month with a file
+	// and no bar before the 25th: an empty range that expects a session fails.
+	empty := AuditRequest{Source: SourceAlpaca, Instruments: []string{"SPY"}, Interval: "d1", From: utc(2024, 11, 4, 0), To: utc(2024, 11, 9, 0)}
+	got, err := Audit(ctx, nil, empty)
+	require.ErrorIs(t, err, ErrAuditFailed)
+	assert.Nil(t, got.Instruments[0].FirstBar)
+	assert.Contains(t, got.Instruments[0].LoadError, "2024-11-04T14:30:00Z")
+	empty.AllowMissing = true
+	_, err = Audit(ctx, nil, empty)
+	require.NoError(t, err)
+}

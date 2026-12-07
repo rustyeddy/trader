@@ -83,9 +83,14 @@ shares. The response also carries:
   "price_basis": "trade", "currency": "USD", "volume_unit": "shares",
   "adjustment": "total-return", "adjustment_evidence": "observed",
   "availability_policy": "us-equity-close-v2", "calendar": "us-equity-calendar-v3",
-  "snapshot_fingerprint": "sha256:54b6...ee6b", "snapshot_as_of": "2026-09-10"
+  "snapshot_fingerprint": "sha256:54b6...ee6b", "snapshot_as_of": "2026-09-10",
+  "version": "20261207T170252.303206874Z-54b64bba890d"
 }
 ```
+
+`version` is the published version of the series the page was read from (ADR-098):
+every bar of one response comes from that one version. It is absent for a series read
+where it was before versions.
 
 The prices are dividend-adjusted: they are not what traded on the day and are rewritten
 by every later dividend. A series is one snapshot. Check that every page has the same

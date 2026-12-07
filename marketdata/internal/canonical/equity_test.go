@@ -344,13 +344,21 @@ func TestFirstUSEquitySessionIn(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, ok, err := FirstUSEquitySessionIn(tc.from, tc.to, tc.now)
+			got, ok, err := FirstUSEquitySessionIn(PolicyUSEquityCloseV2, tc.from, tc.to, tc.now)
 			require.NoError(t, err)
 			assert.Equal(t, !tc.want.IsZero(), ok)
 			assert.Equal(t, tc.want, got.Open)
 		})
 	}
-	_, _, err := FirstUSEquitySessionIn(minute(2029, 1, 1, 0, 0), minute(2029, 1, 3, 0, 0), minute(2029, 2, 1, 0, 0))
+	// Under the overnight policy a session is expected from 04:15 New York the next day.
+	_, ok, err := FirstUSEquitySessionIn(PolicyUSEquityOvernightV1, minute(2024, 11, 27, 0, 0), minute(2024, 11, 28, 0, 0), minute(2024, 11, 28, 9, 14))
+	require.NoError(t, err)
+	assert.False(t, ok, "not before 04:15 New York the next day")
+	got, ok, err := FirstUSEquitySessionIn(PolicyUSEquityOvernightV1, minute(2024, 11, 27, 0, 0), minute(2024, 11, 28, 0, 0), minute(2024, 11, 28, 9, 15))
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.Equal(t, minute(2024, 11, 27, 14, 30), got.Open)
+	_, _, err = FirstUSEquitySessionIn(PolicyUSEquityCloseV2, minute(2029, 1, 1, 0, 0), minute(2029, 1, 3, 0, 0), minute(2029, 2, 1, 0, 0))
 	assert.ErrorIs(t, err, ErrOutsideCalendar)
 }
 

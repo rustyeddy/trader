@@ -73,6 +73,20 @@ func TestDataAlpaca_DownloadBuildAndSummary(t *testing.T) {
 	assert.Contains(t, out, "data: feed sip, adjustment split,dividend (total-return, documented), available at 04:15 New York the next day (us-equity-overnight-v1)\n")
 	assert.Contains(t, out, "total: built 1, unchanged 0, replaced 0; good bars 4\n")
 
+	status := []string{"data", "status", "--data-root", root, "--source", "alpaca", "--instrument", "SPY", "--from", "2024-11-25", "--to", "2024-12-01"}
+	out, _, err = runApp(t, alpacaApp(now), status...)
+	require.NoError(t, err)
+	assert.Regexp(t, `^SPY: data: trade prices in USD, adjustment total-return \(documented\), calendar us-equity-calendar-v3, feed sip; snapshot sha256:[0-9a-f]{64} as of 2024-11-30, version \S+\n`, out)
+	assert.Contains(t, out, "SPY: 4 bars\n")
+	out, _, err = runApp(t, alpacaApp(now), append(status, "--format", "json")...)
+	require.NoError(t, err)
+	assert.Contains(t, out, `"feed": "sip"`)
+	assert.Contains(t, out, `"availability_policy": "us-equity-overnight-v1"`)
+	out, _, err = runApp(t, alpacaApp(now), "data", "audit", "--data-root", root, "--source", "alpaca", "--instrument", "SPY", "--from", "2024-11-25", "--to", "2024-12-01")
+	require.NoError(t, err)
+	assert.Contains(t, out, ", feed sip;")
+	assert.Contains(t, out, "note: no raw cross-check: the alpaca series is built from one snapshot")
+
 	out, _, err = runApp(t, alpacaApp(now), "data", "summary", "--data-root", root)
 	require.NoError(t, err)
 	assert.Regexp(t, `alpaca\s+d1\s+1\s+1\s+0\s+0\s+0\s+0`, out, "one instrument, current")

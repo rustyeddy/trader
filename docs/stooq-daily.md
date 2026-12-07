@@ -207,7 +207,7 @@ that session, and it is not on a known-holes list until it is confirmed (ADR-095
 `trader data status --source stooq` and `trader data audit --source stooq` check a
 range: every month, the bar count, missing sessions on the US equity calendar,
 bad records by reason (a duplicate date among them), and the snapshot and adjustment
-the series was built from; see the [User's Guide](UsersGuide.md#stooq-daily-bars).
+the series was built from; see the [User's Guide](UsersGuide.md#stooq-and-alpaca-daily-bars).
 `audit` has no raw cross-check for Stooq, and `trader data verify` covers OANDA only.
 
 ## Check against your own copy

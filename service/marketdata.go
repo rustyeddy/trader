@@ -369,11 +369,10 @@ func readableSource(source string, instruments []string, interval string) (strin
 	if source == "" {
 		source = SourceOANDA
 	}
-	switch source {
-	case SourceOANDA:
+	switch {
+	case source == SourceOANDA:
 		return source, nil
-	case SourceStooq, SourceAlpaca:
-	default:
+	case !tradeSource(source):
 		return "", fmt.Errorf("source %q (%s, %s or %s)", source, SourceOANDA, SourceStooq, SourceAlpaca)
 	}
 	for _, symbol := range instruments {
@@ -384,6 +383,11 @@ func readableSource(source string, instruments []string, interval string) (strin
 	}
 	return source, nil
 }
+
+// tradeSource reports whether source is one of trade-price series (Stooq,
+// Alpaca): judged on the US equity calendar, published as versions, with no raw
+// partition to cross-check.
+func tradeSource(source string) bool { return source == SourceStooq || source == SourceAlpaca }
 
 // LoadSeries loads the canonical series for req, one instrument at a time, from
 // the source's canonical files. A Stooq series is judged on the US equity session

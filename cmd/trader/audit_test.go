@@ -171,13 +171,13 @@ func TestDataAudit_AStooqSeriesShowsItsDataAndSaysTheRawCrossCheckIsSkipped(t *t
 	out, _, err := runData(t, map[string]string{}, spyStatusArgs(t, root, "audit", "2024-05-01", "--sample", "1")...)
 
 	require.NoError(t, err)
-	assert.Regexp(t, `^SPY\n  data: trade prices in USD, adjustment total-return \(observed\), calendar us-equity-calendar-v3; snapshot sha256:[0-9a-f]{64} as of 2026-09-10\n`, out)
+	assert.Regexp(t, `^SPY\n  data: trade prices in USD, adjustment total-return \(observed\), calendar us-equity-calendar-v3; snapshot sha256:[0-9a-f]{64} as of 2026-09-10, version \d{8}T\d{6}\.\d{9}Z-[0-9a-f]{12}\n`, out)
 	assert.Contains(t, out, "  2024-03: loaded, good 1\n")
 	assert.Contains(t, out, "  2024-04: loaded, good 1\n")
 	assert.NotContains(t, out, "  raw ")
 	assert.NotContains(t, out, "  gap ")
 	assert.Contains(t, out, "  OK: 2 bars\n")
-	assert.Contains(t, out, "note: no raw cross-check: a stooq series has no raw partitions")
+	assert.Contains(t, out, "note: no raw cross-check: the stooq series is built from one snapshot")
 	assert.NotContains(t, out, "note: sampled", "there was no cross-check to sample")
 	assert.True(t, strings.HasSuffix(out, "audit: OK\n"))
 }

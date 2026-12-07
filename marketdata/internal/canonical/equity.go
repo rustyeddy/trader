@@ -277,11 +277,12 @@ func LatestUSEquitySession(policy string, now time.Time) (Session, error) {
 }
 
 // FirstUSEquitySessionIn returns the first session of CalendarUSEquityV3 whose
-// daily bar opens in [from, to) and is available at now, and false when there is
+// daily bar opens in [from, to) and is available at now under policy
+// (TradeAvailable), and false when there is
 // none: weekends and full closures are not sessions, and a session still trading,
 // or closed and not yet available, is not expected yet. It reports
 // ErrOutsideCalendar when the range reaches a date the calendar does not cover.
-func FirstUSEquitySessionIn(from, to, now time.Time) (Session, bool, error) {
+func FirstUSEquitySessionIn(policy string, from, to, now time.Time) (Session, bool, error) {
 	ny, err := newYork()
 	if err != nil {
 		return Session{}, false, fmt.Errorf("canonical: %w", err)
@@ -298,7 +299,11 @@ func FirstUSEquitySessionIn(from, to, now time.Time) (Session, bool, error) {
 		if s.Open.Before(from) {
 			continue
 		}
-		if !s.Open.Before(to) || s.Available.After(now) {
+		available, err := TradeAvailable(policy, s)
+		if err != nil {
+			return Session{}, false, err
+		}
+		if !s.Open.Before(to) || available.After(now) {
 			return Session{}, false, nil
 		}
 		return s, true, nil

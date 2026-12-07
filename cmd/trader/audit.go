@@ -47,16 +47,17 @@ For each instrument it combines:
            from (the checks of trader data verify): raw rows accounted for, exact
            prices and volume, bad-record reasons, the raw fingerprint and build, and
            canonical validity (duplicate or out-of-order times, invalid OHLC). A
-           stooq series has no raw partitions: the cross-check is skipped and the
-           report says so; its duplicate dates and other rejected rows are the bad
-           records of its months, counted by reason
+           stooq or alpaca series is built from one snapshot, not raw partition by
+           partition: the cross-check is skipped and the report says so; its
+           duplicate dates and other rejected rows are the bad records of its
+           months, counted by reason
 
 ` + sourceHelp + `
 
 The command exits non-zero if the data is not sound: a stale month, a bad or
 missing month or an unexplained gap (unless --allow-bad / --allow-missing accept
-them, as they do for status), a Stooq series with no bar in a range that expects
-a trading session by now (unless --allow-missing; a range of only weekends and
+them, as they do for status), a stooq or alpaca series with no bar in a range that
+expects a trading session available by now under its availability policy (unless --allow-missing; a range of only weekends and
 exchange holidays expects none), or a file that disagrees with its raw. --format json
 prints the whole report as one JSON object for tools; the default is text. --sample N
 limits the raw cross-check to N months per instrument; months and gaps always cover
@@ -73,7 +74,7 @@ the config file, then the default ` + store.DefaultRoot + `.`,
 	fl.StringVar(&f.dataRoot, "data-root", "", "data root (default: "+envDataRoot+", then marketdata.root in the config file, then "+store.DefaultRoot+")")
 	fl.StringVar(&f.source, "source", service.SourceOANDA, sourceFlagUsage)
 	fl.StringSliceVar(&f.instruments, "instrument", nil, "instrument, such as EURUSD or SPY; repeat or separate with commas (default for oanda: marketdata.instruments)")
-	fl.StringVar(&f.interval, "interval", "", "h1 or d1 (default: marketdata.interval for oanda, d1 for stooq)")
+	fl.StringVar(&f.interval, "interval", "", "h1 or d1 (default: marketdata.interval for oanda, d1 for stooq and alpaca)")
 	fl.StringVar(&f.from, "from", "", "first instant, UTC: YYYY-MM-DD or RFC 3339 (required)")
 	fl.StringVar(&f.to, "to", "", "end of the range, exclusive, UTC: YYYY-MM-DD or RFC 3339 (required)")
 	fl.BoolVar(&f.allowBad, "allow-bad", false, "accept months that have bad records")
