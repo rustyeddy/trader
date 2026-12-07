@@ -176,7 +176,7 @@ func Audit(ctx context.Context, log *slog.Logger, req AuditRequest) (AuditReport
 	report := AuditReport{Source: source, Interval: req.Interval, From: req.From.UTC(), To: req.To.UTC(),
 		AllowBad: req.AllowBad, AllowMissing: req.AllowMissing, Sample: req.Sample, OK: true}
 	if tradeSource(source) {
-		report.RawSkipped = "the " + source + " series is built from one snapshot, not raw partition by partition, so there is no raw cross-check; its snapshot is named in each instrument's data"
+		report.RawSkipped = "the " + source + " series is built from one snapshot, not raw partition by partition; its snapshot is named in each instrument's data"
 	}
 
 	for _, symbol := range req.Instruments {
