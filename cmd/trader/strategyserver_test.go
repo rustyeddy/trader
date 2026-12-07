@@ -195,6 +195,53 @@ func TestServe_ABadClientEndsOnlyItsRunAndTheNextRunSucceeds(t *testing.T) {
 	require.NoError(t, stop())
 }
 
+// A client names the source its run trades. Naming oanda is naming none; a source
+// Trader cannot backtest is refused before a run exists, with an error that says
+// which sources it can, and the server goes on to the next client.
+func TestServe_AClientNamesTheSourceAndAnUnsupportedOneIsRefusedBeforeARunExists(t *testing.T) {
+	root := storetest.Root(t)
+	putWave(t, root, "EURUSD", 110000)
+	results := t.TempDir()
+	_, out, stop := startServerOutput(t, nil, "--config", writeConfig(t, ""), "--data-root", root, "--listen", "127.0.0.1:0", "--results-root", results)
+	addr := strategyAddr(t, out)
+	req := strategy.RunRequest{Instruments: []string{"EURUSD"}, Interval: "h1", From: utc(2024, 1, 1, 0), To: utc(2024, 2, 1, 0)}
+	idle := func([]marketdata.Bar, []strategy.Event) ([]strategy.Order, error) { return nil, nil }
+
+	for _, source := range []string{"stooq", "nosuch"} {
+		bad := req
+		bad.Source = source
+		res, err := strategy.Run(context.Background(), addr, bad, idle)
+		require.Error(t, err, source)
+		assert.Nil(t, res)
+		assert.ErrorContains(t, err, `the trader refused the run: backtest: source "`+source+`" is not supported (supported: oanda)`)
+	}
+	assert.Empty(t, runDirs(t, results), "a refused source makes no run")
+
+	for _, source := range []string{"", "oanda"} {
+		named := req
+		named.Source = source
+		res, err := strategy.Run(context.Background(), addr, named, idle)
+		require.NoError(t, err, source)
+		assert.Equal(t, strategy.StatusCompleted, res.Status)
+		var summary struct {
+			Settings struct{ Source string }
+		}
+		require.NoError(t, json.Unmarshal(res.Summary, &summary))
+		assert.Equal(t, "oanda", summary.Settings.Source, "the summary's settings name the resolved source: %q", source)
+	}
+	dirs := runDirs(t, results)
+	require.Len(t, dirs, 2)
+	recs := make([]map[string]any, 0, len(dirs))
+	for _, name := range dirs {
+		rec, _ := runRecord(t, results, name)
+		assert.Equal(t, "oanda", rec["source"])
+		assert.Equal(t, "oanda", rec["settings"].(map[string]any)["source"])
+		recs = append(recs, normalized(rec))
+	}
+	assert.Equal(t, recs[0], recs[1], "naming oanda is naming no source")
+	require.NoError(t, stop())
+}
+
 // Stopping the server mid-run cancels that run, which is journaled as cancelled.
 func TestServe_StoppingTheServerCancelsTheRunInProgressAndJournalsItAsCancelled(t *testing.T) {
 	root := storetest.Root(t)

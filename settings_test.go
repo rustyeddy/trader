@@ -21,6 +21,7 @@ func TestRunSeries_SummaryReportsTheSettingsTheRunUsed(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.JSONEq(t, `{
+		"source": "test",
 		"risk_per_trade": "0.01",
 		"stopless_policy": "margin_only",
 		"max_order_notional": {"amount": "50000000", "currency": "USD"},
@@ -59,6 +60,8 @@ func TestRunSettings_AreTheOnesTheSummaryReports(t *testing.T) {
 
 	before, err := RunSettings()
 	require.NoError(t, err)
+	assert.Empty(t, before.Source, "the source is the caller's to set")
+	before.Source = "test" // what the caller resolves for wave's series
 	res, err := RunSeries(context.Background(), "x", time.Time{}, wave("EURUSD", 1, upThenDown...))
 	require.NoError(t, err)
 

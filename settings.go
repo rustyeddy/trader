@@ -64,9 +64,13 @@ const StoplessPolicyMarginOnly = "margin_only"
 const FillPricePolicyTradingSide = "trading_side"
 
 // Settings are the risk and account settings a run is sized and admitted under,
-// read from the account, broker and markets the engine uses. They are facts about
-// the run: no client sets them.
+// read from the account, broker and markets the engine uses, and the source of
+// the bars it traded. They are facts about the run: no client sets them.
 type Settings struct {
+	// Source is the provider the run's bars came from (marketdata.Series.Source,
+	// for example "oanda"): one per run. It is empty in the record of a run made
+	// before it was recorded.
+	Source string `json:"source,omitempty"`
 	// RiskPerTrade is the fraction of equity ("0.01" is 1%) an open is sized to lose
 	// at its stop. It is planned risk, not a cap on the loss.
 	RiskPerTrade num.Rate `json:"risk_per_trade"`
@@ -145,8 +149,10 @@ type InstrumentLimits struct {
 }
 
 // RunSettings returns the settings of a RunSeries run, read from a broker and
-// account built as the run builds its own. It needs no bars, so a caller can record
-// them before a run starts, and keep them if it fails or is cancelled.
+// account built as the run builds its own. It needs no bars, so a caller can
+// record them before a run starts, and keep them if it fails or is cancelled.
+// Source is left empty: it is the bars' source, which the caller resolves and
+// sets, as the run's summary does from the series it replays.
 func RunSettings() (Settings, error) {
 	br, act, err := newRunBroker()
 	if err != nil {

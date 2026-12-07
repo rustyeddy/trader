@@ -88,6 +88,27 @@ func TestServeRuns_HandsTheHandlerTheValidatedRequestAndTheClientsAddress(t *tes
 	assert.Contains(t, remote, "127.0.0.1:")
 }
 
+// The source a client names reaches the handler as sent, and an omitted one as
+// empty: which sources exist, and what empty means, is Trader's to say.
+func TestServeRuns_HandsTheHandlerTheSourceAsTheClientSentIt(t *testing.T) {
+	for name, source := range map[string]string{"named": "stooq", "omitted": "", "unknown": "nosuch"} {
+		t.Run(name, func(t *testing.T) {
+			var got RunRequest
+			addr, _ := startServer(t, func(_ context.Context, req RunRequest, _ *Session) (Result, error) {
+				got = req
+				return Result{}, errors.New("not today")
+			})
+			req := goodRequest
+			req.Source = source
+
+			_, err := Run(context.Background(), addr, req, askForOneOrder)
+
+			require.Error(t, err)
+			assert.Equal(t, source, got.Source)
+		})
+	}
+}
+
 func TestServeRuns_ServesClientsBackToBackOnOneServer(t *testing.T) {
 	var n int
 	addr, _ := startServer(t, func(ctx context.Context, req RunRequest, s *Session) (Result, error) {

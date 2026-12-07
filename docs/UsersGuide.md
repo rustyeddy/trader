@@ -416,7 +416,9 @@ trader backtest --instrument EURUSD,GBPUSD --interval h1 --from 2024-01-01 --to 
 ```
 
 Backtests the canonical bars of one or more instruments over a UTC range on one
-shared account. A run has one source (`--source`, only `oanda`) and one interval.
+shared account. A run has one source (`--source`, default and for now only `oanda`;
+another is refused before a run exists) and one interval. A strategy client names it
+as the run request's `source` (package `strategy`).
 Bars are loaded as `trader data status` describes, with the same options and the same
 `--allow-bad` and `--allow-missing`; by default a stale, missing or bad month, or an
 unexplained gap inside the series, fails the run, and nothing is replayed unless every instrument loaded. Every bar available
@@ -552,6 +554,7 @@ and currency are the summary's `initial_balance`.
 
 ```json
 "settings": {
+  "source": "oanda",
   "risk_per_trade": "0.01",
   "max_order_notional": {"amount": "50000000", "currency": "USD"},
   "leverage_policy": "caps",
@@ -585,6 +588,7 @@ and currency are the summary's `initial_balance`.
 
 | Field | Meaning |
 |---|---|
+| `source` | the provider whose canonical bars the run traded, the request's or `oanda` when it named none. Absent from runs made before it was recorded |
 | `risk_per_trade` | fraction of equity an open is sized to lose at its stop; planned risk, not a cap on the loss |
 | `max_order_notional` | largest notional of one opening order |
 | `leverage_policy` | `caps`: opens are limited as in [Leverage caps](#leverage-caps); `uncapped`: the caps are bypassed, which only the engine's own tests do. Absent from runs made before the caps existed |
