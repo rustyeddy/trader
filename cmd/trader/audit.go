@@ -55,7 +55,9 @@ For each instrument it combines:
 
 The command exits non-zero if the data is not sound: a stale month, a bad or
 missing month or an unexplained gap (unless --allow-bad / --allow-missing accept
-them, as they do for status), or a file that disagrees with its raw. --format json
+them, as they do for status), a Stooq series with no bar in a range that expects
+a trading session by now (unless --allow-missing; a range of only weekends and
+exchange holidays expects none), or a file that disagrees with its raw. --format json
 prints the whole report as one JSON object for tools; the default is text. --sample N
 limits the raw cross-check to N months per instrument; months and gaps always cover
 the whole range. h1 and d1 only. It reads only and needs no token or

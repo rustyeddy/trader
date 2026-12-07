@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
+
+	"github.com/rustyeddy/trader/internal/clock"
+	mdservice "github.com/rustyeddy/trader/marketdata/service"
 )
 
 // ErrAuditFailed reports that Audit finished and found the data not sound: a month
@@ -190,6 +193,11 @@ func Audit(ctx context.Context, log *slog.Logger, req AuditRequest) (AuditReport
 		}
 		r := loaded[0]
 		ia := InstrumentAudit{SeriesStatus: report.Summary.add(r), Raw: []AuditPartition{}, OK: r.Err == nil}
+		if r.Err == nil && source == SourceStooq && !req.AllowMissing && r.FirstBar.IsZero() {
+			if reason := noCoverage(req.From, req.To, clock.Clock()); reason != "" {
+				ia.LoadError, ia.OK = reason, false
+			}
+		}
 		if source == SourceOANDA {
 			if err := crossCheck(ctx, log, req, r, &ia, &report.Summary); err != nil {
 				return AuditReport{}, err
@@ -205,6 +213,22 @@ func Audit(ctx context.Context, log *slog.Logger, req AuditRequest) (AuditReport
 		return report, fmt.Errorf("%w: %d of %d instruments", ErrAuditFailed, report.Summary.InstrumentsFailing, len(report.Instruments))
 	}
 	return report, nil
+}
+
+// noCoverage is why a strict audit of a trade-price series that observed no bar
+// in [from, to) fails, or "" when the range expects no session by now (only
+// weekends, exchange closures, or sessions not yet available): Load judges only
+// the gaps between bars, so an empty range would otherwise pass. A range the US
+// equity calendar does not cover cannot be judged and fails too.
+func noCoverage(from, to, now time.Time) string {
+	open, ok, err := mdservice.FirstExpectedSession(from, to, now)
+	switch {
+	case err != nil:
+		return fmt.Sprintf("no bars, and the sessions expected cannot be judged: %v", err)
+	case ok:
+		return fmt.Sprintf("no bars, but the range expects the session opening %s", open.UTC().Format(time.RFC3339))
+	}
+	return ""
 }
 
 // crossCheck checks each canonical month of r against its OANDA raw partition

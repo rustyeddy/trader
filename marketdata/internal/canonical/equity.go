@@ -232,6 +232,36 @@ func LatestUSEquitySession(now time.Time) (Session, error) {
 	}
 }
 
+// FirstUSEquitySessionIn returns the first session of CalendarUSEquityV2 whose
+// daily bar opens in [from, to) and is available at now, and false when there is
+// none: weekends and full closures are not sessions, and a session still trading,
+// or closed and not yet available, is not expected yet. It reports
+// ErrOutsideCalendar when the range reaches a date the calendar does not cover.
+func FirstUSEquitySessionIn(from, to, now time.Time) (Session, bool, error) {
+	ny, err := newYork()
+	if err != nil {
+		return Session{}, false, fmt.Errorf("canonical: %w", err)
+	}
+	y, m, d := from.In(ny).Date()
+	for day := time.Date(y, m, d, 12, 0, 0, 0, ny); day.Before(to); day = day.AddDate(0, 0, 1) {
+		s, err := USEquitySession(day.Year(), day.Month(), day.Day())
+		if errors.Is(err, ErrNonSession) {
+			continue
+		}
+		if err != nil {
+			return Session{}, false, err
+		}
+		if s.Open.Before(from) {
+			continue
+		}
+		if !s.Open.Before(to) || s.Available.After(now) {
+			return Session{}, false, nil
+		}
+		return s, true, nil
+	}
+	return Session{}, false, nil
+}
+
 // USEquityGaps returns the interior gaps of US equity daily bars, which must be
 // in ascending order and open at their sessions' opens: every run of sessions
 // with no bar between two stored bars. Weekends and full closures are not gaps

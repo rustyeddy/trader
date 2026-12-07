@@ -293,6 +293,17 @@ func Load(ctx context.Context, req LoadRequest) (LoadResult, error) {
 	return result, nil
 }
 
+// FirstExpectedSession returns when the first US equity session whose daily bar
+// opens in [from, to) and is available at now opens, and false when the range
+// expects none: weekends and exchange closures are not sessions, and a session not
+// yet available is not expected (canonical.FirstUSEquitySessionIn). A trade-price
+// series observed with no bar in a range that expects one has no coverage there,
+// which Load does not judge: it judges only the gaps between bars.
+func FirstExpectedSession(from, to, now time.Time) (time.Time, bool, error) {
+	s, ok, err := canonical.FirstUSEquitySessionIn(from.UTC(), to.UTC(), now)
+	return s.Open, ok, err
+}
+
 // interiorGaps returns the gaps between bars, which are in ascending order, under
 // the calendar of their schema: the US equity calendar for trade data
 // (canonical.USEquityGaps), the FX calendar with the series' known provider holes

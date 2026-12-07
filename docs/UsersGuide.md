@@ -365,7 +365,11 @@ bars](#stooq-daily-bars)), with its `data` line: a Stooq series has no raw
 partitions, so there is no raw cross-check, and the report says so (`note: no raw
 cross-check: ...`; JSON `raw_skipped`). The command exits non-zero when the data is not sound: a stale month, a bad
 or missing month or an unexplained gap (unless `--allow-bad` / `--allow-missing`
-accept them, as for `status`), or a file that disagrees with its raw. `--sample N`
+accept them, as for `status`), a Stooq series with no bar in a range that expects a
+trading session already available (`  not loadable: no bars, but the range expects
+the session opening <open>`; unless `--allow-missing`; a range of only weekends and
+exchange holidays expects none, and its coverage stays `none`), or a file that
+disagrees with its raw. `--sample N`
 limits the raw cross-check to N months per instrument; months and gaps always cover
 the whole range, and the output says so next to the verdict (`note: sampled: the raw
 cross-check covered N of M months`; JSON `sample`, `raw_checked`), because an OK then
