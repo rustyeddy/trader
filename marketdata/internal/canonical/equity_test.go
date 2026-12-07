@@ -305,12 +305,13 @@ func TestLatestUSEquitySession(t *testing.T) {
 		{"the first 2027 session, once available", PolicyUSEquityCloseV2, minute(2027, 1, 4, 21, 0), minute(2027, 1, 4, 14, 30)},
 		{"after the 2027 early close", PolicyUSEquityCloseV2, minute(2027, 11, 26, 18, 0), minute(2027, 11, 26, 14, 30)},
 		{"after the last covered session", PolicyUSEquityCloseV2, minute(2028, 12, 31, 12, 0), minute(2028, 12, 29, 14, 30)},
-		{"extended: at the stock close, the day before", PolicyUSEquityExtendedV1, minute(2024, 11, 27, 21, 0), minute(2024, 11, 26, 14, 30)},
-		{"extended: a minute before 20:00, the day before", PolicyUSEquityExtendedV1, minute(2024, 11, 28, 0, 59), minute(2024, 11, 26, 14, 30)},
-		{"extended: at 20:00 New York", PolicyUSEquityExtendedV1, minute(2024, 11, 28, 1, 0), minute(2024, 11, 27, 14, 30)},
-		{"extended: an early close is final at 20:00 too", PolicyUSEquityExtendedV1, minute(2024, 11, 30, 0, 59), minute(2024, 11, 27, 14, 30)},
-		{"extended: the early close once final", PolicyUSEquityExtendedV1, minute(2024, 11, 30, 1, 0), minute(2024, 11, 29, 14, 30)},
-		{"extended: in daylight time 20:00 is 00:00Z", PolicyUSEquityExtendedV1, minute(2024, 7, 16, 0, 0), minute(2024, 7, 15, 13, 30)},
+		{"overnight: at the stock close, the day before's", PolicyUSEquityOvernightV1, minute(2024, 11, 27, 21, 0), minute(2024, 11, 26, 14, 30)},
+		{"overnight: at 20:00 New York, still the day before's", PolicyUSEquityOvernightV1, minute(2024, 11, 28, 1, 0), minute(2024, 11, 26, 14, 30)},
+		{"overnight: a minute before 04:15 the next day", PolicyUSEquityOvernightV1, minute(2024, 11, 28, 9, 14), minute(2024, 11, 26, 14, 30)},
+		{"overnight: at 04:15 New York the next day", PolicyUSEquityOvernightV1, minute(2024, 11, 28, 9, 15), minute(2024, 11, 27, 14, 30)},
+		{"overnight: an early close waits for 04:15 too", PolicyUSEquityOvernightV1, minute(2024, 11, 30, 9, 14), minute(2024, 11, 27, 14, 30)},
+		{"overnight: the early close once available", PolicyUSEquityOvernightV1, minute(2024, 11, 30, 9, 15), minute(2024, 11, 29, 14, 30)},
+		{"overnight: in daylight time 04:15 is 08:15Z", PolicyUSEquityOvernightV1, minute(2024, 7, 16, 8, 15), minute(2024, 7, 15, 13, 30)},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -362,22 +363,25 @@ func TestLatestUSEquitySession_OutsideTheCalendar(t *testing.T) {
 
 func TestTradeAvailable(t *testing.T) {
 	for _, tc := range []struct {
-		date       [3]int
-		v2, extend time.Time
+		date          [3]int
+		v2, overnight time.Time
 	}{
-		{[3]int{2024, 11, 27}, minute(2024, 11, 27, 21, 0), minute(2024, 11, 28, 1, 0)}, // standard time
-		{[3]int{2024, 11, 29}, minute(2024, 11, 29, 18, 0), minute(2024, 11, 30, 1, 0)}, // early close
-		{[3]int{2024, 7, 15}, minute(2024, 7, 15, 20, 0), minute(2024, 7, 16, 0, 0)},    // daylight time
-		{[3]int{2008, 2, 29}, minute(2008, 2, 29, 21, 15), minute(2008, 3, 1, 1, 0)},    // the 16:15 years
+		{[3]int{2024, 11, 27}, minute(2024, 11, 27, 21, 0), minute(2024, 11, 28, 9, 15)}, // standard time
+		{[3]int{2024, 11, 29}, minute(2024, 11, 29, 18, 0), minute(2024, 11, 30, 9, 15)}, // early close, Friday: Saturday 04:15
+		{[3]int{2024, 7, 15}, minute(2024, 7, 15, 20, 0), minute(2024, 7, 16, 8, 15)},    // daylight time
+		{[3]int{2008, 2, 29}, minute(2008, 2, 29, 21, 15), minute(2008, 3, 1, 9, 15)},    // the 16:15 years
+		{[3]int{2024, 11, 1}, minute(2024, 11, 1, 20, 0), minute(2024, 11, 2, 8, 15)},    // the Friday before clocks go back
+		{[3]int{2024, 3, 8}, minute(2024, 3, 8, 21, 0), minute(2024, 3, 9, 9, 15)},       // the Friday before clocks go forward
+		{[3]int{2024, 12, 31}, minute(2024, 12, 31, 21, 0), minute(2025, 1, 1, 9, 15)},   // into the next year
 	} {
 		s, err := USEquitySession(tc.date[0], time.Month(tc.date[1]), tc.date[2])
 		require.NoError(t, err)
 		v2, err := TradeAvailable(PolicyUSEquityCloseV2, s)
 		require.NoError(t, err)
-		ext, err := TradeAvailable(PolicyUSEquityExtendedV1, s)
+		overnight, err := TradeAvailable(PolicyUSEquityOvernightV1, s)
 		require.NoError(t, err)
 		assert.Equal(t, tc.v2, v2, "%v", tc.date)
-		assert.Equal(t, tc.extend, ext, "%v", tc.date)
+		assert.Equal(t, tc.overnight, overnight, "%v", tc.date)
 	}
 	_, err := TradeAvailable(PolicyScheduledCloseV1, Session{})
 	assert.ErrorIs(t, err, ErrMalformedData)

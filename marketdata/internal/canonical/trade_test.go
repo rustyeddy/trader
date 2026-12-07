@@ -252,23 +252,26 @@ func TestDecode_RejectsMalformedTradeFiles(t *testing.T) {
 	}
 }
 
-// TestTradeFile_TheExtendedPolicyMakesABarAvailableAt20NewYork checks a bar against
-// the policy its file names: under us-equity-extended-v1 the stock close is too
-// early, on an early-close day too, and 20:00 New York is right.
-func TestTradeFile_TheExtendedPolicyMakesABarAvailableAt20NewYork(t *testing.T) {
+// TestTradeFile_TheOvernightPolicyMakesABarAvailableAt0415TheNextDay checks a bar
+// against the policy its file names: under us-equity-overnight-v1 the stock close
+// and 20:00 New York are too early, on an early-close day too, and 04:15 New York
+// the next day is right.
+func TestTradeFile_TheOvernightPolicyMakesABarAvailableAt0415TheNextDay(t *testing.T) {
 	f := tradeFile(t)
 	f.Key.Month = time.November
-	f.Meta.AvailabilityPolicy = PolicyUSEquityExtendedV1
+	f.Meta.AvailabilityPolicy = PolicyUSEquityOvernightV1
 	early := tradeBar(t, 2024, 11, 29) // an early close: v2 gives 13:00 New York
 	f.Bars = []marketdata.Bar{early}
-	assert.ErrorIs(t, f.Validate(), ErrMalformedData, "the stock close is too early under the extended policy")
+	assert.ErrorIs(t, f.Validate(), ErrMalformedData, "the stock close is too early under the overnight policy")
+	f.Bars[0].AvailableAt = minute(2024, 11, 30, 1, 0) // 20:00 EST, the cutoff before overnight trading
+	assert.ErrorIs(t, f.Validate(), ErrMalformedData, "20:00 New York is too early")
 
-	f.Bars[0].AvailableAt = minute(2024, 11, 30, 1, 0) // 20:00 EST
+	f.Bars[0].AvailableAt = minute(2024, 11, 30, 9, 15) // 04:15 EST on Saturday
 	require.NoError(t, f.Validate())
 	got, err := Decode(strings.NewReader(encode(t, f)))
 	require.NoError(t, err)
-	assert.Equal(t, PolicyUSEquityExtendedV1, got.Meta.AvailabilityPolicy)
-	assert.Equal(t, minute(2024, 11, 30, 1, 0), got.Bars[0].AvailableAt)
+	assert.Equal(t, PolicyUSEquityOvernightV1, got.Meta.AvailabilityPolicy)
+	assert.Equal(t, minute(2024, 11, 30, 9, 15), got.Bars[0].AvailableAt)
 
 	f.Meta.AvailabilityPolicy = PolicyScheduledCloseV1
 	assert.ErrorIs(t, f.Validate(), ErrMalformedData, "an FX policy is not a trade policy")

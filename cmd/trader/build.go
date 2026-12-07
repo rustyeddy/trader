@@ -82,7 +82,7 @@ no bad records, keeps every bar already published and adds no unexplained gap;
 otherwise nothing is published and the series on disk stays as it was. It is
 published as a new version, switched in atomically; the version it replaces is
 kept under alpaca/versions/SPY/d1/ (ADR-098). Bars open at 09:30 and are
-available at 20:00 New York. A date after the US equity calendar's last
+available at 04:15 New York the next day (us-equity-overnight-v1). A date after the US equity calendar's last
 (2028-12-31) fails the build.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {

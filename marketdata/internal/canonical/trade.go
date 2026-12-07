@@ -85,8 +85,8 @@ func (f File) checkTradeMeta() error {
 	if f.Key.Interval != D1 {
 		return bad("only d1 is supported, not %q", string(f.Key.Interval))
 	}
-	if p := f.Meta.AvailabilityPolicy; p != PolicyUSEquityCloseV2 && p != PolicyUSEquityExtendedV1 {
-		return bad("availability policy %q, want %s or %s", p, PolicyUSEquityCloseV2, PolicyUSEquityExtendedV1)
+	if p := f.Meta.AvailabilityPolicy; p != PolicyUSEquityCloseV2 && p != PolicyUSEquityOvernightV1 {
+		return bad("availability policy %q, want %s or %s", p, PolicyUSEquityCloseV2, PolicyUSEquityOvernightV1)
 	}
 	if m.Calendar != CalendarUSEquityV3 {
 		return bad("calendar %q, want %s", m.Calendar, CalendarUSEquityV3)

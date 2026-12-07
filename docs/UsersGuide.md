@@ -362,7 +362,7 @@ The latest expected bar follows the calendar of the files' schema: the FX calend
 for OANDA quote data (the weekly close, the year-end holidays and the reviewed known
 provider holes) and the US equity calendar for Stooq and Alpaca trade data. A bar is
 expected once its availability policy makes it available (`scheduled-close-v1`,
-`us-equity-close-v2`, or `us-equity-extended-v1` for Alpaca: 20:00 New York), so a bar still forming and a market closure never count as
+`us-equity-close-v2`, or `us-equity-overnight-v1` for Alpaca: 04:15 New York the next day), so a bar still forming and a market closure never count as
 missing. No extra provider delay is modeled: a series one bar old is Behind until it
 is downloaded and built.
 

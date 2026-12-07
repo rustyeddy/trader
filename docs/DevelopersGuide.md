@@ -148,7 +148,8 @@ build:     raw partition --ReadSourcePartition--> marketdata.SourcePartition
   column of a row.
 - Alpaca SIP daily bars (ADR-098, [alpaca-daily.md](alpaca-daily.md)):
   `service.DownloadAlpaca` builds `alpaca.Client` (`feed=sip`,
-  `adjustment=split,dividend`, the request `end` 20 hours before the retrieval) and
+  `adjustment=split,dividend`, the request `end` `alpaca.FinalAfter`, 28h15m, before the retrieval, which a test holds
+  equal to the `us-equity-overnight-v1` availability) and
   `alpaca.WriteRaw` rewrites every raw month of the download
   (`layout.VariantPath`: `-d1-sip-split-dividend.csv`, beside the IEX partitions).
   `service.BuildAlpaca` joins them (`alpaca.ReadRaw`), parses them as one download

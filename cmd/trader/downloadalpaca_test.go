@@ -51,14 +51,14 @@ func TestDataAlpaca_DownloadBuildAndSummary(t *testing.T) {
 	root := storetest.Root(t)
 	requests := 0
 	srv := alpacaServer(t, "600", &requests)
-	now := time.Date(2024, 11, 30, 2, 0, 0, 0, time.UTC) // Friday 21:00 New York
+	now := time.Date(2024, 11, 30, 10, 0, 0, 0, time.UTC) // Saturday 05:00 New York
 
 	out, logs, err := runApp(t, alpacaApp(now), "data", "download", "--data-root", root, "--source", "alpaca", "--instrument", "spy", "--base-url", srv.URL)
 
 	require.NoError(t, err)
 	assert.Equal(t, 1, requests)
 	assert.Contains(t, out, filepath.Join(root, "alpaca/raw/SPY/2024/11/SPY-2024-11-d1-sip-split-dividend.csv")+": added, bars 4\n")
-	assert.Contains(t, out, "alpaca SPY d1: feed sip, adjustment split,dividend; retrieved 2024-11-30T02:00:00Z, bars stamped through 2024-11-29T06:00:00Z\n")
+	assert.Contains(t, out, "alpaca SPY d1: feed sip, adjustment split,dividend; retrieved 2024-11-30T10:00:00Z, bars stamped through 2024-11-29T05:45:00Z\n")
 	assert.Contains(t, out, "total: months 1 (added 1, changed 0, same 0); bars 4, 2024-11-25 to 2024-11-29\n")
 	for _, text := range []string{out, logs} {
 		assert.NotContains(t, text, "key-id-123")
@@ -70,7 +70,7 @@ func TestDataAlpaca_DownloadBuildAndSummary(t *testing.T) {
 	assert.Regexp(t, regexp.QuoteMeta(filepath.Join(root, "alpaca/versions/SPY/d1"))+`/[^/]+/2024/11/SPY-2024-11-d1\.csv: built, good 4, bad 0\n`, out)
 	assert.Regexp(t, `\nversion \d{8}T\d{6}\.\d{9}Z-[0-9a-f]{12}\n`, out)
 	assert.Contains(t, out, "as of 2024-11-30, archived at "+filepath.Join(root, "alpaca/snapshots/SPY"))
-	assert.Contains(t, out, "data: feed sip, adjustment split,dividend (total-return, documented), available at 20:00 New York (us-equity-extended-v1)\n")
+	assert.Contains(t, out, "data: feed sip, adjustment split,dividend (total-return, documented), available at 04:15 New York the next day (us-equity-overnight-v1)\n")
 	assert.Contains(t, out, "total: built 1, unchanged 0, replaced 0; good bars 4\n")
 
 	out, _, err = runApp(t, alpacaApp(now), "data", "summary", "--data-root", root)
@@ -84,7 +84,7 @@ func TestDataAlpaca_DownloadBuildAndSummary(t *testing.T) {
 func TestDataAlpaca_ARevisedDownloadReplacesTheSeriesAndKeepsTheOld(t *testing.T) {
 	root := storetest.Root(t)
 	requests := 0
-	now := time.Date(2024, 11, 30, 2, 0, 0, 0, time.UTC)
+	now := time.Date(2024, 11, 30, 10, 0, 0, 0, time.UTC)
 	for _, close := range []string{"600", "598.5"} {
 		srv := alpacaServer(t, close, &requests)
 		_, _, err := runApp(t, alpacaApp(now), "data", "download", "--data-root", root, "--source", "alpaca", "--instrument", "SPY", "--base-url", srv.URL)

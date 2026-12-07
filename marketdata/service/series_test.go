@@ -519,11 +519,12 @@ func loadAlpaca(t *testing.T, from, to time.Time) LoadResult {
 	return got
 }
 
-// TestBuildSeries_AlpacaBarsAreFinalAt20NewYorkAndRecordTheFeed builds an early
-// close and a normal day: the bars open at 09:30 like Stooq's, are available at
-// 20:00 New York, when the daily volume stops counting extended-hours trades, and
-// the files record the feed and the documented adjustment.
-func TestBuildSeries_AlpacaBarsAreFinalAt20NewYorkAndRecordTheFeed(t *testing.T) {
+// TestBuildSeries_AlpacaBarsAreAvailableAt0415TheNextDayAndRecordTheFeed builds an
+// early close and a normal day: the bars open at 09:30 like Stooq's, are available
+// at 04:15 New York the next day, after the overnight session and the free feed's
+// delay (us-equity-overnight-v1), and the files record the feed and the documented
+// adjustment.
+func TestBuildSeries_AlpacaBarsAreAvailableAt0415TheNextDayAndRecordTheFeed(t *testing.T) {
 	storetest.Root(t)
 
 	got, err := BuildSeries(context.Background(), alpacaSnapshot("a", day(time.November, 27), day(time.November, 29)), builtAt)
@@ -535,19 +536,19 @@ func TestBuildSeries_AlpacaBarsAreFinalAt20NewYorkAndRecordTheFeed(t *testing.T)
 	require.NoError(t, err)
 	f, err := s.Read(context.Background(), alpacaKey(time.November))
 	require.NoError(t, err)
-	assert.Equal(t, canonical.PolicyUSEquityExtendedV1, f.Meta.AvailabilityPolicy)
+	assert.Equal(t, canonical.PolicyUSEquityOvernightV1, f.Meta.AvailabilityPolicy)
 	assert.Equal(t, "sip", f.Meta.Trade.Feed)
 	assert.Equal(t, canonical.AdjustmentTotalReturn, f.Meta.Trade.Adjustment)
 	assert.Equal(t, canonical.EvidenceDocumented, f.Meta.Trade.AdjustmentEvidence)
 	assert.Equal(t, utc(2024, 11, 27, 14).Add(30*time.Minute), f.Bars[0].Time)
-	assert.Equal(t, utc(2024, 11, 28, 1), f.Bars[0].AvailableAt, "20:00 EST")
+	assert.Equal(t, utc(2024, 11, 28, 9).Add(15*time.Minute), f.Bars[0].AvailableAt, "04:15 EST the next day")
 	assert.Equal(t, utc(2024, 11, 29, 14).Add(30*time.Minute), f.Bars[1].Time)
-	assert.Equal(t, utc(2024, 11, 30, 1), f.Bars[1].AvailableAt, "an early close is final at 20:00 too")
+	assert.Equal(t, utc(2024, 11, 30, 9).Add(15*time.Minute), f.Bars[1].AvailableAt, "an early close too, on Saturday")
 
 	loaded := loadAlpaca(t, day(time.November, 1), day(time.December, 1))
 	require.Len(t, loaded.Series.Bars, 2)
 	assert.Equal(t, "sip", loaded.Data.Feed)
-	assert.Equal(t, canonical.PolicyUSEquityExtendedV1, loaded.Data.AvailabilityPolicy)
+	assert.Equal(t, canonical.PolicyUSEquityOvernightV1, loaded.Data.AvailabilityPolicy)
 }
 
 // TestBuildSeries_ADateAfterTheCalendarFailsAndKeepsTheSeries: a bar dated after

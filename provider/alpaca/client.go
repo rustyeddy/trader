@@ -32,8 +32,11 @@ const (
 	// SIP history except the latest 15 minutes.
 	MinRequestAge = 15 * time.Minute
 	// FinalAfter is how long after its stamp (midnight New York) a daily bar is
-	// complete: its volume counts extended-hours trades until 20:00 New York.
-	FinalAfter = 20 * time.Hour
+	// taken as complete: 04:15 New York the next day, when the overnight session
+	// that follows its date has ended and the free plan's 15-minute delay has
+	// passed (us-equity-overnight-v1, ADR-098). A stamp is a weekday and clocks
+	// change on a Sunday, so the 28h15m never spans a change.
+	FinalAfter = 28*time.Hour + 15*time.Minute
 )
 
 // HistoryStart is where Alpaca's daily history begins: its first SPY bar is

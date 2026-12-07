@@ -65,10 +65,10 @@ var profiles = map[seriesID]seriesProfile{
 var (
 	stooqTotalReturn = seriesProfile{currency: "USD", adjustment: canonical.AdjustmentTotalReturn,
 		evidence: canonical.EvidenceObserved, policy: canonical.PolicyUSEquityCloseV2}
-	// Alpaca's daily volume counts extended-hours trades, so its bar is final at
-	// 20:00 New York (canonical.PolicyUSEquityExtendedV1).
+	// Alpaca's SIP feed has an overnight session since 2026-12-06, so its bar is
+	// taken as final at 04:15 New York the next day (canonical.PolicyUSEquityOvernightV1).
 	alpacaSIPTotalReturn = seriesProfile{currency: "USD", adjustment: canonical.AdjustmentTotalReturn,
-		evidence: canonical.EvidenceDocumented, feed: "sip", policy: canonical.PolicyUSEquityExtendedV1}
+		evidence: canonical.EvidenceDocumented, feed: "sip", policy: canonical.PolicyUSEquityOvernightV1}
 )
 
 // SupportsSeries reports whether BuildSeries has the market rules of a series.

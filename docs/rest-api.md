@@ -95,8 +95,9 @@ exchange closures are not gaps; any other missing session is an `unexplained` ga
 
 `source=alpaca` serves SPY daily trade bars from Alpaca's consolidated (SIP) feed
 (ADR-098; [how to download and build them](alpaca-daily.md)). They are like Stooq's, with
-two differences: `available_at` is 20:00 New York (`"availability_policy":
-"us-equity-extended-v1"`), because Alpaca's daily volume counts extended-hours trades, and
+two differences: `available_at` is 04:15 New York on the next day (`"availability_policy":
+"us-equity-overnight-v1"`), after the overnight session that follows the bar's date and the
+free feed's 15-minute delay, and
 `data` names the feed, `"feed": "sip"`. The adjustment is `total-return`, `documented`
 (Alpaca's `adjustment=split,dividend`).
 

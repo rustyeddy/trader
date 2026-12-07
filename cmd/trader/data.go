@@ -109,8 +109,8 @@ the config file's instruments and base_url, which describe OANDA, are not used.
 
 With --source alpaca it downloads one symbol's whole daily history (SPY only)
 from Alpaca's consolidated SIP feed, adjusted for splits and dividends, from 2016
-to the latest bar final by now (20:00 New York, when the bar's volume stops
-counting extended-hours trades), into raw monthly files that name the feed and
+to the latest bar taken as final by now (04:15 New York the next day, after the
+overnight session and the free feed's delay; ADR-098), into raw monthly files that name the feed and
 adjustment, beside any IEX files, which are never touched:
 
   <data root>/alpaca/raw/SPY/<YYYY>/<MM>/SPY-<YYYY>-<MM>-d1-sip-split-dividend.csv

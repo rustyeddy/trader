@@ -60,7 +60,7 @@ func (a *app) runBuildAlpaca(cmd *cobra.Command, f buildFlags) error {
 		})
 	if built.Fingerprint != "" {
 		say("snapshot: %s as of %s, archived at %s\n", built.Fingerprint, built.SnapshotAsOf, filepath.Join(store.Root(), built.SnapshotPath))
-		say("data: feed %s, adjustment %s (total-return, documented), available at 20:00 New York (us-equity-extended-v1)\n", built.Feed, built.Adjustment)
+		say("data: feed %s, adjustment %s (total-return, documented), available at 04:15 New York the next day (us-equity-overnight-v1)\n", built.Feed, built.Adjustment)
 	}
 	sayVersion(say, "", built.Version, built.PreviousVersion)
 	switch {

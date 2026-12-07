@@ -26,33 +26,40 @@ import (
 // new policy name; changing the dates means a new calendar version.
 const PolicyUSEquityCloseV2 = "us-equity-close-v2"
 
-// PolicyUSEquityExtendedV1 names the availability rule of US equity daily bars
-// whose volume counts extended-hours trades (ADR-098): a bar opens at 09:30
+// PolicyUSEquityOvernightV1 names the availability rule of US equity daily bars
+// from a feed that carries overnight trading (ADR-098): a bar opens at 09:30
 // America/New_York on its exchange date, as under PolicyUSEquityCloseV2, and is
-// available at 20:00 New York on that date, when extended-hours trading ends, on
-// an early-close day too. Alpaca's daily bar is such a bar: its open, high, low and
-// close are the regular session's, but its volume keeps counting until 20:00, so
-// the bar is not final before then. Late is safe; early is not. The times are
-// modeled, not observed.
-const PolicyUSEquityExtendedV1 = "us-equity-extended-v1"
+// available at 04:15 New York on the next calendar day, on an early-close day
+// too. Alpaca's consolidated (SIP) feed has carried an overnight session, 21:00 to
+// 04:00 New York, since 2026-12-06, and its daily bar's volume counts trades
+// outside the regular session; which daily bar an overnight trade lands in is not
+// yet verified. 04:00 is when every trade that could belong to the bar of a date
+// has happened, under any assignment of the overnight session that follows it,
+// and the 15 minutes are the free plan's delay on SIP data. Late is safe; early is
+// not. The times are modeled, not observed.
+const PolicyUSEquityOvernightV1 = "us-equity-overnight-v1"
 
-// extendedCloseHour is the New York hour extended-hours trading ends.
-const extendedCloseHour = 20
+// When a bar is available under PolicyUSEquityOvernightV1: the end of the
+// overnight session after its date, in New York, plus the delayed feed's lag.
+const (
+	overnightEndHour = 4
+	delayedFeedLag   = 15 * time.Minute
+)
 
 // TradeAvailable returns when the daily bar of session s is available under
-// policy, PolicyUSEquityCloseV2 or PolicyUSEquityExtendedV1, or
+// policy, PolicyUSEquityCloseV2 or PolicyUSEquityOvernightV1, or
 // ErrMalformedData for another policy.
 func TradeAvailable(policy string, s Session) (time.Time, error) {
 	switch policy {
 	case PolicyUSEquityCloseV2:
 		return s.Available, nil
-	case PolicyUSEquityExtendedV1:
+	case PolicyUSEquityOvernightV1:
 		ny, err := newYork()
 		if err != nil {
 			return time.Time{}, fmt.Errorf("canonical: %w", err)
 		}
 		y, m, d := s.Open.In(ny).Date()
-		return time.Date(y, m, d, extendedCloseHour, 0, 0, 0, ny).UTC(), nil
+		return time.Date(y, m, d+1, overnightEndHour, 0, 0, 0, ny).Add(delayedFeedLag).UTC(), nil
 	default:
 		return time.Time{}, fmt.Errorf("%w: availability policy %q is not a US equity policy", ErrMalformedData, policy)
 	}

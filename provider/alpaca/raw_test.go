@@ -72,7 +72,7 @@ func TestWriteRaw_Refusals(t *testing.T) {
 		"out of order":              {[]Bar{bar("2024-03-04T05:00:00Z", "1"), bar("2024-03-01T05:00:00Z", "1")}, ErrMalformedData},
 		"a duplicate":               {[]Bar{bar("2024-03-01T05:00:00Z", "1"), bar("2024-03-01T05:00:00Z", "1")}, ErrMalformedData},
 		"a comma in a field":        {[]Bar{{T: "2024-03-01T05:00:00Z", O: "1,2", H: "1", L: "1", C: "1", V: "1"}}, ErrMalformedData},
-		"before 20:00 New York":     {[]Bar{bar("2026-12-06T05:00:00Z", "1")}, ErrIncomplete},
+		"before 04:15 the next day": {[]Bar{bar("2026-12-06T05:00:00Z", "1")}, ErrIncomplete},
 		"a stamp off midnight":      {[]Bar{bar("2026-12-05T19:04:06Z", "1")}, ErrMalformedData},
 		"the session still forming": {[]Bar{bar("2026-12-05T05:00:00Z", "1"), bar("2026-12-06T05:00:00Z", "1")}, ErrIncomplete},
 	} {
@@ -87,15 +87,18 @@ func TestWriteRaw_Refusals(t *testing.T) {
 	}
 }
 
-// TestWriteRaw_TheAvailabilityCutoff: a bar stamped midnight New York is final at
-// 20:00 New York that day, an early close too, and not a second before.
+// TestWriteRaw_TheAvailabilityCutoff: a bar stamped midnight New York is taken as
+// final at 04:15 New York the next day, after the overnight session that follows
+// it and the free feed's delay, an early close too, and not a second before.
 func TestWriteRaw_TheAvailabilityCutoff(t *testing.T) {
 	ctx := context.Background()
 	early := bar("2024-11-29T05:00:00Z", "602.55") // the day after Thanksgiving, closed at 13:00
-	final := time.Date(2024, 11, 30, 1, 0, 0, 0, time.UTC)
+	final := time.Date(2024, 11, 30, 9, 15, 0, 0, time.UTC)
 	storetest.Root(t)
 	_, err := WriteRaw(ctx, "SPY", final.Add(-time.Second), []Bar{early})
-	assert.ErrorIs(t, err, ErrIncomplete, "19:59:59 New York, six hours after the early close")
+	assert.ErrorIs(t, err, ErrIncomplete, "04:14:59 New York on Saturday")
+	_, err = WriteRaw(ctx, "SPY", time.Date(2024, 11, 30, 1, 0, 0, 0, time.UTC), []Bar{early})
+	assert.ErrorIs(t, err, ErrIncomplete, "20:00 New York, the cutoff before the overnight session, is too early")
 	got, err := WriteRaw(ctx, "SPY", final, []Bar{early})
 	require.NoError(t, err)
 	assert.Equal(t, 1, got[0].Bars)

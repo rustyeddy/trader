@@ -18,9 +18,10 @@ trader data download --data-root /srv/data --source alpaca --instrument SPY
   `adjustment=split,dividend` (not `all`, which also adjusts for spin-offs), from
   2016-01-01. There is no fallback to IEX: a refused request (for example 403) fails
   the download and writes nothing.
-- The request ends 20 hours before now: a daily bar is stamped at midnight New York and
-  is final at 20:00 New York, when its volume stops counting extended-hours trades.
-  That end is also far older than the 15 minutes the free plan requires for SIP data.
+- The request ends 28 hours 15 minutes before now: a daily bar is stamped at midnight
+  New York and is taken as final at 04:15 New York the next day, after the overnight
+  session that follows it (21:00 to 04:00, on the SIP feed since 2026-12-06) and the
+  free plan's 15-minute delay ([Availability](#availability)).
 - `--base-url` defaults to `https://data.alpaca.markets`. `--from`, `--to` and
   `--interval` do not apply: the whole history is downloaded each time.
 
@@ -86,10 +87,25 @@ nothing.
   04:00Z). Its high and low are the regular session's; its open and close are the
   official opening and closing prints. Its **volume includes extended-hours trades**.
 - **Times.** `time` is 09:30 New York, as for Stooq (14:30Z or 13:30Z). `available_at`
-  is 20:00 New York, on early-close days too (`us-equity-extended-v1`), because the
-  volume is not final before then.
+  is 04:15 New York on the next calendar day, on early-close days too
+  (`us-equity-overnight-v1`). See [Availability](#availability).
 - The canonical header records `"feed":"sip"`; the REST `data` object and
   `trader data build` print it.
+
+## Availability
+
+Until 2026-12-05 a daily bar was final at 20:00 New York: its volume counts pre-market
+and after-hours trades, and nothing traded on the SIP feed between 20:00 and 04:00.
+On 2026-12-06 Alpaca's SIP feed gained an overnight session, 21:00 to 04:00 New York,
+and its FAQ moves the trade date to a 20:00-to-20:00 day. Which daily bar an
+overnight trade lands in, and so when a bar is final, is not verified yet (ADR-098,
+open item). Until it is, a bar is taken as available at **04:15 New York the next
+day**: by 04:00 every trade that could belong to the bar of a date has happened,
+whichever bar the overnight session after it is assigned to, and the free plan
+delays SIP data by 15 minutes. This makes every bar, also those before 2026-12-06,
+available about eight hours later than before: a strategy acting at the next open
+still has the bar, one acting the same evening does not. If the verification shows
+a bar is final at 20:00 the cutoff can move back, under a new policy name.
 
 As built on 2026-12-07 (retrieved 2026-12-07T02:34:36Z), the series has 2,747 bars
 in 132 months, 2016-01-04 to 2026-12-04, no bad records and no missing session, and

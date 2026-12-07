@@ -52,26 +52,26 @@ func novemberBars(close string) []alpaca.Bar {
 	return []alpaca.Bar{spyBar("2024-11-25", close), spyBar("2024-11-26", close), spyBar("2024-11-27", close), spyBar("2024-11-29", close)}
 }
 
-func TestDownloadAlpacaRaw_AsksForTheBarsFinalAt20NewYork(t *testing.T) {
+func TestDownloadAlpacaRaw_AsksForTheBarsFinalAt0415NewYorkTheNextDay(t *testing.T) {
 	storetest.Root(t)
 	f := &fakeDaily{bars: append(novemberBars("600"), spyBar("2024-12-02", "600"))}
-	now := time.Date(2024, 11, 30, 0, 59, 59, 0, time.UTC) // 19:59:59 New York on the early close
+	now := time.Date(2024, 11, 30, 9, 14, 59, 0, time.UTC) // 04:14:59 New York the day after the early close
 
 	var months []AlpacaRawMonth
 	got, err := DownloadAlpacaRaw(context.Background(), nil, f, AlpacaDownloadRequest{Instrument: "SPY", Now: now}, func(m AlpacaRawMonth) { months = append(months, m) })
 
 	require.NoError(t, err)
 	require.Len(t, f.reqs, 1)
-	assert.Equal(t, alpaca.DailyRequest{Symbol: "SPY", End: now.Add(-20 * time.Hour)}, f.reqs[0])
+	assert.Equal(t, alpaca.DailyRequest{Symbol: "SPY", End: now.Add(-28*time.Hour - 15*time.Minute)}, f.reqs[0])
 	assert.True(t, f.reqs[0].End.Before(now.Add(-alpaca.MinRequestAge)), "the end is old enough for the free plan")
-	assert.Equal(t, 3, got.Bars, "the early close is not final until 20:00 New York")
-	assert.Equal(t, AlpacaDownload{Feed: "sip", Adjustment: "split,dividend", Retrieved: now, End: now.Add(-20 * time.Hour), Bars: 3,
+	assert.Equal(t, 3, got.Bars, "the early close is not taken as final until 04:15 New York the next day")
+	assert.Equal(t, AlpacaDownload{Feed: "sip", Adjustment: "split,dividend", Retrieved: now, End: now.Add(-28*time.Hour - 15*time.Minute), Bars: 3,
 		First: utc(2024, 11, 25, 0), Last: utc(2024, 11, 27, 0)}, got)
 	assert.Equal(t, []AlpacaRawMonth{{Year: 2024, Month: time.November, Path: "alpaca/raw/SPY/2024/11/SPY-2024-11-d1-sip-split-dividend.csv", Bars: 3, Action: "added"}}, months)
 
 	got, err = DownloadAlpacaRaw(context.Background(), nil, f, AlpacaDownloadRequest{Instrument: "SPY", Now: now.Add(time.Second)}, nil)
 	require.NoError(t, err)
-	assert.Equal(t, 4, got.Bars, "at 20:00 New York it is")
+	assert.Equal(t, 4, got.Bars, "at 04:15 New York it is")
 }
 
 func TestDownloadAlpacaRaw_Refusals(t *testing.T) {
@@ -156,11 +156,11 @@ func TestAlpacaRefresh_ADividendRevisesTheHistoryAsOneNewVersion(t *testing.T) {
 	assert.Equal(t, second.Version, again.Version, "the same raw months rebuild to the current version: nothing published")
 }
 
-// TestAlpacaRefresh_IsCurrentInTheSummary: after 20:00 New York on the early close
-// the series ends with it and is current.
+// TestAlpacaRefresh_IsCurrentInTheSummary: after 04:15 New York on the Saturday
+// after the early close the series ends with it and is current.
 func TestAlpacaRefresh_IsCurrentInTheSummary(t *testing.T) {
 	storetest.Root(t)
-	now := utc(2024, 11, 30, 2) // Friday 21:00 New York
+	now := utc(2024, 11, 30, 10) // Saturday 05:00 New York
 	_, err := refreshAlpaca(t, &fakeDaily{bars: novemberBars("600")}, now)
 	require.NoError(t, err)
 
@@ -168,9 +168,12 @@ func TestAlpacaRefresh_IsCurrentInTheSummary(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, []SummaryRow{{Source: "alpaca", Interval: "d1", Instruments: 1, Current: 1}}, got.Rows)
-	got, err = SummarizeData(context.Background(), nil, utc(2024, 12, 3, 1)) // Monday 20:00 New York
+	got, err = SummarizeData(context.Background(), nil, utc(2024, 12, 3, 9)) // Tuesday 04:00 New York
 	require.NoError(t, err)
-	assert.Equal(t, 1, got.Rows[0].Behind, "Monday's bar is final and missing")
+	assert.Equal(t, 1, got.Rows[0].Current, "Monday's bar is not available until 04:15")
+	got, err = SummarizeData(context.Background(), nil, utc(2024, 12, 3, 10)) // Tuesday 05:00 New York
+	require.NoError(t, err)
+	assert.Equal(t, 1, got.Rows[0].Behind, "Monday's bar is available and missing")
 }
 
 // TestAlpacaRefresh_FailuresKeepTheLastGoodSeries covers each way a refresh
@@ -217,4 +220,21 @@ func TestBuildAlpaca_Refusals(t *testing.T) {
 	require.NoError(t, store.Write(context.Background(), "alpaca/raw/SPY/2024/11/SPY-2024-11-d1-sip-split-dividend.csv", []byte("junk\n")))
 	_, err = BuildAlpaca(context.Background(), nil, AlpacaBuildRequest{Instrument: "SPY"}, nil)
 	assert.ErrorIs(t, err, alpaca.ErrMalformedData)
+}
+
+// TestAlpacaRefresh_TheDownloadCutoffIsTheBarsAvailability: alpaca.FinalAfter
+// after a bar's stamp, when a download first keeps it, is exactly the AvailableAt
+// the canonical policy (us-equity-overnight-v1) gives it. The provider cannot
+// import the policy, so this holds the two to one cutoff.
+func TestAlpacaRefresh_TheDownloadCutoffIsTheBarsAvailability(t *testing.T) {
+	storetest.Root(t)
+	_, err := refreshAlpaca(t, &fakeDaily{bars: novemberBars("600")}, utc(2024, 12, 1, 12))
+	require.NoError(t, err)
+	page := readSPY(t, utc(2024, 11, 1, 0), utc(2024, 12, 1, 0))
+	require.Len(t, page.Bars, 4)
+	for i, b := range novemberBars("600") {
+		stamp, err := time.Parse(time.RFC3339, b.T)
+		require.NoError(t, err)
+		assert.Equal(t, stamp.Add(alpaca.FinalAfter), page.Bars[i].AvailableAt, b.T)
+	}
 }

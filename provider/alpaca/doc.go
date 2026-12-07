@@ -10,8 +10,9 @@
 //
 // Alpaca stamps a daily bar at midnight America/New_York of its session date
 // (04:00Z or 05:00Z). Its open, high, low and close are the regular session's, but
-// its volume also counts extended-hours trades, until 20:00 New York, so a bar is
-// complete only FinalAfter its stamp.
+// its volume also counts trades outside it, and since 2026-12-06 the SIP feed has
+// an overnight session (21:00 to 04:00 New York), so a bar is taken as complete
+// only FinalAfter its stamp: 04:15 New York the next day.
 //
 // The raw files sit beside the plain partitions an earlier IEX download left
 // (alpaca/raw/<SYM>/<YYYY>/<MM>/<SYM>-<YYYY>-<MM>-d1.csv), with the feed and
