@@ -104,10 +104,11 @@ func RunBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest) (*B
 	if err != nil {
 		return nil, fmt.Errorf("backtest: run id: %w", err)
 	}
-	settings, err := trader.RunSettings(source)
+	settings, err := trader.RunSettings()
 	if err != nil {
 		return nil, fmt.Errorf("backtest: settings: %w", err)
 	}
+	settings.Source = source
 	rec := results.Record{
 		RunID: runID, Kind: "backtest", Source: source, Interval: req.Interval,
 		Instruments: req.Instruments, From: req.From.UTC(), To: req.To.UTC(), StartedAt: clock.Clock(),

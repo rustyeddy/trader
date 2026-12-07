@@ -469,8 +469,9 @@ func TestRunBacktest_JournalsTheRunInADirectoryNamedByItsRunID(t *testing.T) {
 // assertSettings checks a run's record holds the engine's settings.
 func assertSettings(t *testing.T, run runFiles) {
 	t.Helper()
-	settings, err := trader.RunSettings(SourceOANDA)
+	settings, err := trader.RunSettings()
 	require.NoError(t, err)
+	settings.Source = SourceOANDA
 	data, err := json.Marshal(settings)
 	require.NoError(t, err)
 	got, err := json.Marshal(run.rec["settings"])

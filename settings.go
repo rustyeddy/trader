@@ -148,18 +148,17 @@ type InstrumentLimits struct {
 	StopSpreadAllowance *num.Price `json:"stop_spread_allowance,omitempty"`
 }
 
-// RunSettings returns the settings of a RunSeries run of series from source, read
-// from a broker and account built as the run builds its own. It needs no bars, so
-// a caller can record them before a run starts, and keep them if it fails or is
-// cancelled.
-func RunSettings(source string) (Settings, error) {
+// RunSettings returns the settings of a RunSeries run, read from a broker and
+// account built as the run builds its own. It needs no bars, so a caller can
+// record them before a run starts, and keep them if it fails or is cancelled.
+// Source is left empty: it is the bars' source, which the caller resolves and
+// sets, as the run's summary does from the series it replays.
+func RunSettings() (Settings, error) {
 	br, act, err := newRunBroker()
 	if err != nil {
 		return Settings{}, err
 	}
-	s := settingsOf(br, act)
-	s.Source = source
-	return s, nil
+	return settingsOf(br, act), nil
 }
 
 // settingsOf reads the settings in effect for the account on the broker.

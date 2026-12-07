@@ -58,8 +58,10 @@ func TestRunSeries_SummaryReportsTheSettingsTheRunUsed(t *testing.T) {
 func TestRunSettings_AreTheOnesTheSummaryReports(t *testing.T) {
 	captureLogs(t)
 
-	before, err := RunSettings("test")
+	before, err := RunSettings()
 	require.NoError(t, err)
+	assert.Empty(t, before.Source, "the source is the caller's to set")
+	before.Source = "test" // what the caller resolves for wave's series
 	res, err := RunSeries(context.Background(), "x", time.Time{}, wave("EURUSD", 1, upThenDown...))
 	require.NoError(t, err)
 
