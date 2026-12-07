@@ -42,7 +42,16 @@ func TestUSEquitySession_ADRFixtures(t *testing.T) {
 		{"reopening in September 2001", 2001, 9, 17, minute(2001, 9, 17, 13, 30), minute(2001, 9, 17, 20, 0), false},
 		{"DST under the pre-2007 rule", 2000, 3, 15, minute(2000, 3, 15, 14, 30), minute(2000, 3, 15, 21, 0), false},
 		{"the day Stooq lacks in 1999 is a session", 1999, 11, 16, minute(1999, 11, 16, 14, 30), minute(1999, 11, 16, 21, 0), false},
-		{"last covered session", 2026, 12, 31, minute(2026, 12, 31, 14, 30), minute(2026, 12, 31, 21, 0), false},
+		{"last session of v2's years", 2026, 12, 31, minute(2026, 12, 31, 14, 30), minute(2026, 12, 31, 21, 0), false},
+		{"first session of 2027", 2027, 1, 4, minute(2027, 1, 4, 14, 30), minute(2027, 1, 4, 21, 0), false},
+		{"early close 2027, day after Thanksgiving", 2027, 11, 26, minute(2027, 11, 26, 14, 30), minute(2027, 11, 26, 18, 0), true},
+		{"no early close before the observed July 4 2027", 2027, 7, 2, minute(2027, 7, 2, 13, 30), minute(2027, 7, 2, 20, 0), false},
+		{"no early close before the observed Christmas 2027", 2027, 12, 23, minute(2027, 12, 23, 14, 30), minute(2027, 12, 23, 21, 0), false},
+		{"New Year 2028 on a Saturday closes no Friday", 2027, 12, 31, minute(2027, 12, 31, 14, 30), minute(2027, 12, 31, 21, 0), false},
+		{"first session of 2028", 2028, 1, 3, minute(2028, 1, 3, 14, 30), minute(2028, 1, 3, 21, 0), false},
+		{"early close 2028, before July 4", 2028, 7, 3, minute(2028, 7, 3, 13, 30), minute(2028, 7, 3, 17, 0), true},
+		{"early close 2028, day after Thanksgiving", 2028, 11, 24, minute(2028, 11, 24, 14, 30), minute(2028, 11, 24, 18, 0), true},
+		{"last covered session", 2028, 12, 29, minute(2028, 12, 29, 14, 30), minute(2028, 12, 29, 21, 0), false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, err := USEquitySession(c.year, c.month, c.day)
@@ -93,6 +102,12 @@ func TestUSEquitySession_RefusesClosedDays(t *testing.T) {
 		"day of mourning 2018":      utc(2018, 12, 5, 0),
 		"day of mourning 2025":      utc(2025, 1, 9, 0),
 		"first observed Juneteenth": utc(2022, 6, 20, 0),
+		"New Year's Day 2027":       utc(2027, 1, 1, 0),
+		"Good Friday 2027":          utc(2027, 3, 26, 0),
+		"Juneteenth 2027 observed":  utc(2027, 6, 18, 0),
+		"July 4 2027 observed":      utc(2027, 7, 5, 0),
+		"Christmas 2027 observed":   utc(2027, 12, 24, 0),
+		"Christmas 2028":            utc(2028, 12, 25, 0),
 		"Saturday":                  utc(2024, 3, 2, 0),
 		"Sunday":                    utc(2024, 3, 3, 0),
 	} {
@@ -107,12 +122,12 @@ func TestUSEquitySession_RefusesDatesOutsideTheCalendar(t *testing.T) {
 		m time.Month
 		d int
 	}{
-		"before": {1998, 12, 31}, "after": {2027, 1, 4}, "no such date": {2023, 2, 29}, "month 13": {2024, 13, 1},
+		"before": {1998, 12, 31}, "after": {2029, 1, 1}, "no such date": {2023, 2, 29}, "month 13": {2024, 13, 1},
 	} {
 		_, err := USEquitySession(d.y, d.m, d.d)
 		assert.ErrorIs(t, err, ErrOutsideCalendar, name)
 	}
-	_, err := USEquitySessionAt(minute(2027, 1, 4, 14, 30))
+	_, err := USEquitySessionAt(minute(2029, 1, 2, 14, 30))
 	assert.ErrorIs(t, err, ErrOutsideCalendar)
 }
 
@@ -144,20 +159,31 @@ func TestUSEquityBar_IsNotConsumableBeforeTheClose(t *testing.T) {
 // The table's version is its name: data built with it must not see it change.
 func TestEquityCalendar_IsPinned(t *testing.T) {
 	sum := sha256.Sum256(usEquityCalendarCSV)
-	assert.Equal(t, "3707e4810f1aa49495598f59e705f4ef032c2f1795fbfb54c7bcf104b47834fd", hex.EncodeToString(sum[:]),
-		"%s is never edited once data is built with it: add a new version", CalendarUSEquityV2)
+	assert.Equal(t, "c8afe3ba5a939d14ffaa5d5fadc14c9d1652647a486acd0b57ea3b3085b0825e", hex.EncodeToString(sum[:]),
+		"%s is never edited once data is built with it: add a new version", CalendarUSEquityV3)
 }
 
-// v2 only adds earlier years: the rows from 2005 are byte for byte those of
-// us-equity-calendar-v1, whose hash of those rows this is.
-func TestEquityCalendar_KeepsTheRowsOfV1(t *testing.T) {
+// rowsHash hashes the table's rows dated in [from, to), compared as text.
+func rowsHash(from, to string) string {
 	h := sha256.New()
 	for _, line := range strings.SplitAfter(string(usEquityCalendarCSV), "\n") {
-		if strings.HasPrefix(line, "20") && line >= "2005" {
+		if (strings.HasPrefix(line, "19") || strings.HasPrefix(line, "20")) && line >= from && line < to {
 			h.Write([]byte(line))
 		}
 	}
-	assert.Equal(t, "1fe79256148440e314433dd922aa388ff6803aa515bb9ba62b88751eb6594455", hex.EncodeToString(h.Sum(nil)))
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// v2 only added earlier years: the rows of 2005 to 2026 are byte for byte those
+// of us-equity-calendar-v1, whose hash of those rows this is.
+func TestEquityCalendar_KeepsTheRowsOfV1(t *testing.T) {
+	assert.Equal(t, "1fe79256148440e314433dd922aa388ff6803aa515bb9ba62b88751eb6594455", rowsHash("2005", "2027"))
+}
+
+// v3 only adds later years: the rows of 1999 to 2026 are byte for byte those of
+// us-equity-calendar-v2, whose hash of its rows this is.
+func TestEquityCalendar_KeepsTheRowsOfV2(t *testing.T) {
+	assert.Equal(t, "8b2169ceab661070636ea974298ad51415dcf510834d5454adf3ce98826bb3bf", rowsHash("1999", "2027"))
 }
 
 // Closures per year, scheduled and unscheduled, and the number of early closes, so
@@ -179,8 +205,9 @@ func TestEquityCalendar_YearlyCounts(t *testing.T) {
 		"2005": 8, "2006": 9, "2007": 10, "2008": 9, "2009": 9, "2010": 9, "2011": 8, "2012": 11,
 		"2013": 9, "2014": 9, "2015": 9, "2016": 9, "2017": 9, "2018": 10, "2019": 9, "2020": 9,
 		"2021": 9, "2022": 9, "2023": 10, "2024": 10, "2025": 11, "2026": 10,
+		"2027": 10, "2028": 9,
 	}, closed)
-	assert.Equal(t, 62, early, "15 from 1999 to 2004 and 47 from 2005")
+	assert.Equal(t, 65, early, "15 from 1999 to 2004, 47 from 2005 to 2026, 1 in 2027 and 2 in 2028")
 }
 
 func TestParseEquityCalendar_RejectsMalformedTables(t *testing.T) {
@@ -196,7 +223,7 @@ func TestParseEquityCalendar_RejectsMalformedTables(t *testing.T) {
 		"field count":       head + "2024-01-01,closed\n",
 		"bad date":          head + "2024-1-1,closed,s\n",
 		"before the range":  head + "1998-01-01,closed,s\n",
-		"after the range":   head + "2027-01-01,closed,s\n",
+		"after the range":   head + "2029-01-01,closed,s\n",
 		"weekend":           head + "2024-01-06,closed,s\n",
 		"out of order":      head + "2024-01-02,closed,s\n2024-01-01,closed,s\n",
 		"duplicate":         head + "2024-01-01,closed,s\n2024-01-01,early,s\n",
@@ -240,6 +267,15 @@ func TestUSEquityGaps_ARunCrossesClosuresAsOneGap(t *testing.T) {
 	assert.Equal(t, []Gap{{Start: minute(2011, 2, 17, 14, 30), End: minute(2011, 2, 23, 14, 30), Bars: 3, Closure: Open}}, gaps)
 }
 
+// New Year's Day 2027 and the weekend after it are not a gap: the series runs
+// from the last session of 2026 to the first of 2027 (#795).
+func TestUSEquityGaps_TheYearEndIsNotAGap(t *testing.T) {
+	gaps, err := USEquityGaps([]marketdata.Bar{tradeBar(t, 2026, 12, 31), tradeBar(t, 2027, 1, 4)})
+
+	require.NoError(t, err)
+	assert.Empty(t, gaps)
+}
+
 func TestUSEquityGaps_RefusesABarThatIsNotASessionOpen(t *testing.T) {
 	bars := tradeBars(t, 16, 17)
 	bars[1].Time = bars[1].Time.Add(time.Hour)
@@ -263,6 +299,11 @@ func TestLatestUSEquitySession(t *testing.T) {
 		{"the weekend after an early close", minute(2024, 11, 30, 12, 0), minute(2024, 11, 29, 14, 30)},
 		{"before 2009 a bar is available 15 minutes after the close", minute(2008, 2, 29, 21, 10), minute(2008, 2, 28, 14, 30)},
 		{"before 2009, once available", minute(2008, 2, 29, 21, 15), minute(2008, 2, 29, 14, 30)},
+		{"New Year's Day 2027: the last session of 2026", minute(2027, 1, 1, 17, 0), minute(2026, 12, 31, 14, 30)},
+		{"a minute before the first 2027 close, still 2026", minute(2027, 1, 4, 20, 59), minute(2026, 12, 31, 14, 30)},
+		{"the first 2027 session, once available", minute(2027, 1, 4, 21, 0), minute(2027, 1, 4, 14, 30)},
+		{"after the 2027 early close", minute(2027, 11, 26, 18, 0), minute(2027, 11, 26, 14, 30)},
+		{"after the last covered session", minute(2028, 12, 31, 12, 0), minute(2028, 12, 29, 14, 30)},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -290,6 +331,8 @@ func TestFirstUSEquitySessionIn(t *testing.T) {
 		{"a weekend expects none", minute(2024, 11, 30, 0, 0), minute(2024, 12, 2, 0, 0), later, time.Time{}},
 		{"a session not yet available is not expected", minute(2024, 11, 27, 0, 0), minute(2024, 11, 28, 0, 0), minute(2024, 11, 27, 20, 59), time.Time{}},
 		{"once available it is", minute(2024, 11, 27, 0, 0), minute(2024, 11, 28, 0, 0), minute(2024, 11, 27, 21, 0), minute(2024, 11, 27, 14, 30)},
+		{"across the year end, the first 2027 session", minute(2027, 1, 1, 0, 0), minute(2027, 1, 6, 0, 0), minute(2027, 2, 1, 0, 0), minute(2027, 1, 4, 14, 30)},
+		{"New Year's Day 2027 and a weekend expect none", minute(2027, 1, 1, 0, 0), minute(2027, 1, 4, 0, 0), minute(2027, 2, 1, 0, 0), time.Time{}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -299,12 +342,12 @@ func TestFirstUSEquitySessionIn(t *testing.T) {
 			assert.Equal(t, tc.want, got.Open)
 		})
 	}
-	_, _, err := FirstUSEquitySessionIn(minute(2027, 1, 4, 0, 0), minute(2027, 1, 6, 0, 0), minute(2027, 2, 1, 0, 0))
+	_, _, err := FirstUSEquitySessionIn(minute(2029, 1, 1, 0, 0), minute(2029, 1, 3, 0, 0), minute(2029, 2, 1, 0, 0))
 	assert.ErrorIs(t, err, ErrOutsideCalendar)
 }
 
 func TestLatestUSEquitySession_OutsideTheCalendar(t *testing.T) {
-	_, err := LatestUSEquitySession(minute(2027, 1, 5, 12, 0))
+	_, err := LatestUSEquitySession(minute(2029, 1, 2, 12, 0))
 	assert.ErrorIs(t, err, ErrOutsideCalendar)
 	_, err = LatestUSEquitySession(minute(1999, 1, 4, 12, 0))
 	assert.ErrorIs(t, err, ErrOutsideCalendar, "the first covered session is not available yet, and the day before is outside")

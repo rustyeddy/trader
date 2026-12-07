@@ -82,7 +82,7 @@ func TestBuildSeries_WritesSessionTimesProvenanceAndTheArchive(t *testing.T) {
 	assert.Equal(t, canonical.Meta{RawFingerprint: "one3", BuilderVersion: TradeBuilderVersion, ValidatorVersion: TradeValidatorVersion,
 		AvailabilityPolicy: "us-equity-close-v2", BuiltAt: builtAt, Trade: &canonical.TradeMeta{
 			PriceBasis: "trade", Currency: "USD", VolumeUnit: "shares", Adjustment: "total-return", AdjustmentEvidence: "observed",
-			SnapshotFingerprint: got.Fingerprint, SnapshotAsOf: "2026-09-10", Calendar: "us-equity-calendar-v2",
+			SnapshotFingerprint: got.Fingerprint, SnapshotAsOf: "2026-09-10", Calendar: "us-equity-calendar-v3",
 		}}, march.Meta)
 	assert.Equal(t, utc(2024, 3, 8, 14).Add(30*time.Minute), march.Bars[0].Time, "09:30 New York, standard time")
 	assert.Equal(t, utc(2024, 3, 8, 21), march.Bars[0].AvailableAt)
@@ -198,7 +198,7 @@ func TestBuildSeries_RefusalsWriteNothing(t *testing.T) {
 		"row with a time of day": {func(s *Snapshot) { s.Partitions[0].Rows[0].Bar.Time = utc(2024, 3, 4, 9) }, marketdata.ErrInvalidSource},
 		"outside the calendar": {func(s *Snapshot) {
 			s.Partitions = s.Partitions[:1]
-			s.Partitions[0].Year, s.Partitions[0].Rows[0].Bar.Time = 2027, utc(2027, 3, 4, 0)
+			s.Partitions[0].Year, s.Partitions[0].Rows[0].Bar.Time = 2029, utc(2029, 3, 5, 0)
 		}, canonical.ErrOutsideCalendar},
 		"no date":              {func(s *Snapshot) { s.AsOf = "" }, ErrSnapshotDate},
 		"malformed date":       {func(s *Snapshot) { s.AsOf = "yesterday" }, ErrSnapshotDate},

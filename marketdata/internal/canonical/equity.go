@@ -33,15 +33,16 @@ const lateFundCloseDelay = 15 * time.Minute
 // lateFundCloseEnd is the first exchange date (UTC midnight) without the delay.
 var lateFundCloseEnd = time.Date(2009, time.March, 1, 0, 0, 0, 0, time.UTC)
 
-// CalendarUSEquityV2 names the embedded table of full closures and early closes,
-// 1999-01-01 to 2026-12-31. It carries the dates of v1 (2005 on) unchanged and
-// adds the earlier years; files built under v1 are stale and are rebuilt.
-const CalendarUSEquityV2 = "us-equity-calendar-v2"
+// CalendarUSEquityV3 names the embedded table of full closures and early closes,
+// 1999-01-01 to 2028-12-31. It carries the dates of us-equity-calendar-v2 (1999
+// to 2026) unchanged and adds 2027 and 2028; files built under v2 are stale and
+// are rebuilt.
+const CalendarUSEquityV3 = "us-equity-calendar-v3"
 
-// The years CalendarUSEquityV2 covers, inclusive.
+// The years CalendarUSEquityV3 covers, inclusive.
 const (
 	equityFirstYear = 1999
-	equityLastYear  = 2026
+	equityLastYear  = 2028
 )
 
 var (
@@ -65,7 +66,7 @@ type Session struct {
 	Early bool
 }
 
-//go:embed us_equity_calendar_v2.csv
+//go:embed us_equity_calendar_v3.csv
 var usEquityCalendarCSV []byte
 
 // dayKind is what the calendar says about a listed date.
@@ -154,7 +155,7 @@ func isWeekend(t time.Time) bool {
 }
 
 // USEquitySession returns the session of the exchange date year-month-day under
-// PolicyUSEquityCloseV2 and CalendarUSEquityV2. It reports ErrOutsideCalendar
+// PolicyUSEquityCloseV2 and CalendarUSEquityV3. It reports ErrOutsideCalendar
 // for a date the calendar does not cover, including one that does not exist, and
 // ErrNonSession for a weekend or full closure.
 func USEquitySession(year int, month time.Month, day int) (Session, error) {
@@ -162,7 +163,7 @@ func USEquitySession(year int, month time.Month, day int) (Session, error) {
 	text := date.Format(time.DateOnly)
 	if date.Year() != year || date.Month() != month || date.Day() != day || year < equityFirstYear || year > equityLastYear {
 		return Session{}, fmt.Errorf("%w: %04d-%02d-%02d, %s covers %d to %d", ErrOutsideCalendar,
-			year, int(month), day, CalendarUSEquityV2, equityFirstYear, equityLastYear)
+			year, int(month), day, CalendarUSEquityV3, equityFirstYear, equityLastYear)
 	}
 	days, err := usEquityCalendar()
 	if err != nil {
@@ -208,7 +209,7 @@ func USEquitySessionAt(open time.Time) (Session, error) {
 	return s, nil
 }
 
-// LatestUSEquitySession returns the latest session of CalendarUSEquityV2 whose
+// LatestUSEquitySession returns the latest session of CalendarUSEquityV3 whose
 // daily bar is available at now under PolicyUSEquityCloseV2: a session still
 // trading, or closed and not yet available, is not, and weekends and closures have
 // none. It reports ErrOutsideCalendar when the calendar does not reach now's date.
@@ -232,7 +233,7 @@ func LatestUSEquitySession(now time.Time) (Session, error) {
 	}
 }
 
-// FirstUSEquitySessionIn returns the first session of CalendarUSEquityV2 whose
+// FirstUSEquitySessionIn returns the first session of CalendarUSEquityV3 whose
 // daily bar opens in [from, to) and is available at now, and false when there is
 // none: weekends and full closures are not sessions, and a session still trading,
 // or closed and not yet available, is not expected yet. It reports

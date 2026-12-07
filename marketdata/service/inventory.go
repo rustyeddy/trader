@@ -272,7 +272,7 @@ func latestExpected(source, instrument string, interval canonical.Interval, m ca
 		})
 		return t, "", err
 	}
-	// A trade file's calendar is CalendarUSEquityV2: the codec reads no other.
+	// A trade file's calendar is CalendarUSEquityV3: the codec reads no other.
 	session, err := canonical.LatestUSEquitySession(now)
 	if errors.Is(err, canonical.ErrOutsideCalendar) {
 		return time.Time{}, firstLine(err), nil

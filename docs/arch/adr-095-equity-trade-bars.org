@@ -7,7 +7,7 @@ Accepted (owner approval 2026-11-26, #733). The =canonical-trade-v1= encoding,
 the availability policy (now =us-equity-close-v2=, amended in section 4) and the calendar are implemented (#734), as are the Stooq SPY
 build and bar reads (#735, =docs/stooq-daily.md=); the engine rules and first
 backtest are not. The calendar's sources are cited in
-=us_equity_calendar_v2.csv= (see the amendment in section 4). The 2011-02-17 condition in section 4 still
+=us_equity_calendar_v3.csv= (see the amendments in section 4). The 2011-02-17 condition in section 4 still
 applies. It
 amends ADR-090 (which
 deferred a persisted trade series to "a separate ADR and schema decision") and
@@ -209,7 +209,7 @@ by the build, never inferred by a reader.
 
 ** 4. Daily time, availability and calendar
 
-(Amended below: the calendar is now =us-equity-calendar-v2= and the policy
+(Amended below: the calendar is now =us-equity-calendar-v3= and the policy
 =us-equity-close-v2=.)
 
 Policy =us-equity-close-v1=, for the exchange date =D= of a row, in
@@ -307,6 +307,51 @@ February 2009); late is safe, early is not. The 13:15 early-close time is the
 same conservative assumption, not separately sourced. Files built under v1 are
 stale and are rebuilt. The fixtures in the table above are all after the cutoff
 and unchanged. A new equity series must check that this rule covers its venue.
+
+*** Amendment: =us-equity-calendar-v3= (#795)
+
+=us-equity-calendar-v2= ends on 2026-12-31, so from the first 2027 session
+(Monday 2027-01-04) a 2027 bar could not be built, and freshness, the strict
+audit and the refresh of the daily series reported the date as outside the
+calendar. =us-equity-calendar-v3= covers 1999-01-01 to 2028-12-31. It replaces
+v2: its rows of 1999 to 2026 are byte for byte those of v2 (a test pins their
+hash), and it adds 2027 and 2028 from the NYSE Group release of 23 December 2025
+(2026, 2027 and 2028 Holiday and Early Closings Calendar), checked on
+2026-12-06 against the NYSE holidays page, which agrees; the 8 November 2024
+release gives the same 2027 dates.
+
+- *2027:* ten full closures, among them New Year's Day on Friday 2027-01-01 and
+  three observed holidays (Juneteenth on Friday 06-18, Independence Day on Monday
+  07-05, Christmas on Friday 12-24), and one 1:00 pm close, Friday 2027-11-26.
+  No publication lists an early close on 07-02 or 12-23, so neither is listed.
+- *2028:* nine full closures (New Year's Day falls on a Saturday and is not
+  observed, so Friday 2027-12-31 is a regular session) and two 1:00 pm closes,
+  Monday 2028-07-03 and Friday 2028-11-24.
+- Builds record v3; the codec reads no other calendar, so files built under v2
+  are stale (reported, never served) and are rebuilt: Stooq SPY and QQQ d1, and
+  any other equity series built before this change. Archived runs keep the
+  calendar they recorded.
+- The FX calendar needs nothing: its year-end windows are rules of month and
+  day, with no last year, and 2026/27 has the same layout (Christmas and New
+  Year's Day on a Friday) as 2020/21, which the 2005 to 2026 archive check
+  covered.
+
+*Open question for the owner: how the calendar is kept current.* Each version
+ends at the last year the NYSE has published, and a date after it stops the
+build, freshness and the strict audit. Two ways to keep ahead of that:
+
+1. *An issue each autumn* to add the next year, so each version adds one year.
+2. *Every published year*: whenever a new NYSE release appears (usually in
+   November or December, about three years ahead), a new version adds every year
+   it publishes.
+
+Recommendation, not a decision: option 2, with a dated reminder each autumn
+to look for the release. A release states three years, so each version then
+runs at least two years past the current date, and a missed autumn does not
+stop data on 1 January. Either way an unscheduled closure (a national day of
+mourning) still needs a new version when it is announced, and the outside-the-
+calendar error remains the backstop. v3 includes 2028 because #795 asked for
+every year already published; that does not settle the question.
 
 ** 5. First-test execution and scope
 

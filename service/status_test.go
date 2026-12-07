@@ -46,7 +46,7 @@ func TestStatus_AStooqSeriesIsJudgedOnTheEquityCalendarAndNamesItsData(t *testin
 	assert.Equal(t, 2, spy.Bars)
 	assert.Empty(t, spy.LoadError)
 	assert.Equal(t, &SeriesData{PriceBasis: "trade", Currency: "USD", VolumeUnit: "shares", Adjustment: "total-return",
-		AdjustmentEvidence: "observed", AvailabilityPolicy: "us-equity-close-v2", Calendar: "us-equity-calendar-v2",
+		AdjustmentEvidence: "observed", AvailabilityPolicy: "us-equity-close-v2", Calendar: "us-equity-calendar-v3",
 		SnapshotFingerprint: fingerprint, SnapshotAsOf: "2026-09-10"}, spy.Data)
 	assert.Equal(t, []AuditMonth{
 		{Year: 2024, Month: 3, State: "loaded", Path: "stooq/canonical/SPY/2024/03/SPY-2024-03-d1.csv", Good: 1},

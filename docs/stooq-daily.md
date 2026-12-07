@@ -69,7 +69,7 @@ Running the command again leaves every month `unchanged`.
   fractional volume, a duplicate, a row out of order) are kept in their month's file as
   bad records, the command fails after publishing, and strict reads refuse those months.
 - **A file that cannot be read** (wrong format, ticker or period, a malformed date or
-  number) and **a date outside the calendar** (1999 to 2026) fail the build with nothing
+  number) and **a date outside the calendar** (1999 to 2028, `us-equity-calendar-v3`) fail the build with nothing
   written.
 - **A new download** replaces the whole series. Old snapshots stay archived. A snapshot
   that lacks a month already on disk is refused. A rebuild that stops part way leaves two
@@ -93,7 +93,9 @@ never served, until rebuilt. With the new binary:
 - **Prices are dividend- and split-adjusted** (total return), observed by comparison, not
   documented by Stooq. They are not what traded on the day.
 - **Times are modeled** from the NYSE calendar for both symbols: open 09:30, available at
-  16:00 or the 13:00 early close (`us-equity-close-v2`).
+  16:00 or the 13:00 early close (`us-equity-close-v2`). The calendar,
+  `us-equity-calendar-v3`, lists the NYSE's published closures and early closes from
+  1999 to 2028; a date after 2028-12-31 is outside it.
 - **Before 2009-03-01 a bar is available 15 minutes later**, at 16:15 or 13:15. QQQ (until
   December 2004) and SPY (until late February 2009) were on the American Stock Exchange,
   where they traded until 16:15, and which close Stooq records for those years is not
