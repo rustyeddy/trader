@@ -82,7 +82,7 @@ shares. The response also carries:
 "data": {
   "price_basis": "trade", "currency": "USD", "volume_unit": "shares",
   "adjustment": "total-return", "adjustment_evidence": "observed",
-  "availability_policy": "us-equity-close-v2", "calendar": "us-equity-calendar-v2",
+  "availability_policy": "us-equity-close-v2", "calendar": "us-equity-calendar-v3",
   "snapshot_fingerprint": "sha256:54b6...ee6b", "snapshot_as_of": "2026-09-10"
 }
 ```

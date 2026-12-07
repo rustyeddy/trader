@@ -211,7 +211,7 @@ a closed day is a bad record of its month, counted by reason. Each instrument al
 gets a line that says what the data is, from its files:
 
 ```
-SPY: data: trade prices in USD, adjustment total-return (observed), calendar us-equity-calendar-v2; snapshot sha256:54b6... as of 2026-09-10
+SPY: data: trade prices in USD, adjustment total-return (observed), calendar us-equity-calendar-v3; snapshot sha256:54b6... as of 2026-09-10
 ```
 
 that is, trade-price bars, split- and dividend-adjusted (`total-return`, established
@@ -326,7 +326,7 @@ and are not counted. Each series counts once, in exactly one column:
 - **Raw only**: raw (or unzipped) files and no canonical month.
 - **Unknown**: the canonical months are sound, but the latest expected bar cannot be
   told: an interval canonical does not support, or a date past the end of the US
-  equity calendar.
+  equity calendar (`us-equity-calendar-v3`, which covers 1999-01-01 to 2028-12-31).
 
 The latest expected bar follows the calendar of the files' schema: the FX calendar
 for OANDA quote data (the weekly close, the year-end holidays and the reviewed known

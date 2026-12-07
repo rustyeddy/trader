@@ -1,13 +1,17 @@
-# us-equity-calendar-v2
+# us-equity-calendar-v3
 #
 # Full closures and 1:00 pm closes of the New York Stock Exchange, 1999-01-01 to
-# 2026-12-31 (ADR-095 section 4). Every other Monday to Friday is a regular
+# 2028-12-31 (ADR-095 section 4). Every other Monday to Friday is a regular
 # session. Unscheduled late openings and intraday halts are not listed.
 #
-# Each row names the publication it was checked against (2026-11-26): the New
-# York Stock Exchange's own pages and releases, or those of its parent company.
-# The rows from 2005 are those of us-equity-calendar-v1, unchanged; v2 adds 1999
-# to 2004.
+# Each row names the publication it was checked against: the New York Stock
+# Exchange's own pages and releases, or those of its parent company. The rows to
+# 2026 are those of us-equity-calendar-v2, unchanged (checked 2026-11-26); v3 adds
+# 2027 and 2028, checked 2026-12-06 against release-2026 and the NYSE holidays
+# page (page-2026-12), which agree. release-2025 lists the same 2027 dates. 2027
+# has one 1:00 pm close (November 26): neither publication lists one on July 2 or
+# December 23. New Year's Day 2028 falls on a Saturday and is not observed, so
+# 2027-12-31 is a regular session.
 #
 # A version is never edited once data has been built with it: a correction or
 # another year is a new version.
@@ -52,6 +56,10 @@
 #   NYSE Group, 2023, 2024 and 2025 Holiday and Early Closings Calendar (21 Dec 2022)
 # source release-2025 https://s2.q4cdn.com/154085107/files/doc_news/NYSE-Group-Announces-2025-2026-and-2027-Holiday-and-Early-Closings-Calendar-2024.pdf
 #   NYSE Group, 2025, 2026 and 2027 Holiday and Early Closings Calendar (8 Nov 2024)
+# source release-2026 https://s2.q4cdn.com/154085107/files/doc_news/NYSE-Group-Announces-2026-2027-and-2028-Holiday-and-Early-Closings-Calendar-2025.pdf
+#   NYSE Group, 2026, 2027 and 2028 Holiday and Early Closings Calendar (23 Dec 2025; retrieved 2026-12-06)
+# source page-2026-12 https://www.nyse.com/markets/hours-calendars
+#   NYSE Holidays and Trading Hours page, 2026 to 2028 (retrieved 2026-12-06)
 # source sandy-2012-10-28 https://web.archive.org/web/20121101084330/http://www.nyse.com:80/press/1351243418010.html
 #   NYSE Euronext Statement on Closure of U.S. Markets on Monday Oct. 29 (NYSE news release, 28 Oct 2012)
 # source sandy-2012-10-29 https://web.archive.org/web/20121102000528/http://www.nyse.com:80/press/1351243421978.html
@@ -386,3 +394,25 @@ date,kind,source
 2026-11-27,early,release-2025
 2026-12-24,early,release-2025
 2026-12-25,closed,release-2025
+2027-01-01,closed,release-2026
+2027-01-18,closed,release-2026
+2027-02-15,closed,release-2026
+2027-03-26,closed,release-2026
+2027-05-31,closed,release-2026
+2027-06-18,closed,release-2026
+2027-07-05,closed,release-2026
+2027-09-06,closed,release-2026
+2027-11-25,closed,release-2026
+2027-11-26,early,release-2026
+2027-12-24,closed,release-2026
+2028-01-17,closed,release-2026
+2028-02-21,closed,release-2026
+2028-04-14,closed,release-2026
+2028-05-29,closed,release-2026
+2028-06-19,closed,release-2026
+2028-07-03,early,release-2026
+2028-07-04,closed,release-2026
+2028-09-04,closed,release-2026
+2028-11-23,closed,release-2026
+2028-11-24,early,release-2026
+2028-12-25,closed,release-2026

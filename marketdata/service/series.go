@@ -133,7 +133,7 @@ func BuildSeries(ctx context.Context, s Snapshot, builtAt time.Time) (SeriesBuil
 	meta := canonical.TradeMeta{
 		PriceBasis: canonical.PriceBasisTrade, Currency: profile.currency, VolumeUnit: canonical.VolumeShares,
 		Adjustment: profile.adjustment, AdjustmentEvidence: profile.evidence,
-		SnapshotFingerprint: fingerprint, SnapshotAsOf: asOf, Calendar: canonical.CalendarUSEquityV2,
+		SnapshotFingerprint: fingerprint, SnapshotAsOf: asOf, Calendar: canonical.CalendarUSEquityV3,
 	}
 	for i := range files {
 		trade := meta

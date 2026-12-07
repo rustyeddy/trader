@@ -242,7 +242,9 @@ func TestInventory_TradeDataFollowsTheEquityCalendar(t *testing.T) {
 	assert.Equal(t, 1, current.Months)
 	behind := stateOf(t, inventory(t, utc(2024, 1, 10, 21)), "stooq", "SPY", "d1")
 	assert.Equal(t, Behind, behind.State, "Wednesday's bar is available at its close")
-	unknown := stateOf(t, inventory(t, utc(2027, 1, 5, 12)), "stooq", "SPY", "d1")
+	in2027 := stateOf(t, inventory(t, utc(2027, 1, 5, 12)), "stooq", "SPY", "d1")
+	assert.Equal(t, Behind, in2027.State, "2027 is judged on the calendar, not unknown (#795)")
+	unknown := stateOf(t, inventory(t, utc(2029, 1, 2, 12)), "stooq", "SPY", "d1")
 	assert.Equal(t, Unknown, unknown.State)
 	assert.Contains(t, unknown.Reason, "outside the calendar")
 }

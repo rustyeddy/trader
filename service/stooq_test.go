@@ -135,23 +135,25 @@ func TestBuildStooq_QQQFromItsFirstYearAndAnOldCalendarIsRebuilt(t *testing.T) {
 	require.Len(t, page.Bars, 1)
 	assert.Equal(t, "total-return", page.Data.Adjustment)
 
-	// A file of the retired calendar is never served, and a build replaces it.
+	// A file of a retired calendar is never served, and a build replaces it.
 	path := "stooq/canonical/QQQ/1999/03/QQQ-1999-03-d1.csv"
-	data, err := store.Read(path)
-	require.NoError(t, err)
-	old := bytes.Replace(data, []byte("us-equity-calendar-v2"), []byte("us-equity-calendar-v1"), 1)
-	require.NotEqual(t, data, old)
-	require.NoError(t, store.Write(ctx, path, old))
+	for _, retired := range []string{"us-equity-calendar-v1", "us-equity-calendar-v2"} {
+		data, err := store.Read(path)
+		require.NoError(t, err)
+		old := bytes.Replace(data, []byte("us-equity-calendar-v3"), []byte(retired), 1)
+		require.NotEqual(t, data, old, retired)
+		require.NoError(t, store.Write(ctx, path, old))
 
-	page, err = ReadBars(ctx, nil, read)
-	require.NoError(t, err)
-	assert.Empty(t, page.Bars)
-	assert.Equal(t, 1, page.Coverage.Summary.Stale)
-	var got []PartitionResult
-	_, err = BuildStooq(ctx, nil, req, func(r PartitionResult) { got = append(got, r) })
-	require.NoError(t, err)
-	require.Len(t, got, 1)
-	assert.Equal(t, Replaced, got[0].Action)
+		page, err = ReadBars(ctx, nil, read)
+		require.NoError(t, err)
+		assert.Empty(t, page.Bars, retired)
+		assert.Equal(t, 1, page.Coverage.Summary.Stale, retired)
+		var got []PartitionResult
+		_, err = BuildStooq(ctx, nil, req, func(r PartitionResult) { got = append(got, r) })
+		require.NoError(t, err)
+		require.Len(t, got, 1, retired)
+		assert.Equal(t, Replaced, got[0].Action, retired)
+	}
 }
 
 // A replay just after the 16:00 stock close of a 2000 session must not see that

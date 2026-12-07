@@ -233,7 +233,7 @@ func TestDataStatus_AStooqSeriesUsesTheEquityCalendarAndNamesItsSnapshot(t *test
 	out, _, err := runData(t, map[string]string{}, spyStatusArgs(t, root, "status", "2024-05-01")...)
 
 	require.NoError(t, err, "Good Friday and the weekend are not gaps; the interval is d1, not the config file's h1")
-	assert.Regexp(t, `^SPY: data: trade prices in USD, adjustment total-return \(observed\), calendar us-equity-calendar-v2; snapshot sha256:[0-9a-f]{64} as of 2026-09-10\n`, out)
+	assert.Regexp(t, `^SPY: data: trade prices in USD, adjustment total-return \(observed\), calendar us-equity-calendar-v3; snapshot sha256:[0-9a-f]{64} as of 2026-09-10\n`, out)
 	assert.Contains(t, out, "SPY 2024-03: loaded, good 1\n")
 	assert.Contains(t, out, "SPY 2024-04: loaded, good 1\n")
 	assert.NotContains(t, out, "SPY: gap")
