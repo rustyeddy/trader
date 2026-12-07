@@ -2,7 +2,9 @@
 
 Trader builds two equity series, SPY and QQQ daily trade-price bars, from Stooq's daily
 history (ADR-095, #735, #740). They can be built, optionally refreshed from Stooq, and
-read. They cannot be backtested yet (#736).
+read, and SPY can be backtested as a research-only run (#736, ADR-099): see
+`trader backtest --source stooq` in the [User's Guide](UsersGuide.md#trader-backtest).
+QQQ has no market in the engine yet.
 
 Stooq is the **historical** source. Current equity data is to come from Alpaca, with Stooq
 supplying the sessions before a verified cutover; Alpaca acquisition, the overlap

@@ -24,7 +24,7 @@ go run ./cmd/trader   # or run without building
 | `trader data rebuild` | Rebuilds a Stooq or Alpaca series from the archived input it was built from, as a new version, after an upgrade made it stale. Needs no token and makes no network call. |
 | `trader data status` | Shows which canonical months a range can load (loaded, bad, missing, stale) without changing anything, from OANDA, Stooq (`--source stooq`) or Alpaca (`--source alpaca`). Needs no token and makes no network call. |
 | `trader data summary` | Counts the market data the data root holds, one row per source and interval: current, behind, needs attention, raw only, unknown. Needs no instrument, range, token or network. |
-| `trader backtest` | Backtests canonical bars from the data store: EMAX on each instrument, one shared account. Needs no token and makes no network call. |
+| `trader backtest` | Backtests canonical bars from the data store: EMAX on each instrument, one shared account; `--source stooq --research-only` for SPY. Needs no token and makes no network call. |
 
 Global flags, accepted by every command: `--log-level` (DEBUG, INFO, WARN, ERROR;
 default INFO), `--log-format` (text or json) and `--log-output` (stderr, stdout or a
@@ -460,9 +460,9 @@ trader backtest --instrument EURUSD,GBPUSD --interval h1 --from 2024-01-01 --to 
 ```
 
 Backtests the canonical bars of one or more instruments over a UTC range on one
-shared account. A run has one source (`--source`, default and for now only `oanda`;
-another is refused before a run exists) and one interval. A strategy client names it
-as the run request's `source` (package `strategy`).
+shared account. A run has one source (`--source`, `oanda` or `stooq`; another is
+refused before a run exists) and one interval. A strategy client names it as the run
+request's `source` (package `strategy`).
 Bars are loaded as `trader data status` describes, with the same options and the same
 `--allow-bad` and `--allow-missing`; by default a stale, missing or bad month, or an
 unexplained gap inside the series, fails the run, and nothing is replayed unless every instrument loaded. Every bar available
@@ -522,6 +522,35 @@ stops, entry buffer (0.03, 3 pips) and stop spread allowance (0.10, 10 pips) are
 at that scale. A strategy's stop for USDJPY must be a whole number of 0.001 ticks; a
 five-decimal stop is refused (see [Ticks](#ticks)). Their canonical H1 data for
 2010-2018 and 2025 audits clean, and every bar has a bid and an ask.
+
+### SPY from Stooq (research-only)
+
+```sh
+trader backtest --data-root /srv/data --source stooq --instrument SPY \
+    --from 2011-03-01 --to 2026-09-01 --research-only
+```
+
+`--source stooq` backtests Stooq's SPY daily trade bars (ADR-095, ADR-098 *Proposed*).
+`--instrument` is required, `--interval` defaults to `d1` and the config file's
+instruments and interval are not used. The run is **research-only**, and is refused
+unless `--research-only` accepts it:
+
+- the prices are dividend-adjusted trade prices: share counts, notionals and price
+  levels are not historical, and an adjusted price is not one that traded;
+- there is no bid or ask: every order trades on the trade series (`price_basis:
+  "trade"`), with no spread;
+- no commission, spread, slippage or financing is charged. Results are optimistic.
+
+`run.json` says so in `evidence` (`{"class": "research-only", "reasons":
+["adjusted-prices", "no-quotes", "costs-none"]}`), from the start, and records the
+bars' `data` (adjustment, calendar, snapshot fingerprint and date, coverage); the text
+summary ends with an `evidence:` line. Execution: the strategy decides at a session's
+close, and a market order fills at the next session's open; a stop that the open gaps
+through fills at the open. SPY trades whole shares on a cash account (margin rate 1);
+its entry buffer is 2% of the sizing price (`entry_buffer_rate`); an opening short is
+rejected and journaled ("short sale of a share"), so EMAX trades it long only. A
+strict load fails over SPY's missing 2011-02-17 session (ADR-095), so a range must
+start after it. QQQ has no market yet.
 
 Indicators are prefilled: the bars of the UTC month before `--from`, when they can be
 loaded, only warm the strategy up (they are not traded and not counted). A missing
@@ -961,7 +990,10 @@ missing). Three files are enough to read a run:
   range, [`settings`](#run-settings), wall-clock `started_at` and `ended_at`, `status` (`running` while it runs,
   then `completed`, `failed` or `cancelled`), `error` and, for a completed run, the
   engine's `result` (orders, trades, balance, equity, open positions, and the
-  metrics below). A run that was cut off, say by a crash, still says `running`.
+  metrics below). A run that was cut off, say by a crash, still says `running`. A
+  research-only run (Stooq) also has `evidence` from the start and, once its bars
+  loaded, `data`; an OANDA run has neither (see
+  [SPY from Stooq](#spy-from-stooq-research-only)).
 - `events.jsonl`: one JSON line for every order transition, in the order it
   happened: `requested` (what was asked: instrument, action, direction, type, price,
   stop, target), `sized` (the account's size; for a market open whose `price` differs
