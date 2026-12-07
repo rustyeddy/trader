@@ -302,10 +302,10 @@ func TestDataStatus_RefusesABadSourceOrFormatBeforeReading(t *testing.T) {
 	noInstrument := []string{"data", "status", "--config", writeConfig(t, "marketdata:\n  instruments: [SPY]\n"), "--data-root", root,
 		"--source", "stooq", "--from", "2024-03-01", "--to", "2024-04-01"}
 	for want, args := range map[string][]string{
-		`--format "yaml"`:                   statusArgs(t, root, "2024-02-01", "--format", "yaml"),
-		`source "alpaca" (oanda or stooq)`:  statusArgs(t, root, "2024-02-01", "--source", "alpaca"),
-		"stooq has only SPY and QQQ d1":     statusArgs(t, root, "2024-02-01", "--source", "stooq"),
-		"--source stooq needs --instrument": noInstrument,
+		`--format "yaml"`:                         statusArgs(t, root, "2024-02-01", "--format", "yaml"),
+		`source "bogus" (oanda, stooq or alpaca)`: statusArgs(t, root, "2024-02-01", "--source", "bogus"),
+		"stooq has only QQQ and SPY d1":           statusArgs(t, root, "2024-02-01", "--source", "stooq"),
+		"--source stooq needs --instrument":       noInstrument,
 	} {
 		t.Run(want, func(t *testing.T) {
 			out, _, err := runData(t, nil, args...)

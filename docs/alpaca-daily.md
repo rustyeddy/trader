@@ -1,0 +1,101 @@
+# Alpaca SIP daily bars: SPY
+
+Trader downloads SPY's daily bars from Alpaca's consolidated (SIP) feed, from 2016,
+when Alpaca's history starts, through the latest final session, and builds them as
+canonical daily trade bars (ADR-098, #793). This is the Alpaca half of the combined
+SPY series in #789; joining it with Stooq's history is not done here.
+
+## Download
+
+```sh
+export TRADER_ALPACA_KEY_ID=...  TRADER_ALPACA_SECRET_KEY=...
+trader data download --data-root /srv/data --source alpaca --instrument SPY
+```
+
+- The keys come only from those two variables, never a flag or the config file, and
+  are never printed. Alpaca's free plan is enough.
+- Every request asks explicitly for `timeframe=1Day`, `feed=sip` and
+  `adjustment=split,dividend` (not `all`, which also adjusts for spin-offs), from
+  2016-01-01. There is no fallback to IEX: a refused request (for example 403) fails
+  the download and writes nothing.
+- The request ends 20 hours before now: a daily bar is stamped at midnight New York and
+  is final at 20:00 New York, when its volume stops counting extended-hours trades.
+  That end is also far older than the 15 minutes the free plan requires for SIP data.
+- `--base-url` defaults to `https://data.alpaca.markets`. `--from`, `--to` and
+  `--interval` do not apply: the whole history is downloaded each time.
+
+### Raw files
+
+```
+<root>/alpaca/raw/SPY/YYYY/MM/SPY-YYYY-MM-d1-sip-split-dividend.csv
+
+# schema=alpaca-bars-v1 source=alpaca symbol=SPY timeframe=1Day feed=sip adjustment=split,dividend year=2024 month=03 retrieved=2026-12-07T02:34:36Z
+t,o,h,l,c,v,n,vw
+2024-03-01T05:00:00Z,...
+```
+
+The numbers are Alpaca's JSON text, unchanged. The IEX files beside them
+(`SPY-YYYY-MM-d1.csv`, `feed=iex`) are never read or written.
+
+Adjusted prices change at every ex-dividend date, so each download rewrites every
+month, and each month records the retrieval time. The output says what each month
+came to: `added`, `changed` (its bars differ: a new session or a revision) or `same`.
+If a download fails part way, the months are of two retrievals and the build refuses
+them until a download succeeds.
+
+## Build
+
+```sh
+trader data build --data-root /srv/data --source alpaca --instrument SPY
+```
+
+The raw months, joined in order, are one snapshot: archived unchanged under
+`alpaca/snapshots/SPY/<sha256>.raw` with its record, dated by the retrieval's UTC
+date. The series is published only if:
+
+- no row is a bad record (a weekend or closure, an impossible or unrepresentable
+  price, a duplicate, a bar not yet final);
+- every month already published can be read to compare;
+- every bar already published is still there; and
+- there is no new unexplained gap (missing session).
+
+Otherwise the command prints `SPY: nothing published; the series on disk is
+unchanged` and fails, with the snapshot archived. A date after the end of the US
+equity calendar (2026-12-31, until #795 adds `us-equity-calendar-v3`) fails the build
+before anything is written.
+
+The series is replaced whole, never month by month: the new files are written under
+`alpaca/staging/SPY/`, read back, and moved into `alpaca/canonical/SPY/` after the old
+series is moved to `alpaca/versions/SPY/<previous snapshot>-replaced-<time>/`, where
+it stays for the runs that used it. Readers see one version or the other, never a mix.
+A rebuild of the same raw months changes nothing.
+
+```
+<root>/alpaca/canonical/SPY/YYYY/MM/SPY-YYYY-MM-d1.csv   canonical-trade-v1
+```
+
+## What the data is
+
+- **Trade prices, adjusted for splits and dividends** (`total-return`, documented by
+  Alpaca's `adjustment=split,dividend`), rounded by Alpaca to the cent. Past prices are
+  rewritten by every later dividend.
+- **Session.** A bar is stamped at midnight New York of its session date (05:00Z or
+  04:00Z). Its high and low are the regular session's; its open and close are the
+  official opening and closing prints. Its **volume includes extended-hours trades**.
+- **Times.** `time` is 09:30 New York, as for Stooq (14:30Z or 13:30Z). `available_at`
+  is 20:00 New York, on early-close days too (`us-equity-extended-v1`), because the
+  volume is not final before then.
+- The canonical header records `"feed":"sip"`; the REST `data` object and
+  `trader data build` print it.
+
+As built on 2026-12-07 (retrieved 2026-12-07T02:34:36Z), the series has 2,747 bars
+in 132 months, 2016-01-04 to 2026-12-04, no bad records and no missing session, and
+`trader data summary` counts it as current.
+
+## Read
+
+```sh
+curl -s 'http://127.0.0.1:8080/v1/marketdata/bars?source=alpaca&instrument=SPY&interval=d1&from=2024-03-01&to=2024-04-01'
+```
+
+`trader data status` and `audit` do not take `--source` yet (#788, #791).

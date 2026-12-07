@@ -83,6 +83,7 @@ type tradeMetaJSON struct {
 	AdjustmentEvidence  string `json:"adjustment_evidence"`
 	SnapshotFingerprint string `json:"snapshot_fingerprint"`
 	SnapshotAsOf        string `json:"snapshot_as_of"`
+	Feed                string `json:"feed,omitempty"`
 }
 
 func withTrade(m metaJSON, t TradeMeta) tradeMetaJSON {
@@ -92,7 +93,7 @@ func withTrade(m metaJSON, t TradeMeta) tradeMetaJSON {
 		BarCount: m.BarCount, BadCount: m.BadCount, FirstBar: m.FirstBar, LastBar: m.LastBar,
 		PriceBasis: t.PriceBasis, Currency: t.Currency, VolumeUnit: t.VolumeUnit,
 		Adjustment: string(t.Adjustment), AdjustmentEvidence: string(t.AdjustmentEvidence),
-		SnapshotFingerprint: t.SnapshotFingerprint, SnapshotAsOf: t.SnapshotAsOf,
+		SnapshotFingerprint: t.SnapshotFingerprint, SnapshotAsOf: t.SnapshotAsOf, Feed: t.Feed,
 	}
 }
 
@@ -106,6 +107,7 @@ func (m tradeMetaJSON) split() (metaJSON, *TradeMeta) {
 			PriceBasis: m.PriceBasis, Currency: m.Currency, VolumeUnit: m.VolumeUnit,
 			Adjustment: Adjustment(m.Adjustment), AdjustmentEvidence: Evidence(m.AdjustmentEvidence),
 			SnapshotFingerprint: m.SnapshotFingerprint, SnapshotAsOf: m.SnapshotAsOf, Calendar: m.Calendar,
+			Feed: m.Feed,
 		}
 }
 

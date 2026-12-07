@@ -18,10 +18,12 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/rustyeddy/trader/marketdata"
 	mdservice "github.com/rustyeddy/trader/marketdata/service"
+	"github.com/rustyeddy/trader/provider/alpaca"
 	"github.com/rustyeddy/trader/provider/oanda"
 	"github.com/rustyeddy/trader/provider/stooq"
 )
@@ -311,11 +313,12 @@ const (
 // could not be loaded as asked. Each failure is in its SeriesResult.
 var ErrNotLoadable = errors.New("service: series not loadable")
 
-// The sources whose canonical data LoadSeries reads: OANDA's quote bars and
-// Stooq's daily trade bars (ADR-095).
+// The sources whose canonical data LoadSeries reads: OANDA's quote bars, and
+// Stooq's (ADR-095) and Alpaca's SIP (ADR-098) daily trade bars.
 const (
-	SourceOANDA = "oanda"
-	SourceStooq = stooq.Source
+	SourceOANDA  = "oanda"
+	SourceStooq  = stooq.Source
+	SourceAlpaca = alpaca.Source
 )
 
 // LoadRequest is what one load asks for: every instrument's canonical bars at one
@@ -323,7 +326,7 @@ const (
 // transport. By default a month that is missing or has bad records fails the
 // instrument; AllowMissing and AllowBad accept them. A stale month never loads.
 type LoadRequest struct {
-	// Source is SourceOANDA or SourceStooq; empty means SourceOANDA.
+	// Source is SourceOANDA, SourceStooq or SourceAlpaca; empty means SourceOANDA.
 	Source      string
 	Instruments []string
 	// Interval is the lower-case token, h1 or d1.
@@ -359,18 +362,24 @@ type SeriesResult struct {
 }
 
 // readableSource is the source a read of the instruments names (empty means
-// SourceOANDA), or why they cannot be read from it: a source other than SourceOANDA
-// and SourceStooq, or a Stooq series other than SPY and QQQ d1.
+// SourceOANDA), or why they cannot be read from it: a source other than
+// SourceOANDA, SourceStooq and SourceAlpaca, or a trade-price series the source
+// does not have (mdservice.SupportsSeries).
 func readableSource(source string, instruments []string, interval string) (string, error) {
 	if source == "" {
 		source = SourceOANDA
 	}
-	if source != SourceOANDA && source != SourceStooq {
-		return "", fmt.Errorf("source %q (%s or %s)", source, SourceOANDA, SourceStooq)
+	switch source {
+	case SourceOANDA:
+		return source, nil
+	case SourceStooq, SourceAlpaca:
+	default:
+		return "", fmt.Errorf("source %q (%s, %s or %s)", source, SourceOANDA, SourceStooq, SourceAlpaca)
 	}
 	for _, symbol := range instruments {
-		if source == SourceStooq && !mdservice.SupportsSeries(source, symbol, interval) {
-			return "", fmt.Errorf("stooq has only SPY and QQQ d1, not %q %q", symbol, interval)
+		if !mdservice.SupportsSeries(source, symbol, interval) {
+			return "", fmt.Errorf("%s has only %s d1, not %q %q", source,
+				strings.Join(mdservice.SupportedInstruments(source, "d1"), " and "), symbol, interval)
 		}
 	}
 	return source, nil

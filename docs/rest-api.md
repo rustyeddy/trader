@@ -93,6 +93,13 @@ by every later dividend. A series is one snapshot. Check that every page has the
 exchange closures are not gaps; any other missing session is an `unexplained` gap.
 `data` is absent for `oanda`.
 
+`source=alpaca` serves SPY daily trade bars from Alpaca's consolidated (SIP) feed
+(ADR-098; [how to download and build them](alpaca-daily.md)). They are like Stooq's, with
+two differences: `available_at` is 20:00 New York (`"availability_policy":
+"us-equity-extended-v1"`), because Alpaca's daily volume counts extended-hours trades, and
+`data` names the feed, `"feed": "sip"`. The adjustment is `total-return`, `documented`
+(Alpaca's `adjustment=split,dividend`).
+
 ## Pages never repeat or skip
 
 Follow `next_cursor` until it is absent. The same request always returns the same

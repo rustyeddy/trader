@@ -275,7 +275,7 @@ func TestAudit_RefusesWhatItCannotRun(t *testing.T) {
 	_, errNegative := Audit(context.Background(), nil, negative)
 	_, errCancelled := Audit(cancelled, nil, auditReq("EURUSD"))
 	otherSource := auditReq("EURUSD")
-	otherSource.Source = "alpaca"
+	otherSource.Source = "bogus"
 	_, errSource := Audit(context.Background(), nil, otherSource)
 	notStooq := auditReq("EURUSD")
 	notStooq.Source = SourceStooq
@@ -285,8 +285,8 @@ func TestAudit_RefusesWhatItCannotRun(t *testing.T) {
 	assert.Error(t, errReversed)
 	assert.Error(t, errNegative)
 	assert.ErrorIs(t, errCancelled, context.Canceled)
-	assert.ErrorContains(t, errSource, `source "alpaca"`)
-	assert.ErrorContains(t, errNotStooq, "stooq has only SPY and QQQ d1")
+	assert.ErrorContains(t, errSource, `source "bogus"`)
+	assert.ErrorContains(t, errNotStooq, "stooq has only QQQ and SPY d1")
 }
 
 func TestAudit_ACanonicalMonthWhoseRawIsGoneCannotBeCertified(t *testing.T) {

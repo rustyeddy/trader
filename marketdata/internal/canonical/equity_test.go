@@ -289,25 +289,32 @@ func TestUSEquityGaps_RefusesABarThatIsNotASessionOpen(t *testing.T) {
 
 func TestLatestUSEquitySession(t *testing.T) {
 	tests := []struct {
-		name string
-		now  time.Time
-		want time.Time // the session's open
+		name   string
+		policy string
+		now    time.Time
+		want   time.Time // the session's open
 	}{
-		{"at the close, the day's bar is available", minute(2024, 11, 27, 21, 0), minute(2024, 11, 27, 14, 30)},
-		{"a minute before the close, the day before", minute(2024, 11, 27, 20, 59), minute(2024, 11, 26, 14, 30)},
-		{"Thanksgiving: the day before", minute(2024, 11, 28, 20, 0), minute(2024, 11, 27, 14, 30)},
-		{"the weekend after an early close", minute(2024, 11, 30, 12, 0), minute(2024, 11, 29, 14, 30)},
-		{"before 2009 a bar is available 15 minutes after the close", minute(2008, 2, 29, 21, 10), minute(2008, 2, 28, 14, 30)},
-		{"before 2009, once available", minute(2008, 2, 29, 21, 15), minute(2008, 2, 29, 14, 30)},
-		{"New Year's Day 2027: the last session of 2026", minute(2027, 1, 1, 17, 0), minute(2026, 12, 31, 14, 30)},
-		{"a minute before the first 2027 close, still 2026", minute(2027, 1, 4, 20, 59), minute(2026, 12, 31, 14, 30)},
-		{"the first 2027 session, once available", minute(2027, 1, 4, 21, 0), minute(2027, 1, 4, 14, 30)},
-		{"after the 2027 early close", minute(2027, 11, 26, 18, 0), minute(2027, 11, 26, 14, 30)},
-		{"after the last covered session", minute(2028, 12, 31, 12, 0), minute(2028, 12, 29, 14, 30)},
+		{"at the close, the day's bar is available", PolicyUSEquityCloseV2, minute(2024, 11, 27, 21, 0), minute(2024, 11, 27, 14, 30)},
+		{"a minute before the close, the day before", PolicyUSEquityCloseV2, minute(2024, 11, 27, 20, 59), minute(2024, 11, 26, 14, 30)},
+		{"Thanksgiving: the day before", PolicyUSEquityCloseV2, minute(2024, 11, 28, 20, 0), minute(2024, 11, 27, 14, 30)},
+		{"the weekend after an early close", PolicyUSEquityCloseV2, minute(2024, 11, 30, 12, 0), minute(2024, 11, 29, 14, 30)},
+		{"before 2009 a bar is available 15 minutes after the close", PolicyUSEquityCloseV2, minute(2008, 2, 29, 21, 10), minute(2008, 2, 28, 14, 30)},
+		{"before 2009, once available", PolicyUSEquityCloseV2, minute(2008, 2, 29, 21, 15), minute(2008, 2, 29, 14, 30)},
+		{"New Year's Day 2027: the last session of 2026", PolicyUSEquityCloseV2, minute(2027, 1, 1, 17, 0), minute(2026, 12, 31, 14, 30)},
+		{"a minute before the first 2027 close, still 2026", PolicyUSEquityCloseV2, minute(2027, 1, 4, 20, 59), minute(2026, 12, 31, 14, 30)},
+		{"the first 2027 session, once available", PolicyUSEquityCloseV2, minute(2027, 1, 4, 21, 0), minute(2027, 1, 4, 14, 30)},
+		{"after the 2027 early close", PolicyUSEquityCloseV2, minute(2027, 11, 26, 18, 0), minute(2027, 11, 26, 14, 30)},
+		{"after the last covered session", PolicyUSEquityCloseV2, minute(2028, 12, 31, 12, 0), minute(2028, 12, 29, 14, 30)},
+		{"extended: at the stock close, the day before", PolicyUSEquityExtendedV1, minute(2024, 11, 27, 21, 0), minute(2024, 11, 26, 14, 30)},
+		{"extended: a minute before 20:00, the day before", PolicyUSEquityExtendedV1, minute(2024, 11, 28, 0, 59), minute(2024, 11, 26, 14, 30)},
+		{"extended: at 20:00 New York", PolicyUSEquityExtendedV1, minute(2024, 11, 28, 1, 0), minute(2024, 11, 27, 14, 30)},
+		{"extended: an early close is final at 20:00 too", PolicyUSEquityExtendedV1, minute(2024, 11, 30, 0, 59), minute(2024, 11, 27, 14, 30)},
+		{"extended: the early close once final", PolicyUSEquityExtendedV1, minute(2024, 11, 30, 1, 0), minute(2024, 11, 29, 14, 30)},
+		{"extended: in daylight time 20:00 is 00:00Z", PolicyUSEquityExtendedV1, minute(2024, 7, 16, 0, 0), minute(2024, 7, 15, 13, 30)},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := LatestUSEquitySession(tc.now)
+			got, err := LatestUSEquitySession(tc.policy, tc.now)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got.Open)
 		})
@@ -347,8 +354,31 @@ func TestFirstUSEquitySessionIn(t *testing.T) {
 }
 
 func TestLatestUSEquitySession_OutsideTheCalendar(t *testing.T) {
-	_, err := LatestUSEquitySession(minute(2029, 1, 2, 12, 0))
+	_, err := LatestUSEquitySession(PolicyUSEquityCloseV2, minute(2029, 1, 2, 12, 0))
 	assert.ErrorIs(t, err, ErrOutsideCalendar)
-	_, err = LatestUSEquitySession(minute(1999, 1, 4, 12, 0))
+	_, err = LatestUSEquitySession(PolicyUSEquityCloseV2, minute(1999, 1, 4, 12, 0))
 	assert.ErrorIs(t, err, ErrOutsideCalendar, "the first covered session is not available yet, and the day before is outside")
+}
+
+func TestTradeAvailable(t *testing.T) {
+	for _, tc := range []struct {
+		date       [3]int
+		v2, extend time.Time
+	}{
+		{[3]int{2024, 11, 27}, minute(2024, 11, 27, 21, 0), minute(2024, 11, 28, 1, 0)}, // standard time
+		{[3]int{2024, 11, 29}, minute(2024, 11, 29, 18, 0), minute(2024, 11, 30, 1, 0)}, // early close
+		{[3]int{2024, 7, 15}, minute(2024, 7, 15, 20, 0), minute(2024, 7, 16, 0, 0)},    // daylight time
+		{[3]int{2008, 2, 29}, minute(2008, 2, 29, 21, 15), minute(2008, 3, 1, 1, 0)},    // the 16:15 years
+	} {
+		s, err := USEquitySession(tc.date[0], time.Month(tc.date[1]), tc.date[2])
+		require.NoError(t, err)
+		v2, err := TradeAvailable(PolicyUSEquityCloseV2, s)
+		require.NoError(t, err)
+		ext, err := TradeAvailable(PolicyUSEquityExtendedV1, s)
+		require.NoError(t, err)
+		assert.Equal(t, tc.v2, v2, "%v", tc.date)
+		assert.Equal(t, tc.extend, ext, "%v", tc.date)
+	}
+	_, err := TradeAvailable(PolicyScheduledCloseV1, Session{})
+	assert.ErrorIs(t, err, ErrMalformedData)
 }

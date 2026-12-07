@@ -163,7 +163,7 @@ func Verify(ctx context.Context, p marketdata.SourcePartition) (Verification, er
 	if f.Meta.RawFingerprint != p.Fingerprint {
 		v.add(Finding{Kind: FindFingerprint, Detail: fmt.Sprintf("built from %s, the raw partition is %s", f.Meta.RawFingerprint, p.Fingerprint)})
 	}
-	if reason := staleReason(f.Meta); reason != "" {
+	if reason := staleReason(f.Key, f.Meta); reason != "" {
 		v.add(Finding{Kind: FindStale, Detail: reason})
 	}
 	if err := verifyRows(ctx, &v, p, f, interval); err != nil {

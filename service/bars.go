@@ -41,8 +41,8 @@ var (
 // BarsRequest asks for one page of one instrument's canonical bars whose opening
 // time is in [From, To), in ascending order of opening time.
 type BarsRequest struct {
-	// Source names where the bars come from: "oanda" (the default when empty) or
-	// "stooq", which has only SPY and QQQ d1.
+	// Source names where the bars come from: "oanda" (the default when empty),
+	// "stooq", which has only SPY and QQQ d1, or "alpaca", which has only SPY d1.
 	Source     string
 	Instrument string
 	// Interval is the lower-case token, h1 or d1.

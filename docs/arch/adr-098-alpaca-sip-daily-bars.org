@@ -1,0 +1,148 @@
+#+TITLE: ADR-098: Alpaca SIP daily equity bars
+#+STARTUP: overview indent
+
+* Status
+
+Proposed (#793). Implements the owner's guidance on #793 (2026-12-06): explicit
+=feed=sip= and =adjustment=split,dividend=, SIP kept apart from the IEX files, the
+New York session date before Trader's bar timing, finality decided from which
+fields count extended hours, a request =end= at least 15 minutes old, and a
+dividend revision published as one version with the previous one kept. It extends
+ADR-095 to a second trade-price source; it does not combine sources (that is #789's
+decision, and ADR-095's rule that nothing splices sources stands until then).
+
+* Context
+
+Stooq blocks automated downloads (#792), so it cannot keep SPY current. Alpaca's
+free plan serves historical bars from the consolidated feed (SIP) except the latest
+15 minutes. The Alpaca files under =alpaca/raw= today are =feed=iex=, sparse before
+2020, and have no canonical form.
+
+Checked against Alpaca on 2026-12-06 (SPY, =timeframe=1Day=):
+
+- History starts on 2016-01-04; a request from 2010 returns the same 2,747 bars to
+  2026-12-04, with no session missing against =us-equity-calendar-v2=.
+- A daily bar is stamped at midnight New York of its session date: 05:00Z in
+  standard time, 04:00Z in daylight time.
+- Compared with the 1-minute SIP bars of 2016-01-04, 2024-07-15, 2024-11-29 (an
+  early close) and 2026-11-20: high and low are the regular session's; open and
+  close are the official opening and closing prints, which can differ from the
+  first and last regular minute (2016-01-04 close 201.0192, last minute 200.99);
+  and *volume counts the whole day, extended hours included* (2016-01-04: 225.9M
+  against 202.5M in regular hours and 225.9M over 04:00 to 20:00; 2024-11-29:
+  30.2M against 20.8M). The bar is therefore final only when extended-hours
+  trading ends, at 20:00 New York.
+- =adjustment=split,dividend= and =adjustment=all= return identical SPY bars (no
+  spin-offs); =split= returns the traded prices (SPY has never split).
+- A request whose =end= is within 15 minutes of now is refused with 403
+  "subscription does not permit querying recent SIP data".
+
+* Decision
+
+** 1. Request
+
+Every request names =feed=sip=, =adjustment=split,dividend= and =timeframe=1Day=,
+from 2016-01-01, sorted ascending, following =next_page_token=. Its =end= is the
+retrieval time minus 20 hours: only bars already final are asked for, and the end
+is always far older than 15 minutes. There is no silent fallback to IEX: a refused
+request fails the download.
+
+** 2. Raw files: one download, beside the IEX files
+
+The download keeps Alpaca's JSON numbers as text, unchanged, in monthly files whose
+name and first line carry the feed and adjustment:
+
+#+begin_example
+alpaca/raw/SPY/2024/03/SPY-2024-03-d1-sip-split-dividend.csv
+# schema=alpaca-bars-v1 source=alpaca symbol=SPY timeframe=1Day feed=sip adjustment=split,dividend year=2024 month=03 retrieved=2026-12-06T15:04:05Z
+t,o,h,l,c,v,n,vw
+#+end_example
+
+The IEX files (=SPY-2024-03-d1.csv=, =feed=iex=) are never read or written; the
+layout does not take the SIP files for partitions (=layout.VariantPath=).
+
+Adjusted prices change at every ex-dividend date, all of history at once, so a
+download rewrites every month, and every month records its retrieval time. Files of
+two retrievals (a download that failed part way) are refused by the build, never
+joined. A download that lacks a month on disk is refused before writing.
+
+** 3. Snapshot and canonical series
+
+The build joins the raw months in order: those bytes are the snapshot (ADR-095),
+archived under =alpaca/snapshots/SPY/=, its date the retrieval's UTC date. Each
+month becomes a =canonical-trade-v1= file:
+
+- =provider=alpaca=, =adjustment=total-return=, =adjustment_evidence=documented=
+  (Alpaca documents =split,dividend=);
+- a new optional meta field, =feed= (="sip"=), written last and only for a source
+  with more than one feed: Stooq files are unchanged byte for byte. It is part of
+  =SameBuild=, of the data description and of the REST =data= object, and a load
+  refuses months that differ in it;
+- =Time= is 09:30 New York of the session date, as for Stooq (14:30Z or 13:30Z).
+
+** 4. Availability: =us-equity-extended-v1=
+
+A new availability policy for trade bars: =Time= as =us-equity-close-v2=, and
+=AvailableAt= 20:00 New York on the session date, on an early-close day too,
+because the bar's volume counts trades until then. Late is safe; early is not:
+under =us-equity-close-v2= a reader at 16:00 would see a volume four hours of
+trading short of the one stored. A file declares its policy; a trade file may now
+declare either, and its bars are checked against the one it names. The series'
+profile names the policy in force (Stooq: =us-equity-close-v2=; Alpaca: this one).
+The latest expected bar in =trader data summary= follows the file's policy.
+
+** 5. Strict publication as one version
+
+=trader data build --source alpaca= publishes a snapshot only when:
+
+- it has no bad record;
+- every month of the series on disk can be read to compare with it;
+- it keeps every bar the series on disk has; and
+- it adds no unexplained gap (missing session) that the series on disk does not
+  have. A first build's gaps are reported by status and audit, not refused.
+
+Otherwise the snapshot stays archived, nothing is published, and the command fails.
+A date the calendar does not cover (after 2026-12-31 until #795) fails the build
+before anything is archived.
+
+The series is then replaced whole: the files are written to
+=alpaca/staging/SPY/<snapshot>-<time>/=, read back and decoded there, the published
+directory =alpaca/canonical/SPY= is moved to
+=alpaca/versions/SPY/<previous snapshot>-replaced-<time>/= and the staged directory
+moved into its place, each a single rename. A failure before the switch leaves the
+series as it was; a failure of the second rename moves the old one back. Readers see
+the old series or the new one (or, between the two renames, none), never months of
+both. The replaced version stays whole in =versions/= for the runs that used it, and
+its snapshot stays archived. An unchanged rebuild writes nothing.
+
+* Consequences
+
+- A refresh after a dividend republishes the whole history as one new snapshot;
+  archived runs name the snapshot they read, and its files are kept.
+- =versions/= and =staging/= grow with each refresh (a few hundred KB each for
+  SPY); a failed staging directory stays for inspection. Pruning is not decided.
+- An Alpaca bar is usable four hours after the close, Stooq's at the close.
+- Not established, and recorded as such: which trades Alpaca counts in the volume
+  beyond "extended hours included", and whether its open and close are the listing
+  exchange's official prints in every year.
+- Alpaca's adjusted prices are rounded to the cent. Its corporate-action record
+  omits at least two SPY dividends that Stooq applies (ex 2016-03-18 and
+  2018-06-15), and its daily close for 2020-03-12 (255.24) disagrees with its own
+  minute bars (248.10 at 15:59) and with Stooq. These matter to #789's overlap
+  validation, not to this series' build.
+- Only SPY d1 has a profile. Another symbol needs its own check of this rule.
+- The canonical files of =stooq= are unchanged, and its build still publishes
+  month by month (#792 decides its refresh).
+
+* Alternatives considered
+
+- *=adjustment=all=.* Same SPY bars today, but it also adjusts for spin-offs
+  (owner, #793).
+- *=adjustment=split=.* Prices as traded for SPY, but not on Stooq's total-return
+  basis: the Stooq/Alpaca price ratio drifts from 0.855 to 1.000 over 2016-2026.
+- *=us-equity-close-v2= availability.* Simpler, but it leaks the extended-hours
+  volume to a 16:00 reader.
+- *Raw files that are never rewritten (OANDA's rule).* An adjusted history is
+  revised by every dividend; months of two downloads would mix adjustment bases.
+- *Publishing month by month.* A failure part way leaves months of two snapshots,
+  which loads refuse (#792 review): no readable series until a rebuild.

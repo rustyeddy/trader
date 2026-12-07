@@ -241,7 +241,7 @@ func seriesState(ctx context.Context, s SeriesInventory, now time.Time) (SeriesI
 		} else if diff := seriesDifference(first.Meta, h.Meta); diff != "" {
 			attention("%s differs from %04d-%02d in %s", name, first.Key.Year, int(first.Key.Month), diff)
 		}
-		if reason := staleReason(h.Meta); reason != "" {
+		if reason := staleReason(k, h.Meta); reason != "" {
 			attention("%s stale: %s", name, reason)
 		}
 		if h.Bad > 0 {
@@ -278,8 +278,9 @@ func latestExpected(source, instrument string, interval canonical.Interval, m ca
 		})
 		return t, "", err
 	}
-	// A trade file's calendar is CalendarUSEquityV3: the codec reads no other.
-	session, err := canonical.LatestUSEquitySession(now)
+	// A trade file's calendar is CalendarUSEquityV3: the codec reads no other. Its
+	// policy, in force (staleReason), says when a session's bar is available.
+	session, err := canonical.LatestUSEquitySession(m.AvailabilityPolicy, now)
 	if errors.Is(err, canonical.ErrOutsideCalendar) {
 		return time.Time{}, firstLine(err), nil
 	}

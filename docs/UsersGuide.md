@@ -19,9 +19,9 @@ go run ./cmd/trader   # or run without building
 | Command | What it does |
 |---|---|
 | `trader` | Backtests the six EMAX scenarios in `testdata/emax` and prints a summary of each. Deterministic: the output is the same every run. |
-| `trader data download` | Downloads OANDA bid/ask candles into the raw store. Needs a token and the network. With `--source stooq`, optionally refreshes the SPY and QQQ daily history from Stooq as a new snapshot; no token. |
-| `trader data build` | Builds canonical bars from the raw store, or SPY and QQQ daily bars from a Stooq file. Needs no token and makes no network call. |
-| `trader data status` | Shows which canonical months a range can load (loaded, bad, missing, stale) without changing anything, from OANDA or (`--source stooq`) Stooq. Needs no token and makes no network call. |
+| `trader data download` | Downloads OANDA bid/ask candles into the raw store. Needs a token and the network. With `--source stooq`, optionally refreshes the SPY and QQQ daily history from Stooq as a new snapshot; no token. With `--source alpaca`, downloads SPY daily bars from Alpaca's SIP feed into the raw store; needs Alpaca's keys. |
+| `trader data build` | Builds canonical bars from the raw store, SPY and QQQ daily bars from a Stooq file, or SPY daily bars from the Alpaca SIP raw months. Needs no token and makes no network call. |
+| `trader data status` | Shows which canonical months a range can load (loaded, bad, missing, stale) without changing anything, from OANDA, Stooq (`--source stooq`) or Alpaca (`--source alpaca`). Needs no token and makes no network call. |
 | `trader data summary` | Counts the market data the data root holds, one row per source and interval: current, behind, needs attention, raw only, unknown. Needs no instrument, range, token or network. |
 | `trader backtest` | Backtests canonical bars from the data store: EMAX on each instrument, one shared account. Needs no token and makes no network call. |
 
@@ -128,6 +128,12 @@ were added or were removed, and whether the series is now current. Without
 `--instrument` both symbols are refreshed. See
 [Stooq daily bars](stooq-daily.md#refresh).
 
+`--source alpaca --instrument SPY` downloads SPY's whole daily history from Alpaca's
+consolidated (SIP) feed, adjusted for splits and dividends, into raw monthly files
+that name the feed and adjustment, beside the IEX files, which it never touches. The
+keys come only from `TRADER_ALPACA_KEY_ID` and `TRADER_ALPACA_SECRET_KEY`. See
+[Alpaca SIP daily bars](alpaca-daily.md).
+
 ### trader data build
 
 ```sh
@@ -157,6 +163,10 @@ missing raw N, failed N; good bars N, bad records N`.
 
 `--source stooq` builds SPY or QQQ daily trade bars from a Stooq file instead, with its own
 options and no date range: see [Stooq daily bars](stooq-daily.md).
+
+`--source alpaca --instrument SPY` builds SPY daily trade bars from the raw SIP months
+and publishes the whole series at once, or nothing: see
+[Alpaca SIP daily bars](alpaca-daily.md).
 
 ### trader data status
 
@@ -316,7 +326,7 @@ prints one row per source and interval, sorted by source and then by interval
 
 ```
 Source     Interval  Instruments  Current  Behind  Needs attention  Raw only  Unknown
-alpaca     d1        15           0        0       0                15        0
+alpaca     d1        15           1        0       0                14        0
 dukascopy  -         10           0        0       0                10        0
 oanda      m1        24           0        0       0                24        0
 oanda      h1        26           0        26      0                0         0
@@ -349,9 +359,9 @@ and are not counted. Each series counts once, in exactly one column:
 
 The latest expected bar follows the calendar of the files' schema: the FX calendar
 for OANDA quote data (the weekly close, the year-end holidays and the reviewed known
-provider holes) and the US equity calendar for Stooq trade data. A bar is expected
-once its availability policy makes it available (`scheduled-close-v1`,
-`us-equity-close-v2`), so a bar still forming and a market closure never count as
+provider holes) and the US equity calendar for Stooq and Alpaca trade data. A bar is
+expected once its availability policy makes it available (`scheduled-close-v1`,
+`us-equity-close-v2`, or `us-equity-extended-v1` for Alpaca: 20:00 New York), so a bar still forming and a market closure never count as
 missing. No extra provider delay is modeled: a series one bar old is Behind until it
 is downloaded and built.
 

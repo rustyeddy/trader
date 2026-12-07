@@ -101,7 +101,7 @@ func TestReadBars_RefusesOtherStooqSeriesAndMixedSnapshots(t *testing.T) {
 	req := BarsRequest{Source: "stooq", Instrument: "SPY", Interval: "d1", From: utc(2024, 3, 1, 0), To: utc(2024, 5, 1, 0)}
 	for _, mutate := range []func(*BarsRequest){
 		func(r *BarsRequest) { r.Instrument = "IWM" }, func(r *BarsRequest) { r.Interval = "h1" },
-		func(r *BarsRequest) { r.Source = "alpaca" },
+		func(r *BarsRequest) { r.Source = "dukascopy" },
 	} {
 		other := req
 		mutate(&other)

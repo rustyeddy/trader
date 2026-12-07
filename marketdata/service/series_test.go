@@ -501,3 +501,125 @@ func TestChanges_String(t *testing.T) {
 	assert.Equal(t, "bars changed 0, added 0, removed 3, months not compared (unreadable) 1, new missing sessions 2, missing sessions kept 1",
 		Changes{Removed: 3, Unreadable: 1, NewGaps: 2, KeptGaps: 1}.String())
 }
+
+// alpacaSnapshot is days as an alpaca SIP snapshot, strict.
+func alpacaSnapshot(name string, dates ...time.Time) Snapshot {
+	s := days(name, dates...)
+	for i := range s.Partitions {
+		s.Partitions[i].Source = "alpaca"
+	}
+	s.Feed, s.Strict, s.AsOf = "sip", true, "2026-12-06"
+	return s
+}
+
+func alpacaKey(m time.Month) canonical.Key {
+	return canonical.Key{Source: "alpaca", Symbol: "SPY", Interval: canonical.D1, Year: 2024, Month: m}
+}
+
+func loadAlpaca(t *testing.T, from, to time.Time) LoadResult {
+	t.Helper()
+	got, err := Load(context.Background(), LoadRequest{Source: "alpaca", Instrument: "SPY", Interval: "d1", From: from, To: to})
+	require.NoError(t, err)
+	return got
+}
+
+// TestBuildSeries_AlpacaBarsAreFinalAt20NewYorkAndRecordTheFeed builds an early
+// close and a normal day: the bars open at 09:30 like Stooq's, are available at
+// 20:00 New York, when the daily volume stops counting extended-hours trades, and
+// the files record the feed and the documented adjustment.
+func TestBuildSeries_AlpacaBarsAreFinalAt20NewYorkAndRecordTheFeed(t *testing.T) {
+	storetest.Root(t)
+
+	got, err := BuildSeries(context.Background(), alpacaSnapshot("a", day(time.November, 27), day(time.November, 29)), builtAt)
+
+	require.NoError(t, err)
+	assert.Equal(t, []Result{{Source: "alpaca", Instrument: "SPY", Interval: "d1", Year: 2024, Month: time.November,
+		Path: "alpaca/canonical/SPY/2024/11/SPY-2024-11-d1.csv", Action: Built, Good: 2}}, got.Months)
+	f, err := canonical.Read(context.Background(), alpacaKey(time.November))
+	require.NoError(t, err)
+	assert.Equal(t, canonical.PolicyUSEquityExtendedV1, f.Meta.AvailabilityPolicy)
+	assert.Equal(t, "sip", f.Meta.Trade.Feed)
+	assert.Equal(t, canonical.AdjustmentTotalReturn, f.Meta.Trade.Adjustment)
+	assert.Equal(t, canonical.EvidenceDocumented, f.Meta.Trade.AdjustmentEvidence)
+	assert.Equal(t, utc(2024, 11, 27, 14).Add(30*time.Minute), f.Bars[0].Time)
+	assert.Equal(t, utc(2024, 11, 28, 1), f.Bars[0].AvailableAt, "20:00 EST")
+	assert.Equal(t, utc(2024, 11, 29, 14).Add(30*time.Minute), f.Bars[1].Time)
+	assert.Equal(t, utc(2024, 11, 30, 1), f.Bars[1].AvailableAt, "an early close is final at 20:00 too")
+
+	loaded := loadAlpaca(t, day(time.November, 1), day(time.December, 1))
+	require.Len(t, loaded.Series.Bars, 2)
+	assert.Equal(t, "sip", loaded.Data.Feed)
+	assert.Equal(t, canonical.PolicyUSEquityExtendedV1, loaded.Data.AvailabilityPolicy)
+}
+
+// TestBuildSeries_ADateAfterTheCalendarFailsAndKeepsTheSeries: a bar dated after
+// us-equity-calendar-v3 ends (2028-12-31) fails the build with
+// ErrOutsideCalendar before anything is archived or published.
+func TestBuildSeries_ADateAfterTheCalendarFailsAndKeepsTheSeries(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	_, err := BuildSeries(ctx, alpacaSnapshot("good", day(time.March, 1)), builtAt)
+	require.NoError(t, err)
+	next := alpacaSnapshot("2029", day(time.March, 1))
+	next.Partitions = append(next.Partitions, marketdata.SourcePartition{Source: "alpaca", Instrument: "SPY", Interval: "d1",
+		Year: 2029, Month: time.January, Fingerprint: "jan", Rows: []marketdata.SourceRow{tradeRow(2, utc(2029, 1, 3, 0))}})
+	next.AsOf = "2029-01-05"
+
+	_, err = BuildSeries(ctx, next, builtAt)
+
+	assert.ErrorIs(t, err, canonical.ErrOutsideCalendar)
+	assert.Len(t, loadAlpaca(t, day(time.March, 1), day(time.April, 1)).Series.Bars, 1, "the last good series stays")
+	exists, err := store.Exists("alpaca/snapshots/SPY/" + canonical.Fingerprint([]byte("2029"))[7:] + ".raw")
+	require.NoError(t, err)
+	assert.False(t, exists, "nothing archived")
+}
+
+func TestBuildSeries_RefusesASnapshotOfAnotherFeed(t *testing.T) {
+	storetest.Root(t)
+	for _, feed := range []string{"", "iex"} {
+		s := alpacaSnapshot("a", day(time.March, 1))
+		s.Feed = feed
+		_, err := BuildSeries(context.Background(), s, builtAt)
+		assert.ErrorIs(t, err, ErrUnsupportedSeries, feed)
+	}
+	s := days("s", day(time.March, 1))
+	s.Feed = "sip"
+	_, err := BuildSeries(context.Background(), s, builtAt)
+	assert.ErrorIs(t, err, ErrUnsupportedSeries, "stooq has no feed")
+	exists, err := store.Exists("alpaca")
+	require.NoError(t, err)
+	assert.False(t, exists, "nothing written")
+}
+
+// TestBuildSeries_ADividendRevisionIsPublishedAsOneVersion is the refresh after a
+// dividend: the new download rewrote bars already published and added a session.
+// The revised history replaces every month at once, and the version it replaced
+// is kept whole, with its snapshot archived, for the runs that used it.
+func TestBuildSeries_ADividendRevisionIsPublishedAsOneVersion(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	first := alpacaSnapshot("before the dividend", day(time.February, 28), day(time.February, 29), day(time.March, 1))
+	before, err := BuildSeries(ctx, first, builtAt)
+	require.NoError(t, err)
+
+	revised := alpacaSnapshot("after the dividend", day(time.February, 28), day(time.February, 29), day(time.March, 1), day(time.March, 4))
+	for i := range revised.Partitions {
+		for j := range revised.Partitions[i].Rows {
+			revised.Partitions[i].Rows[j].Bar.Trade.Close = px("499.25") // every earlier close adjusted down
+		}
+	}
+	after, err := BuildSeries(ctx, revised, builtAt)
+
+	require.NoError(t, err)
+	assert.Equal(t, []Action{Replaced, Replaced}, []Action{after.Months[0].Action, after.Months[1].Action})
+	loaded := loadAlpaca(t, day(time.February, 1), day(time.April, 1))
+	require.Len(t, loaded.Series.Bars, 4)
+	for _, b := range loaded.Series.Bars {
+		assert.Equal(t, px("499.25"), b.Trade.Close, "one adjustment basis throughout")
+	}
+	assert.Equal(t, after.Fingerprint, loaded.Data.SnapshotFingerprint)
+
+	raw, err := store.Read(before.SnapshotPath)
+	require.NoError(t, err)
+	assert.Equal(t, "before the dividend", string(raw), "and its input stays archived")
+}

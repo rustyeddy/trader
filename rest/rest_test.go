@@ -481,7 +481,11 @@ func TestBars_TradeDataIsDescribedAndQuoteDataIsNot(t *testing.T) {
 
 	assert.Equal(t, map[string]any{"availability_policy": "p", "calendar": "c", "price_basis": "trade", "currency": "USD",
 		"volume_unit": "shares", "adjustment": "total-return", "adjustment_evidence": "observed",
-		"snapshot_fingerprint": "sha256:ab", "snapshot_as_of": "2026-09-10"}, got["data"])
+		"snapshot_fingerprint": "sha256:ab", "snapshot_as_of": "2026-09-10"}, got["data"], "no feed for a source with one")
+
+	page.Data.Feed = "sip"
+	got = decode[map[string]any](t, serve(t, Config{ReadBars: (&fake{page: page}).read}, goodQuery))
+	assert.Equal(t, "sip", got["data"].(map[string]any)["feed"])
 }
 
 func TestBars_AMixedSeriesIsItsOwnError(t *testing.T) {

@@ -45,6 +45,9 @@ type DataInfo struct {
 	// built from and the date it was obtained.
 	SnapshotFingerprint string
 	SnapshotAsOf        string
+	// Feed is the provider's data feed, such as "sip", for a source that has more
+	// than one; empty otherwise.
+	Feed string
 }
 
 // MonthState is what one month's canonical file came to.
@@ -327,7 +330,7 @@ func dataInfo(m canonical.Meta) *DataInfo {
 	return &DataInfo{
 		AvailabilityPolicy: m.AvailabilityPolicy, Calendar: t.Calendar, PriceBasis: t.PriceBasis, Currency: t.Currency,
 		VolumeUnit: t.VolumeUnit, Adjustment: string(t.Adjustment), AdjustmentEvidence: string(t.AdjustmentEvidence),
-		SnapshotFingerprint: t.SnapshotFingerprint, SnapshotAsOf: t.SnapshotAsOf,
+		SnapshotFingerprint: t.SnapshotFingerprint, SnapshotAsOf: t.SnapshotAsOf, Feed: t.Feed,
 	}
 }
 
@@ -350,6 +353,8 @@ func seriesDifference(a, b canonical.Meta) string {
 		return "adjustment"
 	case x.Calendar != y.Calendar:
 		return "calendar"
+	case x.Feed != y.Feed:
+		return "feed"
 	case x != y:
 		return "data description"
 	}
@@ -374,7 +379,7 @@ func loadMonth(ctx context.Context, req LoadRequest, interval canonical.Interval
 		return st, canonical.File{}, nil
 	case errors.Is(err, canonical.ErrMalformedData):
 		schema := canonical.Schema
-		if req.Source == "stooq" {
+		if SupportsSeries(req.Source, req.Instrument, req.Interval) {
 			schema = canonical.SchemaTrade
 		}
 		st.State, st.Reason = Stale, "not readable as "+schema+": "+firstLine(err)
@@ -389,7 +394,7 @@ func loadMonth(ctx context.Context, req LoadRequest, interval canonical.Interval
 		}
 		st.BadReasons[string(b.Reason)]++
 	}
-	if reason := staleReason(f.Meta); reason != "" {
+	if reason := staleReason(key, f.Meta); reason != "" {
 		st.State, st.Reason = Stale, reason
 		return st, f, nil
 	}
@@ -403,10 +408,13 @@ func loadMonth(ctx context.Context, req LoadRequest, interval canonical.Interval
 
 // staleReason says why a file's build is not the one in force for its schema, or
 // "" when it is.
-func staleReason(m canonical.Meta) string {
+func staleReason(k canonical.Key, m canonical.Meta) string {
 	policy, builder, validator := canonical.PolicyScheduledCloseV1, BuilderVersion, ValidatorVersion
 	if m.Trade != nil {
 		policy, builder, validator = canonical.PolicyUSEquityCloseV2, TradeBuilderVersion, TradeValidatorVersion
+		if p, ok := profiles[seriesID{k.Source, k.Symbol, string(k.Interval)}]; ok {
+			policy = p.policy
+		}
 	}
 	switch {
 	case m.AvailabilityPolicy != policy:

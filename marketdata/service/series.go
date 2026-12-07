@@ -41,6 +41,11 @@ type seriesProfile struct {
 	currency   string
 	adjustment canonical.Adjustment
 	evidence   canonical.Evidence
+	// feed is the provider's data feed, for a source that has more than one; a
+	// snapshot must declare the same.
+	feed string
+	// policy is the availability policy of the series' bars.
+	policy string
 }
 
 // seriesID names a series BuildSeries supports.
@@ -48,13 +53,23 @@ type seriesID struct{ source, instrument, interval string }
 
 // profiles lists the supported series (ADR-095). Stooq's daily history is
 // dividend-adjusted, as observed by comparison with unadjusted-for-dividends
-// prices of each symbol (ADR-073, #728, #740).
+// prices of each symbol (ADR-073, #728, #740). Alpaca's is requested from its
+// consolidated (SIP) feed with adjustment=all, which Alpaca documents as split
+// and dividend adjusted (ADR-098, #793).
 var profiles = map[seriesID]seriesProfile{
-	{"stooq", "QQQ", "d1"}: stooqTotalReturn,
-	{"stooq", "SPY", "d1"}: stooqTotalReturn,
+	{"stooq", "QQQ", "d1"}:  stooqTotalReturn,
+	{"stooq", "SPY", "d1"}:  stooqTotalReturn,
+	{"alpaca", "SPY", "d1"}: alpacaSIPTotalReturn,
 }
 
-var stooqTotalReturn = seriesProfile{currency: "USD", adjustment: canonical.AdjustmentTotalReturn, evidence: canonical.EvidenceObserved}
+var (
+	stooqTotalReturn = seriesProfile{currency: "USD", adjustment: canonical.AdjustmentTotalReturn,
+		evidence: canonical.EvidenceObserved, policy: canonical.PolicyUSEquityCloseV2}
+	// Alpaca's daily volume counts extended-hours trades, so its bar is final at
+	// 20:00 New York (canonical.PolicyUSEquityExtendedV1).
+	alpacaSIPTotalReturn = seriesProfile{currency: "USD", adjustment: canonical.AdjustmentTotalReturn,
+		evidence: canonical.EvidenceDocumented, feed: "sip", policy: canonical.PolicyUSEquityExtendedV1}
+)
 
 // SupportsSeries reports whether BuildSeries has the market rules of a series.
 func SupportsSeries(source, instrument, interval string) bool {
@@ -91,6 +106,10 @@ type Snapshot struct {
 	// URL and RetrievedAt say where and when the bytes were downloaded; they are
 	// empty for a file the operator supplied. Like AsOf, they are recorded the
 	// first time the bytes are archived.
+	// Feed is the provider's data feed that Data declares, for a source that has
+	// more than one ("sip" for alpaca); it must be the series' feed. Empty for
+	// stooq.
+	Feed        string
 	URL         string
 	RetrievedAt time.Time
 	// Partitions are the provider's reading of Data: one per month, in month
@@ -201,7 +220,7 @@ func BuildSeries(ctx context.Context, s Snapshot, builtAt time.Time) (SeriesBuil
 	if !archived {
 		asOf = s.AsOf
 	}
-	files, last, err := convertSeries(ctx, id, s.Partitions)
+	files, last, err := convertSeries(ctx, id, profile.policy, s.Partitions)
 	if err != nil {
 		return SeriesBuild{}, err
 	}
@@ -215,7 +234,7 @@ func BuildSeries(ctx context.Context, s Snapshot, builtAt time.Time) (SeriesBuil
 	meta := canonical.TradeMeta{
 		PriceBasis: canonical.PriceBasisTrade, Currency: profile.currency, VolumeUnit: canonical.VolumeShares,
 		Adjustment: profile.adjustment, AdjustmentEvidence: profile.evidence,
-		SnapshotFingerprint: fingerprint, SnapshotAsOf: asOf, Calendar: canonical.CalendarUSEquityV3,
+		SnapshotFingerprint: fingerprint, SnapshotAsOf: asOf, Calendar: canonical.CalendarUSEquityV3, Feed: profile.feed,
 	}
 	for i := range files {
 		trade := meta
@@ -287,6 +306,10 @@ func checkSnapshot(s Snapshot) (seriesID, seriesProfile, error) {
 	if !ok {
 		return none, seriesProfile{}, fmt.Errorf("%w: %s %s %s", ErrUnsupportedSeries, id.source, id.instrument, id.interval)
 	}
+	if s.Feed != profile.feed {
+		return none, seriesProfile{}, fmt.Errorf("%w: %s %s %s is feed %q, the snapshot declares %q", ErrUnsupportedSeries,
+			id.source, id.instrument, id.interval, profile.feed, s.Feed)
+	}
 	var prev time.Time
 	for _, p := range s.Partitions {
 		if err := p.Validate(); err != nil {
@@ -307,7 +330,7 @@ func checkSnapshot(s Snapshot) (seriesID, seriesProfile, error) {
 // convertSeries classifies every row, in raw-file order across the months, and
 // returns one file per partition (without TradeMeta and build time) and the
 // latest date of any row.
-func convertSeries(ctx context.Context, id seriesID, partitions []marketdata.SourcePartition) ([]canonical.File, time.Time, error) {
+func convertSeries(ctx context.Context, id seriesID, policy string, partitions []marketdata.SourcePartition) ([]canonical.File, time.Time, error) {
 	type placed struct {
 		row   marketdata.SourceRow
 		month int // index into files
@@ -318,7 +341,7 @@ func convertSeries(ctx context.Context, id seriesID, partitions []marketdata.Sou
 		files[i] = canonical.File{
 			Key: canonical.Key{Source: id.source, Symbol: id.instrument, Interval: canonical.Interval(id.interval), Year: p.Year, Month: p.Month},
 			Meta: canonical.Meta{RawFingerprint: p.Fingerprint, BuilderVersion: TradeBuilderVersion,
-				ValidatorVersion: TradeValidatorVersion, AvailabilityPolicy: canonical.PolicyUSEquityCloseV2},
+				ValidatorVersion: TradeValidatorVersion, AvailabilityPolicy: policy},
 		}
 		for _, r := range p.Rows {
 			rows = append(rows, placed{r, i})
@@ -341,7 +364,7 @@ func convertSeries(ctx context.Context, id seriesID, partitions []marketdata.Sou
 			return nil, time.Time{}, fmt.Errorf("%w: row %d is dated %s, not a day of %04d-%02d", marketdata.ErrInvalidSource,
 				r.row.Row, date.Format(time.RFC3339), f.Key.Year, int(f.Key.Month))
 		}
-		bar, reason, err := classifyTrade(id.instrument, r.row, date)
+		bar, reason, err := classifyTrade(id.instrument, policy, r.row, date)
 		if err != nil {
 			return nil, time.Time{}, fmt.Errorf("row %d: %w", r.row.Row, err)
 		}
@@ -370,7 +393,7 @@ func convertSeries(ctx context.Context, id seriesID, partitions []marketdata.Sou
 // classifyTrade decides one row on its own merits: a finished bar and no reason,
 // or the first reason that applies (incomplete, non-session, invalid). A date the
 // calendar does not cover is an error.
-func classifyTrade(symbol string, r marketdata.SourceRow, date time.Time) (marketdata.Bar, canonical.Reason, error) {
+func classifyTrade(symbol, policy string, r marketdata.SourceRow, date time.Time) (marketdata.Bar, canonical.Reason, error) {
 	session, err := canonical.USEquitySession(date.Year(), date.Month(), date.Day())
 	switch {
 	case errors.Is(err, canonical.ErrNonSession):
@@ -383,8 +406,12 @@ func classifyTrade(symbol string, r marketdata.SourceRow, date time.Time) (marke
 	case !r.Complete:
 		return marketdata.Bar{}, canonical.ReasonIncomplete, nil
 	}
+	available, err := canonical.TradeAvailable(policy, session)
+	if err != nil {
+		return marketdata.Bar{}, "", err
+	}
 	b := r.Bar
-	b.Instrument, b.Time, b.AvailableAt = symbol, session.Open, session.Available
+	b.Instrument, b.Time, b.AvailableAt = symbol, session.Open, available
 	if r.Unrepresentable || !b.Bid.IsZero() || !b.Ask.IsZero() || !b.Mid.IsZero() || b.Trade.IsZero() || b.Validate() != nil {
 		return marketdata.Bar{}, canonical.ReasonInvalid, nil
 	}

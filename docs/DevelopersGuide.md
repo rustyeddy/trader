@@ -16,6 +16,8 @@ marketdata/                public model: Bar, OHLC, MidOf, SourcePartition
   service/                 domain service: Build (classify, availability, publish)
   internal/canonical/      canonical-v2 files, availability rule (private)
 provider/oanda/            OANDA: raw store, REST client, raw-to-source mapping
+provider/stooq/            Stooq: daily file reader (no network)
+provider/alpaca/           Alpaca: SIP daily bars client, raw monthly files, raw-to-source mapping
 internal/store/              the only data-file I/O (internal: not importable from outside the module); storetest for tests
 internal/marketdata/layout/  the one data path resolver
 internal/logging/          structured logging on log/slog
@@ -143,6 +145,18 @@ build:     raw partition --ReadSourcePartition--> marketdata.SourcePartition
   (`runSeries`) validates it itself.
 - `Bar.Instrument` names a bar. Readers set it from the file's key; it is never a
   column of a row.
+- Alpaca SIP daily bars (ADR-098, [alpaca-daily.md](alpaca-daily.md)):
+  `service.DownloadAlpaca` builds `alpaca.Client` (`feed=sip`,
+  `adjustment=split,dividend`, the request `end` 20 hours before the retrieval) and
+  `alpaca.WriteRaw` rewrites every raw month of the download
+  (`layout.VariantPath`: `-d1-sip-split-dividend.csv`, beside the IEX partitions).
+  `service.BuildAlpaca` joins them (`alpaca.ReadRaw`), parses them as one download
+  (`alpaca.Parse`) and calls `marketdata/service.BuildSeries` with `Strict`, which
+  refuses bad records, an unreadable month on disk, lost bars and new gaps
+  (`ErrNotPublished`) and publishes the whole series with
+  `canonical.ReplaceSeries`: staged under `<source>/staging/`, then two renames, the
+  replaced series kept under `<source>/versions/`. The availability policy comes from
+  the series' profile (`us-equity-extended-v1` for Alpaca, `canonical.TradeAvailable`).
 
 ## The engine
 

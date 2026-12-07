@@ -78,7 +78,7 @@ func TestDataBuildStooq_Refusals(t *testing.T) {
 		"needs --input":                     stooqArgs(t, root, "--instrument", "SPY"),
 		"only SPY and QQQ d1":               with("--interval", "h1"),
 		"is not a ZIP":                      with("--member", "x"),
-		"is not oanda or stooq":             {"data", "build", "--source", "alpaca"},
+		"is not oanda, stooq or alpaca":     {"data", "build", "--source", "dukascopy"},
 		"--input applies only to --source ": {"data", "build", "--input", "x"},
 	} {
 		t.Run(want, func(t *testing.T) {
