@@ -283,6 +283,8 @@ func TestFirstUSEquitySessionIn(t *testing.T) {
 	}{
 		{"a weekday range expects its first session", minute(2024, 11, 26, 0, 0), minute(2024, 11, 30, 0, 0), later, minute(2024, 11, 26, 14, 30)},
 		{"a session opening before from is not in the range", minute(2024, 11, 26, 15, 0), minute(2024, 11, 30, 0, 0), later, minute(2024, 11, 27, 14, 30)},
+		{"a range holding the open but ending before noon New York", minute(2024, 11, 26, 14, 0), minute(2024, 11, 26, 16, 0), later, minute(2024, 11, 26, 14, 30)},
+		{"a range ending one minute after the open", minute(2024, 11, 26, 14, 30), minute(2024, 11, 26, 14, 31), later, minute(2024, 11, 26, 14, 30)},
 		{"to is exclusive", minute(2024, 11, 26, 0, 0), minute(2024, 11, 26, 14, 30), later, time.Time{}},
 		{"Thanksgiving and a weekend expect none", minute(2024, 11, 28, 0, 0), minute(2024, 11, 29, 0, 0), later, time.Time{}},
 		{"a weekend expects none", minute(2024, 11, 30, 0, 0), minute(2024, 12, 2, 0, 0), later, time.Time{}},

@@ -234,6 +234,13 @@ func TestAudit_AStrictStooqAuditFailsWhenTheRangeExpectsASessionAndHasNoBars(t *
 	assert.Contains(t, spy.LoadError, "2026-09-14T13:30:00Z", "the first expected session is named")
 	assert.Equal(t, 1, got.Summary.InstrumentsFailing)
 
+	// A short window holding the 13:30Z open and ending before noon New York.
+	short := req
+	short.From, short.To = utc(2026, 9, 14, 13), utc(2026, 9, 14, 15)
+	got, err = Audit(context.Background(), nil, short)
+	require.ErrorIs(t, err, ErrAuditFailed, "the session opening inside a short window is expected too")
+	assert.Contains(t, got.Instruments[0].LoadError, "2026-09-14T13:30:00Z")
+
 	req.AllowMissing = true
 	allowed, err := Audit(context.Background(), nil, req)
 	require.NoError(t, err, "missing data the request allows is not a failure")

@@ -243,7 +243,7 @@ func FirstUSEquitySessionIn(from, to, now time.Time) (Session, bool, error) {
 		return Session{}, false, fmt.Errorf("canonical: %w", err)
 	}
 	y, m, d := from.In(ny).Date()
-	for day := time.Date(y, m, d, 12, 0, 0, 0, ny); day.Before(to); day = day.AddDate(0, 0, 1) {
+	for day := time.Date(y, m, d, 0, 0, 0, 0, ny); day.Before(to); day = day.AddDate(0, 0, 1) { // each New York date that starts before to
 		s, err := USEquitySession(day.Year(), day.Month(), day.Day())
 		if errors.Is(err, ErrNonSession) {
 			continue
