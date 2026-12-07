@@ -397,3 +397,111 @@ func TestReadHeader_RefusesWhatIsMissingOrMalformed(t *testing.T) {
 		assert.ErrorIs(t, err, context.Canceled)
 	})
 }
+
+// monthFiles are valid H1 files for January and February 2024, one series.
+func monthFiles(t *testing.T) []File {
+	t.Helper()
+	jan := goodFile(t)
+	feb := File{Key: jan.Key, Meta: testMeta()}
+	feb.Key.Month = time.February
+	for i := range 3 {
+		feb.Bars = append(feb.Bars, goodBar(t, utc(2024, 2, 2, i)))
+	}
+	return []File{jan, feb}
+}
+
+// unwritable makes the directory of k's file unwritable for the test, so
+// publishing k fails while the files there stay readable.
+func unwritable(t *testing.T, root string, k Key) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	path, err := k.Path()
+	require.NoError(t, err)
+	dir := filepath.Join(root, filepath.Dir(path))
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.Chmod(dir, 0o555))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+}
+
+func TestPublishSeries_PublishesEveryMonthAndLeavesAnIdenticalBuildAlone(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	files := monthFiles(t)
+
+	first, err := PublishSeries(ctx, files)
+	require.NoError(t, err)
+	files[1].Meta.RawFingerprint = "sha256:other"
+	second, err := PublishSeries(ctx, files)
+
+	require.NoError(t, err)
+	assert.Equal(t, []Outcome{Built, Built}, first)
+	assert.Equal(t, []Outcome{Unchanged, Replaced}, second)
+	got, err := Read(ctx, files[1].Key)
+	require.NoError(t, err)
+	assert.Equal(t, "sha256:other", got.Meta.RawFingerprint)
+}
+
+func TestPublishSeries_AFailedMonthPutsBackTheMonthsBeforeIt(t *testing.T) {
+	for name, onDisk := range map[string]bool{"a replaced month is restored": true, "a new month is removed": false} {
+		t.Run(name, func(t *testing.T) {
+			root := storetest.Root(t)
+			ctx := context.Background()
+			files := monthFiles(t)
+			janPath, err := files[0].Key.Path()
+			require.NoError(t, err)
+			var before []byte
+			if onDisk {
+				_, err := PublishSeries(ctx, files)
+				require.NoError(t, err)
+				before, err = store.Read(janPath)
+				require.NoError(t, err)
+				for i := range files {
+					files[i].Meta.RawFingerprint = "sha256:next"
+				}
+			}
+			unwritable(t, root, files[1].Key)
+
+			got, err := PublishSeries(ctx, files)
+
+			require.Error(t, err)
+			assert.ErrorContains(t, err, "2024-02")
+			assert.Equal(t, []Outcome{"", ""}, got, "nothing is left published")
+			after, rerr := store.Read(janPath)
+			if onDisk {
+				require.NoError(t, rerr)
+				assert.Equal(t, before, after, "January is put back byte for byte")
+			} else {
+				assert.ErrorIs(t, rerr, fs.ErrNotExist, "January had no file and has none again")
+			}
+		})
+	}
+}
+
+func TestPublishSeries_ValidatesEveryMonthBeforeWritingAny(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	files := monthFiles(t)
+	files[1].Bars[0].AvailableAt = files[1].Bars[0].Time // not what the policy gives
+
+	got, err := PublishSeries(ctx, files)
+
+	require.ErrorIs(t, err, ErrMalformedData)
+	assert.Nil(t, got)
+	_, rerr := Read(ctx, files[0].Key)
+	assert.ErrorIs(t, rerr, ErrNotFound, "January was not written")
+}
+
+func TestPublishSeries_CancelledWritesNothing(t *testing.T) {
+	storetest.Root(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	files := monthFiles(t)
+
+	_, err := PublishSeries(ctx, files)
+
+	require.ErrorIs(t, err, context.Canceled)
+	_, rerr := Read(context.Background(), files[0].Key)
+	assert.ErrorIs(t, rerr, ErrNotFound)
+}

@@ -176,9 +176,11 @@ type DailyFetcher interface {
 // The downloaded bytes are archived unchanged, with the URL and the time they
 // were retrieved, under stooq/snapshots/<SYM>/<sha256>.raw; an earlier snapshot is
 // never overwritten and stays archived. The snapshot's date is the UTC date of
-// its retrieval. The build is strict: a download that cannot be read, that has
-// bad records or that lacks bars the series on disk has publishes nothing, and
-// the series stays as it was. Stooq re-adjusts its whole history for dividends,
+// its retrieval. The build is strict (mdservice.Snapshot.Strict): a download
+// that cannot be read, that has bad records, that cannot be compared with a month
+// on disk, that lacks bars the series on disk has or that introduces a missing
+// session publishes nothing, and the series stays as it was. This is the
+// optional Stooq historical refresh; current equity data is Alpaca's (#789). Stooq re-adjusts its whole history for dividends,
 // so the bars that changed, were added or were removed against the series on
 // disk are counted. A symbol that fails is reported and the rest carry on; at
 // the end ErrRefreshFailed is returned if any failed. An unsupported symbol is

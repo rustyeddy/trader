@@ -1,7 +1,7 @@
 // Package store is the one place the data directory is read and written. It
 // owns the root of the data directory and offers a handful of byte-oriented
-// operations on paths relative to that root: Read, Write, Create, Update and
-// List. Write, Create and Update are atomic (a temporary file beside the
+// operations on paths relative to that root: Read, Write, Create, Update, Remove
+// and List. Write, Create and Update are atomic (a temporary file beside the
 // destination, synced, then renamed or linked into place) and hold a per-path
 // lock for their whole cycle, so a reader never sees a partial file and two
 // overlapping read-merge-replace cycles cannot lose one writer's data.
@@ -127,6 +127,28 @@ func Update(ctx context.Context, path string, fn func(old []byte, exists bool) (
 		return nil
 	}
 	return err
+}
+
+// Remove deletes the file at the root-relative path, holding the path's lock. A
+// missing file is not an error: the outcome, no file, is the same. It removes no
+// directory.
+func Remove(ctx context.Context, path string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	abs, err := resolve(path)
+	if err != nil {
+		return err
+	}
+	unlock, err := lock(ctx, abs)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := os.Remove(abs); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("store: %w", err)
+	}
+	return nil
 }
 
 // commit is the shared body of Write, Create and Update: lock, produce the

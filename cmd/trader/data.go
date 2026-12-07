@@ -84,8 +84,8 @@ only from ` + envOANDAToken + `. The data root is --data-root, then ` + envDataR
 marketdata.root in the config file, then the default ` + store.DefaultRoot + `; --instrument, --interval and --base-url also
 fall back to that file.
 
-With --source stooq it refreshes Stooq's daily US equity history (SPY and QQQ,
-ADR-095): one request per symbol, no credential, and the whole history each time,
+With --source stooq it optionally refreshes Stooq's daily US equity history (SPY
+and QQQ, ADR-095); Stooq is the historical source, not the current one: one request per symbol, no credential, and the whole history each time,
 since Stooq re-adjusts past prices on every ex-dividend date:
 
   trader data download --source stooq --instrument SPY
@@ -95,9 +95,10 @@ stooq/snapshots/<SYM>/<sha256>.raw (and .json); no earlier snapshot is ever
 overwritten. It is built as a new snapshot of the series, dated the UTC day it was
 retrieved, and the bars that changed, were added or were removed against the series
 on disk are counted. Nothing is published unless the whole download is good: a
-failed request, a file that cannot be read, a bad record or a bar the series on
-disk has and the download lacks leaves the last good series in place and fails the
-command. Without --instrument every supported symbol is refreshed. --from, --to and
+failed request, a file that cannot be read, a bad record, a month on disk that
+cannot be compared, a bar the series on disk has and the download lacks, or a
+session missing that the series on disk does not lack leaves the last good series in
+place and fails the command. Without --instrument every supported symbol is refreshed. --from, --to and
 --interval do not apply; --base-url is Stooq's host (default https://stooq.com), and
 the config file's instruments and base_url, which describe OANDA, are not used.`,
 		Args: cobra.NoArgs,

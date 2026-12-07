@@ -72,11 +72,7 @@ func sayStooqRefresh(say func(string, ...any), r service.StooqRefresh) {
 		} else {
 			say("%s: previous snapshot %s, still archived under %s\n", sym, r.Previous, filepath.Join(store.Root(), filepath.Dir(r.SnapshotPath)))
 		}
-		say("%s: against the series on disk: bars changed %d, added %d, removed %d", sym, r.Changes.Changed, r.Changes.Added, r.Changes.Removed)
-		if r.Changes.Unreadable > 0 {
-			say(", months not compared (unreadable) %d", r.Changes.Unreadable)
-		}
-		say("\n")
+		say("%s: against the series on disk: %s\n", sym, r.Changes)
 	}
 	if published := r.Built + r.Replaced + r.Unchanged; published > 0 {
 		say("%s: months built %d, unchanged %d, replaced %d; good bars %d, bad records %d\n",

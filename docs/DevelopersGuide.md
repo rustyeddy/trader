@@ -94,14 +94,17 @@ build:     raw partition --ReadSourcePartition--> marketdata.SourcePartition
   against its raw partition independently of `Build`'s code; `service.VerifyCanonical`
   reads the raw (`oanda.ReadSourcePartition`), calls it per month, and `--sample`
   picks months evenly (`sampleMonths`).
-- `service.RefreshStooq` (`trader data download --source stooq`, #789) fetches each
+- `service.RefreshStooq` (`trader data download --source stooq`, the optional
+  Stooq historical refresh; #789 tracks Alpaca for current data) fetches each
   symbol's whole Stooq history through `provider/stooq.Client` (one request, no
   credential), parses it with `stooq.Parse` and builds it with
   `marketdata/service.BuildSeries`, the same path as `BuildStooq`, with `Strict` set:
   the bytes are archived with their URL and retrieval time, and a snapshot with bad
-  records or fewer bars than the series on disk is not published. `BuildSeries`
-  compares the new bars with those on disk (`Changes`) before publishing, and the
-  series is judged afterwards with `InventorySeries`. Tests inject a `DailyFetcher` or
+  records, an unreadable month on disk, fewer bars than the series on disk or a new
+  missing session is not published. `BuildSeries` compares the new bars, and the
+  sessions missing between them, with those on disk (`Changes`) before publishing,
+  publishes the months with `canonical.PublishSeries` (staged, and put back if a month
+  fails), and the series is judged afterwards with `InventorySeries`. Tests inject a `DailyFetcher` or
   an `httptest` server.
 - `rest` (`trader serve`, [REST API](rest-api.md)) is the HTTP transport: it normalizes
   the query parameters, calls `service.ReadBars` and writes JSON; reading, paging, the

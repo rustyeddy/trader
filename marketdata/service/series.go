@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -95,9 +96,11 @@ type Snapshot struct {
 	// Partitions are the provider's reading of Data: one per month, in month
 	// order.
 	Partitions []marketdata.SourcePartition
-	// Strict publishes only a snapshot with no bad records that keeps every bar
-	// the series on disk has; any other is archived and ErrNotPublished, and the
-	// series on disk stays as it was.
+	// Strict publishes only a snapshot with no bad records that can be compared
+	// with every month on disk, keeps every bar the series on disk has, and leaves
+	// no session missing that the series on disk does not already lack (a new
+	// gap); any other is archived and ErrNotPublished, and the series on disk
+	// stays as it was.
 	Strict bool
 }
 
@@ -113,6 +116,33 @@ type Changes struct {
 	// Unreadable counts months on disk that could not be read and so were not
 	// compared.
 	Unreadable int
+	// NewGaps counts the sessions missing between the snapshot's first and last
+	// bar that the series on disk did not lack: a missing session after its last
+	// bar or before its first, or one it has a bar for. With nothing on disk,
+	// every missing session is new.
+	NewGaps int
+	// KeptGaps counts the sessions missing between the snapshot's bars that the
+	// series on disk already lacked between its own bars (SPY's 2011-02-17 in the
+	// Stooq history, #791). A refresh keeps such a gap as it found it: it stays
+	// an unexplained gap that reads report, not a known provider hole.
+	KeptGaps int
+}
+
+// String is the comparison as one line: "bars changed C, added A, removed R",
+// then the unreadable months and the new and kept missing sessions when there
+// are any.
+func (c Changes) String() string {
+	out := fmt.Sprintf("bars changed %d, added %d, removed %d", c.Changed, c.Added, c.Removed)
+	if c.Unreadable > 0 {
+		out += fmt.Sprintf(", months not compared (unreadable) %d", c.Unreadable)
+	}
+	if c.NewGaps > 0 {
+		out += fmt.Sprintf(", new missing sessions %d", c.NewGaps)
+	}
+	if c.KeptGaps > 0 {
+		out += fmt.Sprintf(", missing sessions kept %d", c.KeptGaps)
+	}
+	return out
 }
 
 // SeriesBuild is what one BuildSeries came to.
@@ -129,8 +159,9 @@ type SeriesBuild struct {
 	Changes Changes
 	// LastBar is when the snapshot's latest bar opens; zero when it has none.
 	LastBar time.Time
-	// Months are the partitions published, in order. After a failure they are the
-	// ones that were published before it.
+	// Months are the partitions published, in order. After a failed publication
+	// the months written are put back, so Months is empty, unless putting one
+	// back failed too: Months then lists the months left from this snapshot.
 	Months []Result
 }
 
@@ -146,13 +177,14 @@ type SeriesBuild struct {
 // whole history. A date outside the calendar fails the build.
 //
 // Everything is converted and checked before anything is written. Then the bytes
-// are archived with their record (never overwritten), and each month is published
-// atomically, leaving alone those already built from the same input. A rebuild
-// that stops part way leaves months of two snapshots, which Load refuses, until it
-// is run again. A snapshot that lacks a month the series has on disk is refused
-// (ErrSnapshotConflict) and nothing is written. Before publishing, the bars are
-// compared with those on disk (SeriesBuild.Changes), and a Strict build stops
-// there when the snapshot is not one to publish. builtAt is provenance only.
+// are archived with their record (never overwritten), and the months are
+// published as one change (canonical.PublishSeries), leaving alone those already
+// built from the same input: if a month fails, the months already written are put
+// back, so the previous series stays readable. A snapshot that lacks a month the
+// series has on disk is refused (ErrSnapshotConflict) and nothing is written.
+// Before publishing, the bars are compared with those on disk
+// (SeriesBuild.Changes), and a Strict build stops there when the snapshot is not
+// one to publish. builtAt is provenance only.
 func BuildSeries(ctx context.Context, s Snapshot, builtAt time.Time) (SeriesBuild, error) {
 	if err := ctx.Err(); err != nil {
 		return SeriesBuild{}, err
@@ -217,25 +249,30 @@ func BuildSeries(ctx context.Context, s Snapshot, builtAt time.Time) (SeriesBuil
 		switch {
 		case bad > 0:
 			return out, fmt.Errorf("%w: it has %d bad records", ErrNotPublished, bad)
+		case changes.Unreadable > 0:
+			return out, fmt.Errorf("%w: %d months on disk could not be read, so it cannot be shown to keep their bars", ErrNotPublished, changes.Unreadable)
 		case changes.Removed > 0:
 			return out, fmt.Errorf("%w: it lacks %d bars the series on disk has", ErrNotPublished, changes.Removed)
+		case changes.NewGaps > 0:
+			return out, fmt.Errorf("%w: it leaves %d sessions missing that the series on disk does not lack", ErrNotPublished, changes.NewGaps)
 		}
 	}
-	for _, f := range files {
-		outcome, err := canonical.Publish(ctx, f)
-		if err != nil {
-			return out, fmt.Errorf("%04d-%02d: %w", f.Key.Year, int(f.Key.Month), err)
+	outcomes, err := canonical.PublishSeries(ctx, files)
+	for i, outcome := range outcomes {
+		if outcome == "" {
+			continue
 		}
-		rel, err := f.Key.Path()
-		if err != nil {
-			return out, err
+		f := files[i]
+		rel, perr := f.Key.Path()
+		if perr != nil {
+			return out, perr
 		}
 		out.Months = append(out.Months, Result{
 			Source: id.source, Instrument: id.instrument, Interval: id.interval, Year: f.Key.Year, Month: f.Key.Month,
 			Path: rel, Action: Action(outcome), Good: len(f.Bars), Bad: len(f.Bad),
 		})
 	}
-	return out, nil
+	return out, err
 }
 
 // checkSnapshot holds the shape rules of a Snapshot and finds its profile.
@@ -356,8 +393,8 @@ func classifyTrade(symbol string, r marketdata.SourceRow, date time.Time) (marke
 
 // compareOnDisk refuses a snapshot that leaves out a month the series has on disk
 // (those files would stay behind from another snapshot), and compares the
-// snapshot's bars with the bars on disk. previous is the snapshot of the latest
-// month on disk that could be read.
+// snapshot's bars, and the sessions missing between them, with those on disk.
+// previous is the snapshot of the latest month on disk that could be read.
 func compareOnDisk(ctx context.Context, id seriesID, files []canonical.File) (previous string, c Changes, err error) {
 	existing, err := canonical.Months(id.source, id.instrument, canonical.Interval(id.interval))
 	if err != nil {
@@ -389,8 +426,14 @@ func compareOnDisk(ctx context.Context, id seriesID, files []canonical.File) (pr
 			old[b.Time.Unix()] = b
 		}
 	}
+	oldGaps, err := canonical.USEquityGaps(sortedBars(old))
+	if err != nil {
+		return "", Changes{}, err
+	}
+	var bars []marketdata.Bar
 	for _, f := range files {
 		for _, b := range f.Bars {
+			bars = append(bars, b)
 			prev, ok := old[b.Time.Unix()]
 			switch {
 			case !ok:
@@ -402,7 +445,30 @@ func compareOnDisk(ctx context.Context, id seriesID, files []canonical.File) (pr
 		}
 	}
 	c.Removed = len(old)
+	gaps, err := canonical.USEquityGaps(bars)
+	if err != nil {
+		return "", Changes{}, err
+	}
+	for _, g := range gaps {
+		// Gaps are maximal runs of missing sessions, so one that lies within a
+		// gap of the series on disk lacks only sessions that series lacked.
+		kept := slices.ContainsFunc(oldGaps, func(o canonical.Gap) bool {
+			return !g.Start.Before(o.Start) && !g.End.After(o.End)
+		})
+		if kept {
+			c.KeptGaps += g.Bars
+		} else {
+			c.NewGaps += g.Bars
+		}
+	}
 	return previous, c, nil
+}
+
+// sortedBars returns the bars of m in time order.
+func sortedBars(m map[int64]marketdata.Bar) []marketdata.Bar {
+	bars := slices.Collect(maps.Values(m))
+	slices.SortFunc(bars, func(a, b marketdata.Bar) int { return a.Time.Compare(b.Time) })
+	return bars
 }
 
 // lastBar is when the latest bar of files opens, zero when there is none.
