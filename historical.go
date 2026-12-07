@@ -209,7 +209,8 @@ type RunOptions struct {
 // The engine opens no file and knows no provider. It validates every series
 // (marketdata.Series.Validate) before replaying, so a caller cannot skip that; a
 // series of an instrument the engine has no market for, or of another interval
-// than the rest, is refused with an error that names it.
+// or source than the rest, is refused with an error that names it. The source,
+// only a label to the engine, is recorded in the summary's Settings.
 //
 // The bars enter the engine whole: every price series they have (bid, ask, mid,
 // trade), exactly as given, reaches the broker and the strategy. A mid between
@@ -275,6 +276,12 @@ func RunSeriesWith(ctx context.Context, opts RunOptions, name string, tradeFrom 
 		priceSeries = append(priceSeries, count)
 	}
 	slices.Sort(instruments)
+	for _, s := range run[1:] {
+		if s.Source != run[0].Source {
+			return nil, fmt.Errorf("run: %s is from %q and %s from %q: a run trades one source", run[0].Instrument, run[0].Source, s.Instrument, s.Source)
+		}
+	}
+	settings.Source = run[0].Source
 
 	var strat strategy
 	if opts.Remote != nil {

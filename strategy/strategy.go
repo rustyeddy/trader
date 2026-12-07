@@ -20,6 +20,18 @@
 //	{"accepted":{"run_id":"run_01KB5Q3V7T2N4XG9YB6HFA1V7Z"}}
 //	{"error":"interval \"m1\" is not supported"}
 //
+// The run may name the source whose canonical bars it trades (see
+// RunRequest.Source); without one it is "oanda", as it always was:
+//
+//	{"run":{"source":"stooq","instruments":["SPY"],"interval":"d1",
+//	        "from":"2024-01-01T00:00:00Z","to":"2025-01-01T00:00:00Z"}}
+//
+// Trader refuses a source it cannot backtest before it makes a run, with an error
+// that names the source and the ones it can, so the client gets no RunID. Servers
+// before #790 refuse "source" as a field they do not define, so a request that
+// names one is never silently run on OANDA's bars. A request without it means
+// what it always did on any server.
+//
 // Then, for every group of bars, Trader sends
 //
 //	{"bars":[...],"events":[...]}
@@ -70,7 +82,8 @@
 //
 // The summary is Trader's, passed through as JSON. Its "settings" object says what
 // the engine sized and admitted the run's orders under (read-only, never part of a
-// request): risk_per_trade, max_order_notional, margin_policy ("default" or
+// request): source (the run's resolved source, "oanda" when the request named
+// none), risk_per_trade, max_order_notional, margin_policy ("default" or
 // "custom"), margin_closeout_level (absent for a custom margin trigger) and
 // instruments, a list of instrument, margin_rate, min_units, unit_step and max_units
 // (absent when unlimited). The starting balance is the summary's initial_balance.
@@ -126,11 +139,16 @@ type acceptedRun struct {
 	RunID string `json:"run_id"`
 }
 
-// RunRequest is the backtest a strategy asks for: the instruments, the interval
-// (the lower-case token, h1 or d1) and the range [From, To) to trade. Trader loads
-// the bars, with the month before From as warm-up, exactly as for `trader
-// backtest`. Nothing else is chosen by the strategy.
+// RunRequest is the backtest a strategy asks for: the source, the instruments, the
+// interval (the lower-case token, h1 or d1) and the range [From, To) to trade.
+// Trader loads the bars, with the month before From as warm-up, exactly as for
+// `trader backtest --source`. Nothing else is chosen by the strategy.
 type RunRequest struct {
+	// Source is the provider whose canonical bars the run trades, as Trader names
+	// it ("oanda", "stooq"). Empty means "oanda", and is left off the wire, so a
+	// request without a source is the request it always was. Which sources can be
+	// backtested is Trader's to say: it refuses another before the run exists.
+	Source      string    `json:"source,omitempty"`
 	Instruments []string  `json:"instruments"`
 	Interval    string    `json:"interval"`
 	From        time.Time `json:"from"`

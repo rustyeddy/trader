@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,8 +30,8 @@ var runIDs = id.NewGenerator(clock.Clock, id.Random{})
 // transport. AllowBad and AllowMissing are LoadRequest's: by default a month that
 // is missing or has bad records fails the run, and a stale month always does.
 type BacktestRequest struct {
-	// Source is the provider the bars came from; only "oanda" for now (empty means
-	// oanda).
+	// Source is the provider the bars come from, one of backtestSources (empty
+	// means SourceOANDA).
 	Source      string
 	Instruments []string
 	// Interval is the lower-case token, h1 or d1: one interval per run.
@@ -95,18 +96,15 @@ type BacktestRun struct {
 // and are not traded (warmupBars). Cancellation stops the run and returns the
 // context's error. log may be nil.
 func RunBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest) (*BacktestRun, error) {
-	source := req.Source
-	if source == "" {
-		source = "oanda"
-	}
-	if source != "oanda" {
-		return nil, fmt.Errorf("backtest: source %q is not supported (only oanda)", req.Source)
+	source, err := backtestSource(req.Source)
+	if err != nil {
+		return nil, fmt.Errorf("backtest: %w", err)
 	}
 	runID, err := runIDs.RunID()
 	if err != nil {
 		return nil, fmt.Errorf("backtest: run id: %w", err)
 	}
-	settings, err := trader.RunSettings()
+	settings, err := trader.RunSettings(source)
 	if err != nil {
 		return nil, fmt.Errorf("backtest: settings: %w", err)
 	}
@@ -143,12 +141,29 @@ func RunBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest) (*B
 	return done, nil
 }
 
+// backtestSources are the sources a backtest can trade, in the order an error
+// lists them: those whose canonical bars the engine has markets for. This is the
+// one place a source is enabled for `trader backtest` and the strategy protocol.
+var backtestSources = []string{SourceOANDA}
+
+// backtestSource is the source a backtest of source trades (empty means
+// SourceOANDA), or why it cannot: a source not in backtestSources.
+func backtestSource(source string) (string, error) {
+	if source == "" {
+		source = SourceOANDA
+	}
+	if !slices.Contains(backtestSources, source) {
+		return "", fmt.Errorf("source %q is not supported (supported: %s)", source, strings.Join(backtestSources, ", "))
+	}
+	return source, nil
+}
+
 // runBacktest loads and replays, writing the engine's journal to journal.
 func runBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest, source string, journal, account io.Writer) (*trader.Result, error) {
 	what := fmt.Sprintf("%s %s %s [%s, %s)", source, strings.Join(req.Instruments, ","), req.Interval,
 		req.From.UTC().Format(time.RFC3339), req.To.UTC().Format(time.RFC3339))
 
-	results, err := LoadSeries(ctx, log, LoadRequest{Instruments: req.Instruments, Interval: req.Interval,
+	results, err := LoadSeries(ctx, log, LoadRequest{Source: source, Instruments: req.Instruments, Interval: req.Interval,
 		From: req.From, To: req.To, AllowBad: req.AllowBad, AllowMissing: req.AllowMissing})
 	if err != nil {
 		var causes []error
@@ -170,7 +185,7 @@ func runBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest, sou
 	if bars == 0 {
 		return nil, fmt.Errorf("backtest %s: no bars in the range", what)
 	}
-	warm, err := warmupBars(ctx, log, req)
+	warm, err := warmupBars(ctx, log, req, source)
 	if err != nil {
 		return nil, err
 	}
@@ -201,11 +216,11 @@ const warmupLookback = 1 // months
 // instrument whose earlier months cannot be loaded (stale, or bad when bad is not
 // allowed) is run without a warm-up, and the log says so. Only cancellation is an
 // error.
-func warmupBars(ctx context.Context, log *slog.Logger, req BacktestRequest) (map[string][]marketdata.Bar, error) {
+func warmupBars(ctx context.Context, log *slog.Logger, req BacktestRequest, source string) (map[string][]marketdata.Bar, error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	results, err := LoadSeries(ctx, log, LoadRequest{Instruments: req.Instruments, Interval: req.Interval,
+	results, err := LoadSeries(ctx, log, LoadRequest{Source: source, Instruments: req.Instruments, Interval: req.Interval,
 		From: req.From.AddDate(0, -warmupLookback, 0), To: req.From, AllowBad: req.AllowBad, AllowMissing: true})
 	if cerr := ctx.Err(); cerr != nil {
 		return nil, cerr

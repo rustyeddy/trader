@@ -21,6 +21,7 @@ func TestRunSeries_SummaryReportsTheSettingsTheRunUsed(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.JSONEq(t, `{
+		"source": "test",
 		"risk_per_trade": "0.01",
 		"stopless_policy": "margin_only",
 		"max_order_notional": {"amount": "50000000", "currency": "USD"},
@@ -57,7 +58,7 @@ func TestRunSeries_SummaryReportsTheSettingsTheRunUsed(t *testing.T) {
 func TestRunSettings_AreTheOnesTheSummaryReports(t *testing.T) {
 	captureLogs(t)
 
-	before, err := RunSettings()
+	before, err := RunSettings("test")
 	require.NoError(t, err)
 	res, err := RunSeries(context.Background(), "x", time.Time{}, wave("EURUSD", 1, upThenDown...))
 	require.NoError(t, err)

@@ -469,7 +469,7 @@ func TestRunBacktest_JournalsTheRunInADirectoryNamedByItsRunID(t *testing.T) {
 // assertSettings checks a run's record holds the engine's settings.
 func assertSettings(t *testing.T, run runFiles) {
 	t.Helper()
-	settings, err := trader.RunSettings()
+	settings, err := trader.RunSettings(SourceOANDA)
 	require.NoError(t, err)
 	data, err := json.Marshal(settings)
 	require.NoError(t, err)
@@ -553,14 +553,57 @@ func TestRunBacktest_NothingRunsWithoutSomewhereToRecordIt(t *testing.T) {
 		assert.ErrorContains(t, err, "results root")
 	})
 	t.Run("an unsupported source is refused before a run exists", func(t *testing.T) {
-		req := backtestReq(t, "EURUSD")
-		req.Source = "stooq"
-		_, err := RunBacktest(context.Background(), nil, req)
-		assert.ErrorContains(t, err, "not supported")
-		entries, rerr := os.ReadDir(req.ResultsRoot)
-		require.NoError(t, rerr)
-		assert.Empty(t, entries, "no run, so no directory")
+		// stooq is a source Trader reads but cannot backtest yet (#736); the others
+		// are not sources at all, or not spelled as Trader spells them.
+		for _, source := range []string{"stooq", "alpaca", "nosuch", "OANDA", " oanda"} {
+			req := backtestReq(t, "EURUSD")
+			req.Source = source
+			run, err := RunBacktest(context.Background(), nil, req)
+			assert.Nil(t, run, source)
+			assert.ErrorContains(t, err, fmt.Sprintf("source %q is not supported (supported: oanda)", source))
+			entries, rerr := os.ReadDir(req.ResultsRoot)
+			require.NoError(t, rerr)
+			assert.Empty(t, entries, "no run, so no directory: %q", source)
+		}
 	})
+}
+
+func TestBacktestSource(t *testing.T) {
+	for in, want := range map[string]string{"": SourceOANDA, SourceOANDA: SourceOANDA} {
+		got, err := backtestSource(in)
+		require.NoError(t, err, in)
+		assert.Equal(t, want, got, in)
+	}
+	for _, in := range []string{SourceStooq, "alpaca", "Oanda"} {
+		_, err := backtestSource(in)
+		assert.EqualError(t, err, fmt.Sprintf("source %q is not supported (supported: oanda)", in))
+	}
+}
+
+// A request that names oanda is the request that names no source: the same
+// trading, and both record the resolved source in run.json and in the settings of
+// the record and of the summary.
+func TestRunBacktest_AnOmittedSourceIsOANDAAndTheResolvedSourceIsRecorded(t *testing.T) {
+	storetest.Root(t)
+	continuousMonth(t, "EURUSD", time.January, 110000, wave...)
+	buildCanonical(t, janToMar("EURUSD"))
+	runs := map[string]runFiles{}
+	for name, source := range map[string]string{"omitted": "", "explicit": SourceOANDA} {
+		req := backtestReq(t, "EURUSD")
+		req.Source = source
+
+		res, err := RunBacktest(context.Background(), nil, req)
+		require.NoError(t, err, name)
+
+		assert.Equal(t, SourceOANDA, res.Summary().Settings.Source, name)
+		run := readRunDir(t, res.Dir)
+		assert.Equal(t, SourceOANDA, run.rec["source"], name)
+		assert.Equal(t, SourceOANDA, run.rec["settings"].(map[string]any)["source"], name)
+		assert.Equal(t, SourceOANDA, run.rec["result"].(map[string]any)["settings"].(map[string]any)["source"], name)
+		runs[name] = run
+	}
+	assert.Equal(t, runs["omitted"].events, runs["explicit"].events, "the same journal")
+	assert.Equal(t, runs["omitted"].rec["result"], runs["explicit"].rec["result"], "the same summary")
 }
 
 func TestRunBacktest_EveryRunGetsItsOwnDirectory(t *testing.T) {

@@ -82,6 +82,8 @@ func TestRunSeries_RefusesWhatItCannotRunWithAClearError(t *testing.T) {
 	crossed.Bars[2].Ask = marketdata.OHLC{Open: px(100000), High: px(100000), Low: px(100000), Close: px(100000)}
 	daily := wave("GBPUSD", 2, upThenDown...)
 	daily.Interval = "d1"
+	otherSource := wave("GBPUSD", 2, upThenDown...)
+	otherSource.Source = "other"
 	for name, tc := range map[string]struct {
 		series []marketdata.Series
 		want   string
@@ -92,6 +94,7 @@ func TestRunSeries_RefusesWhatItCannotRunWithAClearError(t *testing.T) {
 		"invalid series":      {[]marketdata.Series{noSource}, "EURUSD", marketdata.ErrInvalidSeries},
 		"crossed bid and ask": {[]marketdata.Series{crossed}, "EURUSD", marketdata.ErrCrossed},
 		"mixed intervals":     {[]marketdata.Series{wave("EURUSD", 1, upThenDown...), daily}, "one interval", nil},
+		"mixed sources":       {[]marketdata.Series{wave("EURUSD", 1, upThenDown...), otherSource}, "one source", nil},
 		"same instrument two": {[]marketdata.Series{wave("EURUSD", 1, upThenDown...), wave("EURUSD", 1, upThenDown...)}, "twice", nil},
 	} {
 		t.Run(name, func(t *testing.T) {

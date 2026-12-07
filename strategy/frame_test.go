@@ -106,3 +106,27 @@ func TestOrder_ZeroTrailIsNoTrail(t *testing.T) {
 	assert.True(t, withZero.Orders[0].Trail.IsZero())
 	assert.Equal(t, without, withZero)
 }
+
+// A server that does not define "source" (one before #790) refuses a request that
+// names one, as it refuses any field it does not define: the run is never made on
+// another source's bars.
+func TestReadMessage_AServerWithoutSourceRefusesARequestThatNamesOne(t *testing.T) {
+	type oldRunRequest struct {
+		Instruments []string  `json:"instruments"`
+		Interval    string    `json:"interval"`
+		From        time.Time `json:"from"`
+		To          time.Time `json:"to"`
+	}
+	type oldRunMessage struct {
+		Run oldRunRequest `json:"run"`
+	}
+	req := goodRequest
+	req.Source = "stooq"
+	var buf bytes.Buffer
+	require.NoError(t, writeMessage(&buf, runMessage{Run: req}))
+
+	var in oldRunMessage
+	err := readMessage(&buf, &in)
+
+	assert.ErrorContains(t, err, `"source"`)
+}
