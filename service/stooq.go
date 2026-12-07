@@ -40,6 +40,9 @@ type StooqBuild struct {
 	// archived, and Changes compares the new bars with those that were on disk.
 	Previous string
 	Changes  mdservice.Changes
+	// Version is the series' version after the build and PreviousVersion the one
+	// it replaced, which is kept (ADR-098); empty when there was none.
+	Version, PreviousVersion string
 }
 
 // BuildStooq builds the canonical series of one Stooq daily history, the whole of
@@ -76,7 +79,7 @@ func BuildStooq(ctx context.Context, log *slog.Logger, req StooqBuildRequest, re
 		}
 	}
 	out := StooqBuild{Fingerprint: built.Fingerprint, SnapshotAsOf: built.AsOf, SnapshotPath: built.SnapshotPath,
-		Previous: built.Previous, Changes: built.Changes}
+		Previous: built.Previous, Changes: built.Changes, Version: built.Version, PreviousVersion: built.PreviousVersion}
 	if err != nil {
 		return out, fmt.Errorf("build: %w", err)
 	}
@@ -141,6 +144,9 @@ type StooqRefresh struct {
 	Fingerprint, SnapshotAsOf, SnapshotPath, Previous string
 	// Changes compares the new bars with those that were on disk.
 	Changes mdservice.Changes
+	// Version is the series' version after the refresh and PreviousVersion the
+	// one before, which is kept (ADR-098); empty when there was none.
+	Version, PreviousVersion string
 	// Built, Unchanged and Replaced count the months published by action; Good
 	// counts their bars and Bad their bad records.
 	Built, Unchanged, Replaced, Good, Bad int
@@ -243,6 +249,7 @@ func refreshStooq(ctx context.Context, log *slog.Logger, f DailyFetcher, symbol 
 	}, now)
 	r.Fingerprint, r.SnapshotAsOf, r.SnapshotPath = built.Fingerprint, built.AsOf, built.SnapshotPath
 	r.Previous, r.Changes = built.Previous, built.Changes
+	r.Version, r.PreviousVersion = built.Version, built.PreviousVersion
 	for _, m := range built.Months {
 		switch Action(m.Action) {
 		case Built:

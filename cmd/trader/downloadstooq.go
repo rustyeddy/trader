@@ -78,10 +78,8 @@ func sayStooqRefresh(say func(string, ...any), r service.StooqRefresh) {
 		say("%s: months built %d, unchanged %d, replaced %d; good bars %d, bad records %d\n",
 			sym, r.Built, r.Unchanged, r.Replaced, r.Good, r.Bad)
 	}
+	sayVersion(say, sym+": ", r.Version, r.PreviousVersion)
 	switch {
-	case r.Err != nil && r.Built+r.Replaced > 0:
-		say("%s: FAILED after publishing %d months: %v; reads refuse the series until the refresh is run again\n",
-			sym, r.Built+r.Replaced, r.Err)
 	case r.Err != nil:
 		say("%s: FAILED, nothing published, the series on disk is unchanged: %v\n", sym, r.Err)
 	default:
@@ -90,6 +88,20 @@ func sayStooqRefresh(say func(string, ...any), r service.StooqRefresh) {
 			say(" (%s)", r.Series.Reason)
 		}
 		say("\n")
+	}
+}
+
+// sayVersion says which version of a series a build left current, and which it
+// replaced and kept (ADR-098); nothing when none was published.
+func sayVersion(say func(string, ...any), prefix, version, previous string) {
+	switch {
+	case version == "":
+	case version == previous:
+		say("%sversion %s, unchanged\n", prefix, version)
+	case previous == "":
+		say("%sversion %s\n", prefix, version)
+	default:
+		say("%sversion %s, replacing %s, which is kept\n", prefix, version, previous)
 	}
 }
 

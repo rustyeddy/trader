@@ -79,8 +79,9 @@ trader data download --source alpaca wrote (ADR-098):
 The raw months must be one download. They are archived as one snapshot under
 alpaca/snapshots/SPY/, and the whole series is published at once, only if it has
 no bad records, keeps every bar already published and adds no unexplained gap;
-otherwise nothing is published and the series on disk stays as it was. The
-series it replaces is kept under alpaca/versions/SPY/. Bars open at 09:30 and are
+otherwise nothing is published and the series on disk stays as it was. It is
+published as a new version, switched in atomically; the version it replaces is
+kept under alpaca/versions/SPY/d1/ (ADR-098). Bars open at 09:30 and are
 available at 20:00 New York. A date after the US equity calendar's last
 (2028-12-31) fails the build.`,
 		Args: cobra.NoArgs,

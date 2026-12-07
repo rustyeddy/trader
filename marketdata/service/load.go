@@ -232,11 +232,20 @@ func Load(ctx context.Context, req LoadRequest) (LoadResult, error) {
 	var bars []marketdata.Bar
 	var stopped []MonthStatus
 	var first *canonical.File // the first file read: the series the others must be
+	// The series is resolved once: every month is read from the version current
+	// now, even if another is published while the months are read (ADR-098).
+	if err := (canonical.Key{Source: req.Source, Symbol: req.Instrument, Interval: interval, Year: from.Year(), Month: from.Month()}).Validate(); err != nil {
+		return LoadResult{}, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
+	}
+	series, err := canonical.Current(req.Source, req.Instrument, interval)
+	if err != nil {
+		return LoadResult{}, err
+	}
 	for ms := time.Date(from.Year(), from.Month(), 1, 0, 0, 0, 0, time.UTC); ms.Before(to); ms = ms.AddDate(0, 1, 0) {
 		if err := ctx.Err(); err != nil {
 			return LoadResult{}, err
 		}
-		st, f, err := loadMonth(ctx, req, interval, ms)
+		st, f, err := loadMonth(ctx, req, series, ms)
 		if err != nil {
 			return LoadResult{}, err
 		}
@@ -361,18 +370,24 @@ func seriesDifference(a, b canonical.Meta) string {
 	return ""
 }
 
+// readMonth reads one month of a resolved series; tests replace it to publish
+// between two months of a load.
+var readMonth = func(ctx context.Context, s canonical.Series, k canonical.Key) (canonical.File, error) {
+	return s.Read(ctx, k)
+}
+
 // loadMonth reads and classifies one month. The file is returned whenever one was
 // read, usable or not. Only a failure to read that is not about the file's content
 // (an I/O error, cancellation) is an error.
-func loadMonth(ctx context.Context, req LoadRequest, interval canonical.Interval, ms time.Time) (MonthStatus, canonical.File, error) {
-	key := canonical.Key{Source: req.Source, Symbol: req.Instrument, Interval: interval, Year: ms.Year(), Month: ms.Month()}
+func loadMonth(ctx context.Context, req LoadRequest, series canonical.Series, ms time.Time) (MonthStatus, canonical.File, error) {
+	key := canonical.Key{Source: req.Source, Symbol: req.Instrument, Interval: series.Interval, Year: ms.Year(), Month: ms.Month()}
 	st := MonthStatus{Year: ms.Year(), Month: ms.Month()}
-	path, err := key.Path()
+	path, err := series.Path(key)
 	if err != nil {
 		return st, canonical.File{}, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
 	}
 	st.Path = path
-	f, err := canonical.Read(ctx, key)
+	f, err := readMonth(ctx, series, key)
 	switch {
 	case errors.Is(err, canonical.ErrNotFound):
 		st.State = Missing

@@ -1,9 +1,9 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -59,11 +59,42 @@ func days(name string, dates ...time.Time) Snapshot {
 	return snapshotOf(name, rows...)
 }
 
+// spyKey is the stooq SPY d1 month m of 2024.
+func spyKey(m time.Month) canonical.Key {
+	return canonical.Key{Source: "stooq", Symbol: "SPY", Interval: canonical.D1, Year: 2024, Month: m}
+}
+
+// spyPath is where the current version of the stooq SPY series keeps month m.
+func spyPath(t *testing.T, m time.Month) string {
+	t.Helper()
+	s, err := canonical.Current("stooq", "SPY", canonical.D1)
+	require.NoError(t, err)
+	path, err := s.Path(spyKey(m))
+	require.NoError(t, err)
+	return path
+}
+
+// spyFile reads month m of the current version of the stooq SPY series.
 func spyFile(t *testing.T, m time.Month) canonical.File {
 	t.Helper()
-	f, err := canonical.Read(context.Background(), canonical.Key{Source: "stooq", Symbol: "SPY", Interval: canonical.D1, Year: 2024, Month: m})
+	s, err := canonical.Current("stooq", "SPY", canonical.D1)
+	require.NoError(t, err)
+	f, err := s.Read(context.Background(), spyKey(m))
 	require.NoError(t, err)
 	return f
+}
+
+// tamper overwrites f's month in the current version of its series, as damage
+// to the disk would: nothing in Trader changes a published version.
+func tamper(t *testing.T, f canonical.File) {
+	t.Helper()
+	s, err := canonical.Current(f.Key.Source, f.Key.Symbol, f.Key.Interval)
+	require.NoError(t, err)
+	path, err := s.Path(f.Key)
+	require.NoError(t, err)
+	var buf bytes.Buffer
+	require.NoError(t, canonical.Encode(context.Background(), &buf, f))
+	require.NoError(t, store.Write(context.Background(), path, buf.Bytes()))
 }
 
 func TestBuildSeries_WritesSessionTimesProvenanceAndTheArchive(t *testing.T) {
@@ -78,7 +109,9 @@ func TestBuildSeries_WritesSessionTimesProvenanceAndTheArchive(t *testing.T) {
 	assert.Equal(t, "2026-09-10", got.AsOf)
 	require.Len(t, got.Months, 2)
 	assert.Equal(t, Result{Source: "stooq", Instrument: "SPY", Interval: "d1", Year: 2024, Month: time.March,
-		Path: "stooq/canonical/SPY/2024/03/SPY-2024-03-d1.csv", Action: Built, Good: 2}, got.Months[0])
+		Path: spyPath(t, time.March), Action: Built, Good: 2}, got.Months[0])
+	assert.Equal(t, "stooq/versions/SPY/d1/"+got.Version+"/2024/03/SPY-2024-03-d1.csv", got.Months[0].Path)
+	assert.Empty(t, got.PreviousVersion)
 	raw, err := store.Read(got.SnapshotPath)
 	require.NoError(t, err)
 	assert.Equal(t, "one", string(raw))
@@ -257,7 +290,7 @@ func TestBuildSeries_AMonthOnDiskThatCannotBeReadIsCountedNotCompared(t *testing
 	ctx := context.Background()
 	_, err := BuildSeries(ctx, days("one", day(time.March, 4), day(time.April, 1)), builtAt)
 	require.NoError(t, err)
-	require.NoError(t, store.Write(ctx, "stooq/canonical/SPY/2024/03/SPY-2024-03-d1.csv", []byte("not canonical\n")))
+	require.NoError(t, store.Write(ctx, spyPath(t, time.March), []byte("not canonical\n")))
 
 	got, err := BuildSeries(ctx, days("two", day(time.March, 4), day(time.April, 1)), builtAt)
 
@@ -354,73 +387,36 @@ func readOnly(t *testing.T, root, dir string) {
 	t.Cleanup(func() { _ = os.Chmod(abs, 0o755) })
 }
 
-func TestBuildSeries_AFailedMonthPutsBackTheMonthsAlreadyPublished(t *testing.T) {
-	// March 29 2024 is Good Friday, so March 28 and April 1 are consecutive
-	// sessions and the series on disk has no gap: the strict reader accepts it.
-	for name, tc := range map[string]struct {
-		old, next []time.Time
-		failDir   string
-	}{
-		"the second month fails": {
-			old:     []time.Time{day(time.March, 28), day(time.April, 1)},
-			next:    []time.Time{day(time.March, 27), day(time.March, 28), day(time.April, 1), day(time.April, 2)},
-			failDir: "stooq/canonical/SPY/2024/04",
-		},
-		"a month new to the disk is removed": {
-			old:     []time.Time{day(time.March, 28)},
-			next:    []time.Time{day(time.March, 28), day(time.April, 1), day(time.May, 1)},
-			failDir: "stooq/canonical/SPY/2024/05",
-		},
-	} {
+// TestBuildSeries_AFailedPublicationKeepsThePreviousVersion: the new version
+// cannot be written, so nothing is switched and every reader still reads the
+// previous version, whole.
+func TestBuildSeries_AFailedPublicationKeepsThePreviousVersion(t *testing.T) {
+	for name, strict := range map[string]bool{"a build": false, "a strict refresh": true} {
 		t.Run(name, func(t *testing.T) {
 			root := storetest.Root(t)
 			ctx := context.Background()
-			first, err := BuildSeries(ctx, days("one", tc.old...), builtAt)
+			// March 29 2024 is Good Friday, so March 28 and April 1 are consecutive
+			// sessions and the series has no gap: the strict reader accepts it.
+			first, err := BuildSeries(ctx, days("one", day(time.March, 28), day(time.April, 1)), builtAt)
 			require.NoError(t, err)
-			last := tc.old[len(tc.old)-1].Month()
-			before, err := loadSPY(t, last)
+			before, err := loadSPY(t, time.April)
 			require.NoError(t, err)
-			march, err := store.Read(first.Months[0].Path)
-			require.NoError(t, err)
-			readOnly(t, root, tc.failDir)
+			readOnly(t, root, "stooq/versions/SPY/d1")
+			next := days("two", day(time.March, 27), day(time.March, 28), day(time.April, 1), day(time.April, 2))
+			next.Strict = strict
 
-			got, err := BuildSeries(ctx, days("two", tc.next...), builtAt)
+			got, err := BuildSeries(ctx, next, builtAt.Add(time.Hour))
 
 			require.Error(t, err)
-			assert.Empty(t, got.Months, "nothing is left published")
-			after, err := loadSPY(t, last)
-			require.NoError(t, err, "the previous series is still readable")
+			assert.NotErrorIs(t, err, ErrNotPublished, "it was a publication that failed")
+			assert.Empty(t, got.Months)
+			assert.Empty(t, got.Version)
+			after, err := loadSPY(t, time.April)
+			require.NoError(t, err, "the previous version is still readable")
 			assert.Equal(t, first.Fingerprint, after.Data.SnapshotFingerprint)
 			assert.Equal(t, before.Series.Bars, after.Series.Bars)
-			back, err := store.Read(first.Months[0].Path)
-			require.NoError(t, err)
-			assert.Equal(t, march, back, "March is put back byte for byte")
-			_, err = store.Read("stooq/canonical/SPY/2024/04/SPY-2024-04-d1.csv")
-			if len(first.Months) == 1 {
-				assert.ErrorIs(t, err, fs.ErrNotExist, "a month that had no file has none again")
-			} else {
-				assert.NoError(t, err)
-			}
 		})
 	}
-}
-
-func TestBuildSeries_AFailedPublicationLeavesNoMonthOfTheNewSnapshot(t *testing.T) {
-	root := storetest.Root(t)
-	ctx := context.Background()
-	_, err := BuildSeries(ctx, days("one", day(time.March, 28), day(time.April, 1)), builtAt)
-	require.NoError(t, err)
-	readOnly(t, root, "stooq/canonical/SPY/2024/04")
-	next := days("two", day(time.March, 28), day(time.April, 1))
-	next.Strict = true
-
-	got, err := BuildSeries(ctx, next, builtAt)
-
-	require.Error(t, err)
-	assert.NotErrorIs(t, err, ErrNotPublished, "it was a publication that failed")
-	assert.ErrorContains(t, err, "2024-04")
-	assert.Empty(t, got.Months)
-	assert.NotEqual(t, got.Fingerprint, spyFile(t, time.March).Meta.Trade.SnapshotFingerprint)
 }
 
 func TestBuildSeries_StrictRefusesASnapshotThatIntroducesAGap(t *testing.T) {
@@ -534,8 +530,10 @@ func TestBuildSeries_AlpacaBarsAreFinalAt20NewYorkAndRecordTheFeed(t *testing.T)
 
 	require.NoError(t, err)
 	assert.Equal(t, []Result{{Source: "alpaca", Instrument: "SPY", Interval: "d1", Year: 2024, Month: time.November,
-		Path: "alpaca/canonical/SPY/2024/11/SPY-2024-11-d1.csv", Action: Built, Good: 2}}, got.Months)
-	f, err := canonical.Read(context.Background(), alpacaKey(time.November))
+		Path: "alpaca/versions/SPY/d1/" + got.Version + "/2024/11/SPY-2024-11-d1.csv", Action: Built, Good: 2}}, got.Months)
+	s, err := canonical.Current("alpaca", "SPY", canonical.D1)
+	require.NoError(t, err)
+	f, err := s.Read(context.Background(), alpacaKey(time.November))
 	require.NoError(t, err)
 	assert.Equal(t, canonical.PolicyUSEquityExtendedV1, f.Meta.AvailabilityPolicy)
 	assert.Equal(t, "sip", f.Meta.Trade.Feed)
@@ -618,6 +616,12 @@ func TestBuildSeries_ADividendRevisionIsPublishedAsOneVersion(t *testing.T) {
 		assert.Equal(t, px("499.25"), b.Trade.Close, "one adjustment basis throughout")
 	}
 	assert.Equal(t, after.Fingerprint, loaded.Data.SnapshotFingerprint)
+	assert.Equal(t, before.Version, after.PreviousVersion)
+	kept := canonical.Series{Source: "alpaca", Symbol: "SPY", Interval: canonical.D1, Version: before.Version}
+	f, err := kept.Read(context.Background(), alpacaKey(time.February))
+	require.NoError(t, err)
+	assert.Equal(t, before.Fingerprint, f.Meta.Trade.SnapshotFingerprint, "the previous version is kept whole")
+	assert.Equal(t, px("500.5"), f.Bars[0].Trade.Close)
 
 	raw, err := store.Read(before.SnapshotPath)
 	require.NoError(t, err)

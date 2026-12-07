@@ -42,7 +42,7 @@ func TestDataBuildAlpaca_ARefusedSnapshotPublishesNothing(t *testing.T) {
 	require.NoError(t, err)
 	_, _, err = runApp(t, alpacaApp(now), "data", "build", "--data-root", root, "--source", "alpaca", "--instrument", "SPY")
 	require.NoError(t, err)
-	published, err := store.Read("alpaca/canonical/SPY/2024/11/SPY-2024-11-d1.csv")
+	versions, err := store.List("alpaca/versions")
 	require.NoError(t, err)
 	raw := "alpaca/raw/SPY/2024/11/SPY-2024-11-d1-sip-split-dividend.csv"
 	text, err := store.Read(raw)
@@ -59,9 +59,9 @@ func TestDataBuildAlpaca_ARefusedSnapshotPublishesNothing(t *testing.T) {
 
 	assert.ErrorContains(t, err, "lacks 1 bars")
 	assert.Contains(t, out, "SPY: nothing published; the series on disk is unchanged\n")
-	after, err := store.Read("alpaca/canonical/SPY/2024/11/SPY-2024-11-d1.csv")
+	after, err := store.List("alpaca/versions")
 	require.NoError(t, err)
-	assert.Equal(t, published, after)
+	assert.Equal(t, versions, after, "no version was written or switched")
 }
 
 func splitLines(b []byte) [][]byte {

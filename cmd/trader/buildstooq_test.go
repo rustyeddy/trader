@@ -4,6 +4,7 @@ import (
 	"context"
 	"io/fs"
 	"path/filepath"
+	"regexp"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -37,7 +38,8 @@ func TestDataBuildStooq_BuildsAndPrintsTheSnapshotAndTotals(t *testing.T) {
 	out, _, err := runData(t, map[string]string{}, args...)
 
 	require.NoError(t, err)
-	assert.Contains(t, out, filepath.Join(root, "stooq/canonical/SPY/2024/03/SPY-2024-03-d1.csv")+": built, good 1, bad 0")
+	assert.Regexp(t, regexp.QuoteMeta(filepath.Join(root, "stooq/versions/SPY/d1"))+`/[^/]+/2024/03/SPY-2024-03-d1\.csv: built, good 1, bad 0`, out)
+	assert.Regexp(t, `\nversion \S+\n`, out)
 	assert.Contains(t, out, "snapshot: sha256:")
 	assert.Contains(t, out, "as of 2026-09-10, archived at "+filepath.Join(root, "stooq/snapshots/SPY"))
 	assert.Contains(t, out, "against the series on disk: bars changed 0, added 1, removed 0")
@@ -87,6 +89,6 @@ func TestDataBuildStooq_Refusals(t *testing.T) {
 			assert.Contains(t, err.Error(), want)
 		})
 	}
-	_, err := store.List("stooq/canonical")
+	_, err := store.List("stooq/versions")
 	assert.ErrorIs(t, err, fs.ErrNotExist, "no refusal wrote anything")
 }

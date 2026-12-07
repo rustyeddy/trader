@@ -9,8 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"path/filepath"
-	"slices"
 	"time"
 
 	"github.com/rustyeddy/trader/internal/marketdata/layout"
@@ -148,28 +146,11 @@ func readSnapshotRecord(path, fingerprint string) (SnapshotRecord, bool, error) 
 	return rec, true, nil
 }
 
-// Months returns the keys of the canonical files a series already has, in time
-// order. A series with none, or no directory, has no months.
+// Months returns the keys of the canonical files a series has at Key.Path, in
+// time order: a series with no version (Series.Months). A series with none, or no
+// directory, has no months.
 func Months(source, symbol string, interval Interval) ([]Key, error) {
-	base, err := layout.StageDir(source, layout.Canonical)
-	if err != nil {
-		return nil, fmt.Errorf("canonical: %w", err)
-	}
-	parts, _, err := Partitions(filepath.Join(base, symbol))
-	if err != nil {
-		return nil, err
-	}
-	var keys []Key
-	for _, p := range parts {
-		if p.Source != source || p.Instrument != symbol || p.Interval != string(interval) {
-			continue // another interval
-		}
-		keys = append(keys, Key{Source: source, Symbol: symbol, Interval: interval, Year: p.Year, Month: p.Month})
-	}
-	slices.SortFunc(keys, func(a, b Key) int {
-		return time.Date(a.Year, a.Month, 1, 0, 0, 0, 0, time.UTC).Compare(time.Date(b.Year, b.Month, 1, 0, 0, 0, 0, time.UTC))
-	})
-	return keys, nil
+	return Series{Source: source, Symbol: symbol, Interval: interval}.Months()
 }
 
 // Partitions lists the files under the root-relative directory dir, recursively,

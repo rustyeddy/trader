@@ -110,8 +110,9 @@ build:     raw partition --ReadSourcePartition--> marketdata.SourcePartition
   records, an unreadable month on disk, fewer bars than the series on disk or a new
   missing session is not published. `BuildSeries` compares the new bars, and the
   sessions missing between them, with those on disk (`Changes`) before publishing,
-  publishes the months with `canonical.PublishSeries` (staged, and put back if a month
-  fails), and the series is judged afterwards with `InventorySeries`. Tests inject a `DailyFetcher` or
+  publishes the series as a new version with `canonical.PublishVersion` (see
+  [Trade-series versions](#trade-series-versions)), and the series is judged afterwards
+  with `InventorySeries`. Tests inject a `DailyFetcher` or
   an `httptest` server.
 - `rest` (`trader serve`, [REST API](rest-api.md)) is the HTTP transport: it normalizes
   the query parameters, calls `service.ReadBars` and writes JSON; reading, paging, the
@@ -153,10 +154,37 @@ build:     raw partition --ReadSourcePartition--> marketdata.SourcePartition
   `service.BuildAlpaca` joins them (`alpaca.ReadRaw`), parses them as one download
   (`alpaca.Parse`) and calls `marketdata/service.BuildSeries` with `Strict`, which
   refuses bad records, an unreadable month on disk, lost bars and new gaps
-  (`ErrNotPublished`) and publishes the whole series with
-  `canonical.ReplaceSeries`: staged under `<source>/staging/`, then two renames, the
-  replaced series kept under `<source>/versions/`. The availability policy comes from
-  the series' profile (`us-equity-extended-v1` for Alpaca, `canonical.TradeAvailable`).
+  (`ErrNotPublished`) and publishes the whole series as a new version with
+  `canonical.PublishVersion`, as for Stooq. The availability policy comes from the
+  series' profile (`us-equity-overnight-v1` for Alpaca, `canonical.TradeAvailable`).
+
+### Trade-series versions
+
+Every trade-price series (Stooq and Alpaca; ADR-098) is published as immutable
+versions behind one pointer, by one mechanism, `canonical.PublishVersion`:
+
+```
+<source>/versions/<SYM>/<interval>/current.json               {"version": "<id>", ...}
+<source>/versions/<SYM>/<interval>/<id>/manifest.json         files and SHA-256, written last
+<source>/versions/<SYM>/<interval>/<id>/YYYY/MM/<SYM>-YYYY-MM-<interval>.csv
+```
+
+`<id>` is the build time and the start of the snapshot's hash. A publication removes
+the series' incomplete versions (no manifest: an earlier publication stopped part
+way), writes every month into a new `<id>/`, reads each back byte for byte, writes the
+manifest, and then replaces `current.json` atomically (a synced temporary file renamed
+over it), only if it still names the version the build compared against
+(`ErrPublishConflict` otherwise). A reader resolves the pointer once
+(`canonical.Current`) and reads every month from that version (`Series.Read`,
+`Series.ReadHeader`, `Series.Months`): `Load` and `InventorySeries` do, so a load that
+overlaps a publication reads the version it started with, whole. No version a pointer
+has named is changed or removed, so the previous one stays for the runs that used it.
+A series with no `current.json` is read where it was before versions,
+`<source>/canonical/<SYM>/...`: OANDA always (its layout and load path are unchanged),
+and a Stooq series built before versions until its next build or refresh, which
+publishes its first version and leaves the old files untouched. The guarantees,
+and what they do not cover (one publisher per series, no directory fsync), are in
+ADR-098.
 
 ## The engine
 

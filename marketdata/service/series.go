@@ -178,10 +178,15 @@ type SeriesBuild struct {
 	Changes Changes
 	// LastBar is when the snapshot's latest bar opens; zero when it has none.
 	LastBar time.Time
-	// Months are the partitions published, in order. After a failed publication
-	// the months written are put back, so Months is empty, unless putting one
-	// back failed too: Months then lists the months left from this snapshot.
+	// Months are the partitions of the version current after the build, in
+	// order, with what each came to against the version before. Empty when
+	// nothing was published.
 	Months []Result
+	// Version is the series' version after the build and PreviousVersion the one
+	// before (canonical.PublishVersion); empty for none. They are equal when the
+	// snapshot was already the current version, and empty when nothing was
+	// published.
+	Version, PreviousVersion string
 }
 
 // BuildSeries converts one snapshot of a trade-price daily series to
@@ -197,13 +202,16 @@ type SeriesBuild struct {
 //
 // Everything is converted and checked before anything is written. Then the bytes
 // are archived with their record (never overwritten), and the months are
-// published as one change (canonical.PublishSeries), leaving alone those already
-// built from the same input: if a month fails, the months already written are put
-// back, so the previous series stays readable. A snapshot that lacks a month the
-// series has on disk is refused (ErrSnapshotConflict) and nothing is written.
-// Before publishing, the bars are compared with those on disk
-// (SeriesBuild.Changes), and a Strict build stops there when the snapshot is not
-// one to publish. builtAt is provenance only.
+// published as a new version of the series (canonical.PublishVersion): written
+// whole beside the version readers use, then switched in by one atomic rename of
+// the series' pointer, so a reader sees the old version or the new one, never a
+// mix, and a failure or an exit part way leaves the old one current. When every
+// month is already the current version's, from the same build, nothing is
+// written. A snapshot that lacks a month the series has is refused
+// (ErrSnapshotConflict) and nothing is written. Before publishing, the bars are
+// compared with the current version's (SeriesBuild.Changes), and a Strict build
+// stops there when the snapshot is not one to publish. builtAt is provenance and
+// names the version.
 func BuildSeries(ctx context.Context, s Snapshot, builtAt time.Time) (SeriesBuild, error) {
 	if err := ctx.Err(); err != nil {
 		return SeriesBuild{}, err
@@ -243,7 +251,13 @@ func BuildSeries(ctx context.Context, s Snapshot, builtAt time.Time) (SeriesBuil
 			return SeriesBuild{}, err
 		}
 	}
-	previous, changes, err := compareOnDisk(ctx, id, files)
+	// The series is resolved once: compared, and replaced only if it is still the
+	// current version when the new one is switched in.
+	from, err := canonical.Current(id.source, id.instrument, canonical.Interval(id.interval))
+	if err != nil {
+		return SeriesBuild{}, err
+	}
+	previous, changes, err := compareOnDisk(ctx, from, files)
 	if err != nil {
 		return SeriesBuild{}, err
 	}
@@ -276,22 +290,18 @@ func BuildSeries(ctx context.Context, s Snapshot, builtAt time.Time) (SeriesBuil
 			return out, fmt.Errorf("%w: it leaves %d sessions missing that the series on disk does not lack", ErrNotPublished, changes.NewGaps)
 		}
 	}
-	outcomes, err := canonical.PublishSeries(ctx, files)
-	for i, outcome := range outcomes {
-		if outcome == "" {
-			continue
-		}
-		f := files[i]
-		rel, perr := f.Key.Path()
-		if perr != nil {
-			return out, perr
-		}
+	pub, err := canonical.PublishVersion(ctx, from, files, fingerprint, builtAt)
+	if err != nil {
+		return out, err
+	}
+	out.Version, out.PreviousVersion = pub.Version, pub.Previous
+	for i, f := range files {
 		out.Months = append(out.Months, Result{
 			Source: id.source, Instrument: id.instrument, Interval: id.interval, Year: f.Key.Year, Month: f.Key.Month,
-			Path: rel, Action: Action(outcome), Good: len(f.Bars), Bad: len(f.Bad),
+			Path: pub.Paths[i], Action: Action(pub.Outcomes[i]), Good: len(f.Bars), Bad: len(f.Bad),
 		})
 	}
-	return out, err
+	return out, nil
 }
 
 // checkSnapshot holds the shape rules of a Snapshot and finds its profile.
@@ -418,12 +428,12 @@ func classifyTrade(symbol, policy string, r marketdata.SourceRow, date time.Time
 	return b, "", nil
 }
 
-// compareOnDisk refuses a snapshot that leaves out a month the series has on disk
-// (those files would stay behind from another snapshot), and compares the
+// compareOnDisk refuses a snapshot that leaves out a month the series has (the
+// new version would silently drop it), and compares the
 // snapshot's bars, and the sessions missing between them, with those on disk.
 // previous is the snapshot of the latest month on disk that could be read.
-func compareOnDisk(ctx context.Context, id seriesID, files []canonical.File) (previous string, c Changes, err error) {
-	existing, err := canonical.Months(id.source, id.instrument, canonical.Interval(id.interval))
+func compareOnDisk(ctx context.Context, from canonical.Series, files []canonical.File) (previous string, c Changes, err error) {
+	existing, err := from.Months()
 	if err != nil {
 		return "", Changes{}, err
 	}
@@ -438,7 +448,7 @@ func compareOnDisk(ctx context.Context, id seriesID, files []canonical.File) (pr
 	}
 	old := map[int64]marketdata.Bar{}
 	for _, k := range existing {
-		f, err := canonical.Read(ctx, k)
+		f, err := from.Read(ctx, k)
 		if err := ctx.Err(); err != nil {
 			return "", Changes{}, err
 		}

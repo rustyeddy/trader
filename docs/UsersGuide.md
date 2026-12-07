@@ -122,8 +122,9 @@ One request per symbol, no token, and the whole history each time (Stooq rewrite
 past prices on every ex-dividend date). Each download is archived as received, with
 its URL and retrieval time, and built as a new snapshot; nothing is published unless
 the whole download is good (no bad records, every month on disk comparable, no bar
-removed and no new missing session), and the months are published as one change, so a
-failed refresh leaves the last good series in place and exits non-zero. It prints the new and previous snapshots, the bars that changed,
+removed and no new missing session), and the series is published as one new version,
+switched in atomically, so a failed refresh leaves the last good series in place and
+exits non-zero. It prints the new and previous snapshots, the bars that changed,
 were added or were removed, and whether the series is now current. Without
 `--instrument` both symbols are refreshed. See
 [Stooq daily bars](stooq-daily.md#refresh).

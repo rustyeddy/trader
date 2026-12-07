@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -66,7 +67,8 @@ func TestDataAlpaca_DownloadBuildAndSummary(t *testing.T) {
 
 	out, _, err = runApp(t, alpacaApp(now), "data", "build", "--data-root", root, "--source", "alpaca", "--instrument", "SPY")
 	require.NoError(t, err)
-	assert.Contains(t, out, filepath.Join(root, "alpaca/canonical/SPY/2024/11/SPY-2024-11-d1.csv")+": built, good 4, bad 0\n")
+	assert.Regexp(t, regexp.QuoteMeta(filepath.Join(root, "alpaca/versions/SPY/d1"))+`/[^/]+/2024/11/SPY-2024-11-d1\.csv: built, good 4, bad 0\n`, out)
+	assert.Regexp(t, `\nversion \d{8}T\d{6}\.\d{9}Z-[0-9a-f]{12}\n`, out)
 	assert.Contains(t, out, "as of 2024-11-30, archived at "+filepath.Join(root, "alpaca/snapshots/SPY"))
 	assert.Contains(t, out, "data: feed sip, adjustment split,dividend (total-return, documented), available at 20:00 New York (us-equity-extended-v1)\n")
 	assert.Contains(t, out, "total: built 1, unchanged 0, replaced 0; good bars 4\n")
@@ -91,6 +93,7 @@ func TestDataAlpaca_ARevisedDownloadReplacesTheSeriesAndKeepsTheOld(t *testing.T
 		require.NoError(t, err)
 		if close == "598.5" {
 			assert.Contains(t, out, ": replaced, good 4, bad 0\n")
+			assert.Regexp(t, `\nversion \S+, replacing \S+, which is kept\n`, out)
 		}
 		now = now.Add(time.Hour)
 	}

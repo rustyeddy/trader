@@ -139,6 +139,9 @@ type AlpacaBuild struct {
 	// SnapshotPath; SnapshotAsOf is its retrieval date, UTC.
 	Fingerprint, SnapshotAsOf, SnapshotPath string
 	Feed, Adjustment                        string
+	// Version is the series' version after the build and PreviousVersion the one
+	// it replaced, which is kept (ADR-098); empty when there was none.
+	Version, PreviousVersion string
 }
 
 // BuildAlpaca builds the symbol's canonical d1 trade bars from its raw SIP
@@ -180,7 +183,8 @@ func BuildAlpaca(ctx context.Context, log *slog.Logger, req AlpacaBuildRequest, 
 		}
 	}
 	out := AlpacaBuild{Fingerprint: built.Fingerprint, SnapshotAsOf: built.AsOf, SnapshotPath: built.SnapshotPath,
-		Feed: h.Feed, Adjustment: h.Adjustment}
+		Feed: h.Feed, Adjustment: h.Adjustment,
+		Version: built.Version, PreviousVersion: built.PreviousVersion}
 	if err != nil {
 		return out, fmt.Errorf("build: %w", err)
 	}

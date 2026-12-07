@@ -1,12 +1,10 @@
 package canonical
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"time"
 
 	"github.com/rustyeddy/trader/internal/store"
@@ -17,32 +15,12 @@ import (
 // layout.
 var ErrNotFound = errors.New("canonical: partition not found")
 
-// Read reads the partition k from the data root, through the store. The path is
+// Read reads the partition k at Key.Path, through the store: a series with no
+// version (Series). The path is
 // authoritative: a file whose schema comment names another partition is
 // ErrMalformedData.
 func Read(ctx context.Context, k Key) (File, error) {
-	if err := ctx.Err(); err != nil {
-		return File{}, err
-	}
-	path, err := k.Path()
-	if err != nil {
-		return File{}, err
-	}
-	data, err := store.Read(path)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return File{}, fmt.Errorf("%w: %s: %w", ErrNotFound, path, err)
-		}
-		return File{}, fmt.Errorf("canonical: %w", err)
-	}
-	f, err := Decode(bytes.NewReader(data))
-	if err != nil {
-		return File{}, fmt.Errorf("%s: %w", path, err)
-	}
-	if f.Key != k {
-		return File{}, fmt.Errorf("%w: %s: header names %+v, the path names %+v", ErrMalformedData, path, f.Key, k)
-	}
-	return f, nil
+	return Series{Source: k.Source, Symbol: k.Symbol, Interval: k.Interval}.Read(ctx, k)
 }
 
 // Header is what a canonical file says before its rows: its partition, its build,
@@ -55,7 +33,7 @@ type Header struct {
 	FirstBar, LastBar time.Time
 }
 
-// ReadHeader reads the partition k's header lines, through the column header, and
+// ReadHeader reads the partition k's header lines, at Key.Path (see Read),, through the column header, and
 // not its rows: the evidence its build recorded, without reading a month of bars.
 // The header lines are checked as Read checks them (ErrMalformedData), including
 // everything the header alone can show about its declared counts and first and
@@ -63,30 +41,7 @@ type Header struct {
 // not after the last, both in the partition's month and on the interval's
 // boundary), but they are not checked against the rows; Read does that. A missing file is ErrNotFound.
 func ReadHeader(ctx context.Context, k Key) (Header, error) {
-	if err := ctx.Err(); err != nil {
-		return Header{}, err
-	}
-	path, err := k.Path()
-	if err != nil {
-		return Header{}, err
-	}
-	file, err := store.Open(path)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return Header{}, fmt.Errorf("%w: %s: %w", ErrNotFound, path, err)
-		}
-		return Header{}, fmt.Errorf("canonical: %w", err)
-	}
-	defer func() { _ = file.Close() }() // read only: nothing to lose
-	d, err := decodeHeader(&lineReader{br: bufio.NewReader(file)})
-	if err != nil {
-		return Header{}, fmt.Errorf("%s: %w", path, err)
-	}
-	if d.key != k {
-		return Header{}, fmt.Errorf("%w: %s: header names %+v, the path names %+v", ErrMalformedData, path, d.key, k)
-	}
-	h := Header{Key: k, Meta: d.build, Bars: *d.meta.BarCount, Bad: *d.meta.BadCount, FirstBar: d.first, LastBar: d.last}
-	return h, nil
+	return Series{Source: k.Source, Symbol: k.Symbol, Interval: k.Interval}.ReadHeader(ctx, k)
 }
 
 // Write atomically writes f as the partition's file under the data root,
@@ -179,87 +134,4 @@ func publishEncoded(ctx context.Context, f File, path string, data []byte) (Outc
 		return "", fmt.Errorf("canonical: publish: %w", err)
 	}
 	return outcome, nil
-}
-
-// PublishSeries publishes files, the months of one series, as one change: a
-// failure part way does not leave the series with months of two builds. It
-// validates and encodes every file, and reads every partition's bytes on disk,
-// before it writes any. Then it publishes each file in order as Publish does. If
-// a month fails, or ctx is cancelled between months, each month it already wrote
-// is put back as it was (its previous bytes, or no file when there was none), so
-// the previous series stays readable, and nothing is reported published.
-//
-// The outcomes are one per file, in order. After a failure an outcome is set
-// only for a month that is still the new build's: one whose putting back failed
-// too, which the error names. The series then has months of two builds, which
-// a reader refuses, until it is published again.
-//
-// A reader that reads while the months are being replaced can still see months
-// of both builds and refuse them, never a partial file. The previous bytes are
-// read before the writes, not under their locks: as with Write, the contract is
-// one builder per series.
-func PublishSeries(ctx context.Context, files []File) ([]Outcome, error) {
-	type staged struct {
-		path      string
-		data, old []byte
-		existed   bool
-	}
-	stage := make([]staged, len(files))
-	for i, f := range files {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		path, err := f.Key.Path()
-		if err != nil {
-			return nil, err
-		}
-		if err := f.Validate(); err != nil {
-			return nil, err
-		}
-		var buf bytes.Buffer
-		if err := Encode(ctx, &buf, f); err != nil {
-			return nil, err
-		}
-		old, err := store.Read(path)
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-		case err != nil:
-			return nil, fmt.Errorf("canonical: %w", err)
-		}
-		stage[i] = staged{path: path, data: buf.Bytes(), old: old, existed: err == nil}
-	}
-	outcomes := make([]Outcome, len(files))
-	for i, f := range files {
-		err := ctx.Err()
-		if err == nil {
-			outcomes[i], err = publishEncoded(ctx, f, stage[i].path, stage[i].data)
-		}
-		if err == nil {
-			continue
-		}
-		err = fmt.Errorf("%04d-%02d: %w", f.Key.Year, int(f.Key.Month), err)
-		// Put back what was written, even if ctx is what stopped the publish.
-		back := context.WithoutCancel(ctx)
-		for j := i - 1; j >= 0; j-- {
-			if outcomes[j] == Unchanged {
-				outcomes[j] = ""
-				continue
-			}
-			s := stage[j]
-			var rerr error
-			if s.existed {
-				rerr = store.Write(back, s.path, s.old)
-			} else {
-				rerr = store.Remove(back, s.path)
-			}
-			if rerr != nil {
-				err = errors.Join(err, fmt.Errorf("canonical: %s could not be put back, so the series has months of two builds until it is published again: %w", s.path, rerr))
-				continue
-			}
-			outcomes[j] = ""
-		}
-		outcomes[i] = ""
-		return outcomes, err
-	}
-	return outcomes, nil
 }

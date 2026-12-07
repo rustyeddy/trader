@@ -61,17 +61,20 @@ date. The series is published only if:
 
 Otherwise the command prints `SPY: nothing published; the series on disk is
 unchanged` and fails, with the snapshot archived. A date after the end of the US
-equity calendar (2026-12-31, until #795 adds `us-equity-calendar-v3`) fails the build
+equity calendar (2028-12-31, `us-equity-calendar-v3`) fails the build
 before anything is written.
 
-The series is replaced whole, never month by month: the new files are written under
-`alpaca/staging/SPY/`, read back, and moved into `alpaca/canonical/SPY/` after the old
-series is moved to `alpaca/versions/SPY/<previous snapshot>-replaced-<time>/`, where
-it stays for the runs that used it. Readers see one version or the other, never a mix.
-A rebuild of the same raw months changes nothing.
+The series is replaced whole, never month by month, by the one mechanism Stooq uses
+too (ADR-098, [Developer's Guide](DevelopersGuide.md#trade-series-versions)): the new
+version is written beside the current one, read back, and switched in by one atomic
+rename of the series' pointer. Readers see one version or the other, never a mix, and
+a load that overlaps the switch reads the version it started with. The replaced
+version stays for the runs that used it. A rebuild of the same raw months changes
+nothing.
 
 ```
-<root>/alpaca/canonical/SPY/YYYY/MM/SPY-YYYY-MM-d1.csv   canonical-trade-v1
+<root>/alpaca/versions/SPY/d1/current.json                          the version reads use
+<root>/alpaca/versions/SPY/d1/<id>/YYYY/MM/SPY-YYYY-MM-d1.csv       canonical-trade-v1
 ```
 
 ## What the data is

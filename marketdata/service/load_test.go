@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -499,10 +500,9 @@ func TestLoad_MonthsOfDifferentSeriesNeverLoadWhateverIsAllowed(t *testing.T) {
 			ctx := context.Background()
 			_, err := BuildSeries(ctx, days("one", day(time.March, 28), day(time.April, 1)), builtAt)
 			require.NoError(t, err)
-			f, err := canonical.Read(ctx, april)
-			require.NoError(t, err)
+			f := spyFile(t, april.Month)
 			mutate(&f.Meta)
-			require.NoError(t, canonical.Write(ctx, f))
+			tamper(t, f)
 			req := spyLoad(day(time.March, 1), day(time.May, 1))
 			req.AllowBad, req.AllowMissing, req.SkipStale = true, true, true
 
@@ -527,7 +527,7 @@ func TestLoad_ATradeFileFromAnotherBuildIsStale(t *testing.T) {
 		f := spyFile(t, time.March)
 		original := f.Meta
 		mutate(&f.Meta)
-		require.NoError(t, canonical.Write(ctx, f))
+		tamper(t, f)
 
 		got, err := Load(ctx, req)
 
@@ -535,10 +535,54 @@ func TestLoad_ATradeFileFromAnotherBuildIsStale(t *testing.T) {
 		assert.Equal(t, Stale, got.Months[0].State)
 		assert.Contains(t, got.Months[0].Reason, want)
 		f.Meta = original
-		require.NoError(t, canonical.Write(ctx, f))
+		tamper(t, f)
 	}
-	require.NoError(t, store.Write(ctx, "stooq/canonical/SPY/2024/03/SPY-2024-03-d1.csv", []byte("junk")))
+	require.NoError(t, store.Write(ctx, spyPath(t, time.March), []byte("junk")))
 	got, err := Load(ctx, req)
 	assert.ErrorIs(t, err, ErrIncomplete)
 	assert.Contains(t, got.Months[0].Reason, "not readable as canonical-trade-v1")
+}
+
+// TestLoad_APublicationDuringALoadIsNotSeen publishes a new version of the series
+// after a load has read March and before it reads April. The load resolved the
+// series once, so it reads April from the version it started with: one snapshot,
+// not ErrMixedSeries. The next load reads the new version.
+func TestLoad_APublicationDuringALoadIsNotSeen(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	first, err := BuildSeries(ctx, days("one", day(time.March, 28), day(time.April, 1)), builtAt)
+	require.NoError(t, err)
+	var second SeriesBuild
+	reads := 0
+	readMonth = func(ctx context.Context, s canonical.Series, k canonical.Key) (canonical.File, error) {
+		f, err := s.Read(ctx, k)
+		reads++
+		if reads == 1 { // March is read; April is not yet
+			next := days("two", day(time.March, 28), day(time.April, 1))
+			next.Partitions[1].Rows[0].Bar.Trade.Close = px("500.25")
+			var perr error
+			second, perr = BuildSeries(ctx, next, builtAt.Add(time.Hour))
+			require.NoError(t, perr)
+		}
+		return f, err
+	}
+	t.Cleanup(func() {
+		readMonth = func(ctx context.Context, s canonical.Series, k canonical.Key) (canonical.File, error) {
+			return s.Read(ctx, k)
+		}
+	})
+
+	got, err := Load(ctx, spyLoad(day(time.March, 1), day(time.May, 1)))
+
+	require.NoError(t, err)
+	require.NotEqual(t, first.Version, second.Version, "a new version was switched in during the load")
+	assert.Equal(t, first.Fingerprint, got.Data.SnapshotFingerprint)
+	require.Len(t, got.Series.Bars, 2)
+	assert.NotEqual(t, px("500.25"), got.Series.Bars[1].Trade.Close, "April is the old version's")
+	assert.Equal(t, filepath.Join("stooq", "versions", "SPY", "d1", first.Version, "2024", "04", "SPY-2024-04-d1.csv"), got.Months[1].Path)
+
+	after, err := Load(ctx, spyLoad(day(time.March, 1), day(time.May, 1)))
+	require.NoError(t, err)
+	assert.Equal(t, second.Fingerprint, after.Data.SnapshotFingerprint)
+	assert.Equal(t, px("500.25"), after.Series.Bars[1].Trade.Close)
 }

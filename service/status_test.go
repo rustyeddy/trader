@@ -49,8 +49,8 @@ func TestStatus_AStooqSeriesIsJudgedOnTheEquityCalendarAndNamesItsData(t *testin
 		AdjustmentEvidence: "observed", AvailabilityPolicy: "us-equity-close-v2", Calendar: "us-equity-calendar-v3",
 		SnapshotFingerprint: fingerprint, SnapshotAsOf: "2026-09-10"}, spy.Data)
 	assert.Equal(t, []AuditMonth{
-		{Year: 2024, Month: 3, State: "loaded", Path: "stooq/canonical/SPY/2024/03/SPY-2024-03-d1.csv", Good: 1},
-		{Year: 2024, Month: 4, State: "loaded", Path: "stooq/canonical/SPY/2024/04/SPY-2024-04-d1.csv", Good: 1},
+		{Year: 2024, Month: 3, State: "loaded", Path: currentPath(t, "stooq", "SPY", utc(2024, 3, 1, 0)), Good: 1},
+		{Year: 2024, Month: 4, State: "loaded", Path: currentPath(t, "stooq", "SPY", utc(2024, 4, 1, 0)), Good: 1},
 	}, spy.Months)
 	assert.Equal(t, StatusSummary{Months: 2, MonthsLoaded: 2, Bars: 2}, got.Summary)
 }

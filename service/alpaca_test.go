@@ -131,12 +131,15 @@ func TestAlpacaRefresh_ADividendRevisesTheHistoryAsOneNewVersion(t *testing.T) {
 	assert.Equal(t, "sip", first.Feed)
 	assert.Equal(t, "split,dividend", first.Adjustment)
 	assert.Equal(t, "2024-12-01", first.SnapshotAsOf)
+	assert.NotEmpty(t, first.Version)
+	assert.Empty(t, first.PreviousVersion)
 
 	f.bars = append(novemberBars("598.25"), spyBar("2024-12-02", "601"))
 	second, err := refreshAlpaca(t, f, utc(2024, 12, 3, 12))
 
 	require.NoError(t, err)
 	assert.NotEqual(t, first.Fingerprint, second.Fingerprint)
+	assert.Equal(t, first.Version, second.PreviousVersion, "the previous version is kept")
 	page := readSPY(t, utc(2024, 11, 1, 0), utc(2025, 1, 1, 0))
 	require.Len(t, page.Bars, 5)
 	assert.Equal(t, "598.25", page.Bars[0].Trade.Close.String(), "the earlier bars are on the new basis")
@@ -150,6 +153,7 @@ func TestAlpacaRefresh_ADividendRevisesTheHistoryAsOneNewVersion(t *testing.T) {
 	again, err := BuildAlpaca(context.Background(), nil, AlpacaBuildRequest{Instrument: "SPY", BuiltAt: utc(2024, 12, 3, 13)}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, second.Fingerprint, again.Fingerprint)
+	assert.Equal(t, second.Version, again.Version, "the same raw months rebuild to the current version: nothing published")
 }
 
 // TestAlpacaRefresh_IsCurrentInTheSummary: after 20:00 New York on the early close

@@ -169,6 +169,18 @@ func holdings(source string) ([]holding, error) {
 			}
 		}
 	}
+	// A series published as versions (ADR-098) is canonical wherever it is.
+	versioned, err := canonical.Versioned(source)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range versioned {
+		k := id{v[0], v[1]}
+		if found[k] == nil {
+			found[k] = &holding{instrument: v[0], interval: v[1]}
+		}
+		found[k].canonical = true
+	}
 	for instrument := range unlabeled {
 		partitioned := false
 		for k := range found {
@@ -192,7 +204,11 @@ func seriesState(ctx context.Context, s SeriesInventory, now time.Time) (SeriesI
 		s.State, s.Reason = Unknown, fmt.Sprintf("canonical supports h1 and d1, not %q", s.Interval)
 		return s, nil
 	}
-	keys, err := canonical.Months(s.Source, s.Instrument, interval)
+	series, err := canonical.Current(s.Source, s.Instrument, interval)
+	if err != nil {
+		return s, err
+	}
+	keys, err := series.Months()
 	if err != nil {
 		return s, err
 	}
@@ -211,7 +227,7 @@ func seriesState(ctx context.Context, s SeriesInventory, now time.Time) (SeriesI
 				attention("%04d-%02d missing", want.Year(), int(want.Month()))
 			}
 		}
-		h, err := canonical.ReadHeader(ctx, k)
+		h, err := series.ReadHeader(ctx, k)
 		switch {
 		case errors.Is(err, canonical.ErrMalformedData):
 			attention("%s stale: not readable: %s", name, firstLine(err))

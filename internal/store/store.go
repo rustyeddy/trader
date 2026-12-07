@@ -129,9 +129,11 @@ func Update(ctx context.Context, path string, fn func(old []byte, exists bool) (
 	return err
 }
 
-// Remove deletes the file at the root-relative path, holding the path's lock. A
-// missing file is not an error: the outcome, no file, is the same. It removes no
-// directory.
+// Remove deletes the file at the root-relative path, or the directory there with
+// everything in it, holding the path's lock (not the locks of the files inside a
+// directory: removing one is for a directory no one writes, such as an abandoned
+// version). Nothing missing is not an error: the outcome is the same. It removes
+// no parent directory.
 func Remove(ctx context.Context, path string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -145,7 +147,7 @@ func Remove(ctx context.Context, path string) error {
 		return err
 	}
 	defer unlock()
-	if err := os.Remove(abs); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := os.RemoveAll(abs); err != nil {
 		return fmt.Errorf("store: %w", err)
 	}
 	return nil
