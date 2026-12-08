@@ -31,8 +31,9 @@ var runIDs = id.NewGenerator(clock.Clock, id.Random{})
 // is missing or has bad records fails the run, and a stale month always does.
 type BacktestRequest struct {
 	// Source is the provider the bars come from, one of backtestSources (empty
-	// means SourceOANDA). A SourceStooq run (SPY d1 trade bars) is research-only
-	// (ADR-095, ADR-099): it runs only when ResearchOnly accepts that.
+	// means SourceOANDA). A SourceStooq or SourceComposite run (SPY d1 trade bars)
+	// is research-only (ADR-095, ADR-099, ADR-100): it runs only when ResearchOnly
+	// accepts that.
 	Source      string
 	Instruments []string
 	// Interval is the lower-case token, h1 or d1: one interval per run.
@@ -170,10 +171,10 @@ func RunBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest) (*B
 }
 
 // backtestSources are the sources a backtest can trade, in the order an error
-// lists them: those whose canonical bars the engine has markets for (a Stooq run is
-// research-only, ADR-099). This is the
+// lists them: those whose canonical bars the engine has markets for (a Stooq or a
+// composite run is research-only, ADR-099, ADR-100). This is the
 // one place a source is enabled for `trader backtest` and the strategy protocol.
-var backtestSources = []string{SourceOANDA, SourceStooq}
+var backtestSources = []string{SourceOANDA, SourceStooq, SourceComposite}
 
 // backtestSource is the source a backtest of source trades (empty means
 // SourceOANDA), or why it cannot: a source not in backtestSources.

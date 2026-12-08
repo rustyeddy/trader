@@ -106,6 +106,26 @@ free feed's 15-minute delay, and
 `data` names the feed, `"feed": "sip"`. The adjustment is `total-return`, `documented`
 (Alpaca's `adjustment=split,dividend`).
 
+`source=composite` serves the SPY daily series composed from the two (ADR-100): Stooq's
+bars before the cutover, 2022-07-05, rebased onto Alpaca's prices, and Alpaca's SIP bars
+from it on. Every bar is available as Alpaca's are (`us-equity-overnight-v1`); the
+adjustment is `total-return`, `observed` (established by comparing the two over their
+overlap). `data` adds the composition, the identity of the series beyond its own
+snapshot:
+
+```json
+"composition": {
+  "cutover": "2022-07-05",
+  "before": {"source": "stooq", "snapshot": "sha256:54b6...ee6b", "version": "20261208T032121.335425356Z-54b64bba890d"},
+  "from": {"source": "alpaca", "feed": "sip", "snapshot": "sha256:d647...475e", "version": "20261207T171023.434073024Z-d6472a92a46c"},
+  "rebase": "before-ohlc-times-close-ratio-at-cutover-v1",
+  "factor": "0.98363647"
+}
+```
+
+`factor` is what every Stooq price was multiplied by. A session either provider lacks is
+an `unexplained` gap (Stooq's 2011-02-17 is one); nothing fills it from the other.
+
 ## Pages never repeat or skip
 
 Follow `next_cursor` until it is absent. The same request always returns the same

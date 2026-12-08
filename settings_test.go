@@ -227,6 +227,13 @@ func TestRunSettingsForAndEvidence_OfAStooqRun(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, &Evidence{Class: "research-only", Reasons: []string{"adjusted-prices", "no-bid-or-ask", "costs-none"}}, evidence)
 
+	composite, err := RunSettingsFor("composite")
+	require.NoError(t, err)
+	assert.Equal(t, settings, composite, "the composed series trades the same SPY market")
+	evidence, err = RunEvidence("composite")
+	require.NoError(t, err)
+	assert.Equal(t, &Evidence{Class: "research-only", Reasons: []string{"adjusted-prices", "no-bid-or-ask", "costs-none", "composed-sources"}}, evidence)
+
 	for _, source := range []string{"", "oanda"} {
 		evidence, err := RunEvidence(source)
 		require.NoError(t, err)

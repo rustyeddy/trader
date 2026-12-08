@@ -561,7 +561,7 @@ func TestRunBacktest_NothingRunsWithoutSomewhereToRecordIt(t *testing.T) {
 			req.Source = source
 			run, err := RunBacktest(context.Background(), nil, req)
 			assert.Nil(t, run, source)
-			assert.ErrorContains(t, err, fmt.Sprintf("source %q is not supported (supported: oanda, stooq)", source))
+			assert.ErrorContains(t, err, fmt.Sprintf("source %q is not supported (supported: oanda, stooq, composite)", source))
 			entries, rerr := os.ReadDir(req.ResultsRoot)
 			require.NoError(t, rerr)
 			assert.Empty(t, entries, "no run, so no directory: %q", source)
@@ -570,14 +570,14 @@ func TestRunBacktest_NothingRunsWithoutSomewhereToRecordIt(t *testing.T) {
 }
 
 func TestBacktestSource(t *testing.T) {
-	for in, want := range map[string]string{"": SourceOANDA, SourceOANDA: SourceOANDA, SourceStooq: SourceStooq} {
+	for in, want := range map[string]string{"": SourceOANDA, SourceOANDA: SourceOANDA, SourceStooq: SourceStooq, SourceComposite: SourceComposite} {
 		got, err := backtestSource(in)
 		require.NoError(t, err, in)
 		assert.Equal(t, want, got, in)
 	}
 	for _, in := range []string{"alpaca", "Oanda", "Stooq"} {
 		_, err := backtestSource(in)
-		assert.EqualError(t, err, fmt.Sprintf("source %q is not supported (supported: oanda, stooq)", in))
+		assert.EqualError(t, err, fmt.Sprintf("source %q is not supported (supported: oanda, stooq, composite)", in))
 	}
 }
 

@@ -194,6 +194,22 @@ publishes its first version and leaves the old files untouched. The guarantees,
 and what they do not cover (one publisher per series, no directory fsync), are in
 ADR-098.
 
+### Composed series
+
+A composed series (ADR-100, the `composite` source) is built like the others, from a
+snapshot, but its snapshot is made by Trader: `mdservice.Compose` loads two published
+series whole (`Load`), checks them against the reviewed rule in
+`mdservice.compositions` (the cutover, the tolerance, the level window and the reviewed
+discrepancies), rebases the earlier one (`RebaseCloseRatioV1`) and writes the composed
+bars as a `composite-v1` snapshot, deterministic for the same inputs. `BuildSeries`
+archives and publishes it like any snapshot, recording the `canonical.Composition`
+(both inputs' snapshots and versions, the cutover, the factor) in every month's meta,
+and `mdservice.ParseComposite` reads it back for `trader data rebuild`.
+`service.BuildComposite` composes; `service.RefreshComposite` downloads and builds
+Alpaca first. A rule is per instrument and interval and changes only by review; the
+fixtures in `marketdata/service/compose_test.go` replace it with a small one
+(`withRule`).
+
 ## The engine
 
 The root package runs on `marketdata.Bar` and replays `marketdata.Series` values

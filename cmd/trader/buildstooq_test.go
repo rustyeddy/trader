@@ -75,13 +75,13 @@ func TestDataBuildStooq_Refusals(t *testing.T) {
 		return stooqArgs(t, root, append(append([]string{}, full...), extra...)...)
 	}
 	for want, args := range map[string][]string{
-		"--from and --to do not apply":      with("--from", "2024-01-01"),
-		"exactly one --instrument":          stooqArgs(t, root, "--input", stooqInput),
-		"needs --input":                     stooqArgs(t, root, "--instrument", "SPY"),
-		"only SPY and QQQ d1":               with("--interval", "h1"),
-		"is not a ZIP":                      with("--member", "x"),
-		"is not oanda, stooq or alpaca":     {"data", "build", "--source", "dukascopy"},
-		"--input applies only to --source ": {"data", "build", "--input", "x"},
+		"--from and --to do not apply":             with("--from", "2024-01-01"),
+		"exactly one --instrument":                 stooqArgs(t, root, "--input", stooqInput),
+		"needs --input":                            stooqArgs(t, root, "--instrument", "SPY"),
+		"only SPY and QQQ d1":                      with("--interval", "h1"),
+		"is not a ZIP":                             with("--member", "x"),
+		"is not oanda, stooq, alpaca or composite": {"data", "build", "--source", "dukascopy"},
+		"--input applies only to --source ":        {"data", "build", "--input", "x"},
 	} {
 		t.Run(want, func(t *testing.T) {
 			_, _, err := runData(t, nil, args...)

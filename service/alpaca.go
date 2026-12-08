@@ -72,15 +72,20 @@ func DownloadAlpaca(ctx context.Context, log *slog.Logger, cfg AlpacaConfig, req
 	if cfg.Credential == nil {
 		return AlpacaDownload{}, errors.New("download: no credential")
 	}
-	base := cfg.BaseURL
-	if base == "" {
-		base = alpaca.DefaultBaseURL
-	}
-	client, err := alpaca.NewClient(alpaca.ClientConfig{BaseURL: base, Credential: cfg.Credential})
+	client, err := alpacaClient(cfg)
 	if err != nil {
 		return AlpacaDownload{}, err
 	}
 	return DownloadAlpacaRaw(ctx, log, client, req, report)
+}
+
+// alpacaClient is the Alpaca client cfg describes.
+func alpacaClient(cfg AlpacaConfig) (*alpaca.Client, error) {
+	base := cfg.BaseURL
+	if base == "" {
+		base = alpaca.DefaultBaseURL
+	}
+	return alpaca.NewClient(alpaca.ClientConfig{BaseURL: base, Credential: cfg.Credential})
 }
 
 // DownloadAlpacaRaw fetches the symbol's whole history of SIP daily bars,

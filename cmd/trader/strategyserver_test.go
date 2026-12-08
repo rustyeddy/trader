@@ -215,7 +215,7 @@ func TestServe_AClientNamesTheSourceAndAnUnsupportedOneIsRefusedBeforeARunExists
 	res, err := strategy.Run(context.Background(), addr, bad, idle)
 	require.Error(t, err)
 	assert.Nil(t, res)
-	assert.ErrorContains(t, err, `the trader refused the run: backtest: source "nosuch" is not supported (supported: oanda, stooq)`)
+	assert.ErrorContains(t, err, `the trader refused the run: backtest: source "nosuch" is not supported (supported: oanda, stooq, composite)`)
 
 	spy := strategy.RunRequest{Source: "stooq", Instruments: []string{"SPY"}, Interval: "d1", From: utc(2024, 1, 1, 0), To: utc(2024, 2, 1, 0)}
 	res, err = strategy.Run(context.Background(), addr, spy, idle)

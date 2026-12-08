@@ -56,6 +56,16 @@ snapshot, adjustment and calendar of the bars ("data"). With --source stooq,
 --instrument is required, --interval defaults to d1, and the config file's
 instrument list and interval are not used. SPY trades whole shares on a cash
 account (margin rate 1) and is never sold short.
+
+--source composite backtests the composed SPY daily series (ADR-100): Stooq's
+history before the verified cutover, rebased, and Alpaca's SIP bars from it on.
+It trades as --source stooq does, is research-only for the same reasons and one
+more (composed-sources), and needs --research-only; its data object also names
+the composition (both inputs' snapshots and versions, the cutover and the
+factor). Every bar is available at 04:15 New York the next day, Alpaca's policy:
+the strategy decides then, before the next session opens, and a market order
+fills at the next session's open, as on Stooq. Each single provider stays
+selectable: --source stooq is unchanged.
 `,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -65,10 +75,10 @@ account (margin rate 1) and is never sold short.
 	fl := cmd.Flags()
 	fl.StringVar(&f.config, "config", "", configFlagUsage)
 	fl.StringVar(&f.dataRoot, "data-root", "", "data root (default: "+envDataRoot+", then marketdata.root in the config file, then "+store.DefaultRoot+")")
-	fl.StringVar(&f.source, "source", service.SourceOANDA, "the provider whose canonical bars are traded (one Trader can backtest: oanda or stooq)")
-	fl.BoolVar(&f.researchOnly, "research-only", false, "accept a research-only run: required by --source stooq")
+	fl.StringVar(&f.source, "source", service.SourceOANDA, "the source whose canonical bars are traded (one Trader can backtest: oanda, stooq or composite)")
+	fl.BoolVar(&f.researchOnly, "research-only", false, "accept a research-only run: required by --source stooq and composite")
 	fl.StringSliceVar(&f.instruments, "instrument", nil, "instrument, such as EURUSD or SPY; repeat or separate with commas (default for oanda: marketdata.instruments)")
-	fl.StringVar(&f.interval, "interval", "", "h1 or d1 (default: marketdata.interval for oanda, d1 for stooq)")
+	fl.StringVar(&f.interval, "interval", "", "h1 or d1 (default: marketdata.interval for oanda, d1 for stooq and composite)")
 	fl.StringVar(&f.from, "from", "", "first instant, UTC: YYYY-MM-DD or RFC 3339 (required)")
 	fl.StringVar(&f.to, "to", "", "end of the range, exclusive, UTC: YYYY-MM-DD or RFC 3339 (required)")
 	fl.StringVar(&f.resultsRoot, "results-root", "", "results root (default: "+envResultsRoot+", then results.root in the config file, then "+service.DefaultResultsRoot+")")

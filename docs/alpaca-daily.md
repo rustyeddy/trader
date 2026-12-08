@@ -3,7 +3,10 @@
 Trader downloads SPY's daily bars from Alpaca's consolidated (SIP) feed, from 2016,
 when Alpaca's history starts, through the latest final session, and builds them as
 canonical daily trade bars (ADR-098, #793). This is the Alpaca half of the combined
-SPY series in #789; joining it with Stooq's history is not done here.
+SPY series of #789, the `composite` source (ADR-100): Stooq's history before
+2022-07-05, rebased, and these bars from it on. `trader data download --source
+composite --instrument SPY` downloads and builds these bars and composes that series
+in one command; see the [UsersGuide](UsersGuide.md#the-composed-spy-series).
 
 ## Download
 

@@ -486,6 +486,18 @@ func TestBars_TradeDataIsDescribedAndQuoteDataIsNot(t *testing.T) {
 	page.Data.Feed = "sip"
 	got = decode[map[string]any](t, serve(t, Config{ReadBars: (&fake{page: page}).read}, goodQuery))
 	assert.Equal(t, "sip", got["data"].(map[string]any)["feed"])
+	assert.NotContains(t, got["data"], "composition", "none for a series from one provider")
+
+	page.Data.Feed = ""
+	page.Data.Composition = service.Composition{Cutover: "2022-07-05",
+		Before: service.CompositionInput{Source: "stooq", Snapshot: "sha256:ab", Version: "v1"},
+		From:   service.CompositionInput{Source: "alpaca", Feed: "sip", Snapshot: "sha256:cd", Version: "v2"},
+		Rebase: "before-ohlc-times-close-ratio-at-cutover-v1", Factor: "0.98363647"}
+	got = decode[map[string]any](t, serve(t, Config{ReadBars: (&fake{page: page}).read}, goodQuery))
+	assert.Equal(t, map[string]any{"cutover": "2022-07-05",
+		"before": map[string]any{"source": "stooq", "snapshot": "sha256:ab", "version": "v1"},
+		"from":   map[string]any{"source": "alpaca", "feed": "sip", "snapshot": "sha256:cd", "version": "v2"},
+		"rebase": "before-ohlc-times-close-ratio-at-cutover-v1", "factor": "0.98363647"}, got["data"].(map[string]any)["composition"])
 }
 
 func TestBars_AMixedSeriesIsItsOwnError(t *testing.T) {

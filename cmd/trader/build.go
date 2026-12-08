@@ -83,7 +83,26 @@ otherwise nothing is published and the series on disk stays as it was. It is
 published as a new version, switched in atomically; the version it replaces is
 kept under alpaca/versions/SPY/d1/ (ADR-098). Bars open at 09:30 and are
 available at 04:15 New York the next day (us-equity-overnight-v1). A date after the US equity calendar's last
-(2028-12-31) fails the build.`,
+(2028-12-31) fails the build.
+
+With --source composite it composes SPY's daily series from the current published
+Stooq and Alpaca versions (ADR-100):
+
+  trader data build --source composite --instrument SPY
+
+Stooq supplies the sessions before the cutover (2022-07-05, the first verified
+Alpaca SIP session), its prices multiplied by Alpaca's close over Stooq's on the
+cutover session, and Alpaca every session from it on, unchanged; a session
+either lacks stays missing, a gap that status and audit report. It refuses,
+publishing nothing, unless both inputs load whole (every month their published
+versions list), the price ratio stays within the tolerance of the factor over 20
+overlapping sessions before the cutover and 20 after it, and every overlapping
+daily return from the cutover on agrees within the tolerance or is on the
+reviewed list with its reviewed difference. The composed bars are archived as one
+snapshot under composite/snapshots/SPY/ and published as a new version under
+composite/versions/SPY/d1/; once the series is published, a build that would
+drop a bar or add a gap publishes nothing. Every bar is available at 04:15 New
+York the next day, Alpaca's policy.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			switch s.source {
@@ -98,8 +117,10 @@ available at 04:15 New York the next day (us-equity-overnight-v1). A date after 
 				return a.runBuildStooq(cmd, f, s)
 			case "alpaca":
 				return a.runBuildAlpaca(cmd, f)
+			case "composite":
+				return a.runBuildComposite(cmd, f)
 			default:
-				return fmt.Errorf("--source %q is not oanda, stooq or alpaca", s.source)
+				return fmt.Errorf("--source %q is not oanda, stooq, alpaca or composite", s.source)
 			}
 		},
 	}
@@ -110,7 +131,7 @@ available at 04:15 New York the next day (us-equity-overnight-v1). A date after 
 	fl.StringVar(&f.interval, "interval", "", "h1 or d1 (default: marketdata.interval)")
 	fl.StringVar(&f.from, "from", "", "first instant, UTC: YYYY-MM-DD or RFC 3339 (required)")
 	fl.StringVar(&f.to, "to", "", "end of the range, exclusive, UTC: YYYY-MM-DD or RFC 3339 (required)")
-	fl.StringVar(&s.source, "source", "oanda", "where the raw data came from: oanda, stooq or alpaca")
+	fl.StringVar(&s.source, "source", "oanda", "where the raw data came from: oanda, stooq or alpaca; or composite, composed from stooq and alpaca")
 	fl.StringVar(&s.input, "input", "", "stooq: the file to read, relative to the data root (required)")
 	fl.StringVar(&s.member, "member", "", "stooq: the symbol's file inside a ZIP input")
 	fl.StringVar(&s.asOf, "snapshot-as-of", "", "stooq: the date the input was obtained, YYYY-MM-DD (required for new bytes)")

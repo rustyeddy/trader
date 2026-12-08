@@ -319,6 +319,9 @@ const (
 	SourceOANDA  = "oanda"
 	SourceStooq  = stooq.Source
 	SourceAlpaca = alpaca.Source
+	// SourceComposite is the series composed from Stooq's history and Alpaca's
+	// SIP bars at a verified cutover (ADR-100).
+	SourceComposite = mdservice.SourceComposite
 )
 
 // LoadRequest is what one load asks for: every instrument's canonical bars at one
@@ -326,7 +329,8 @@ const (
 // transport. By default a month that is missing or has bad records fails the
 // instrument; AllowMissing and AllowBad accept them. A stale month never loads.
 type LoadRequest struct {
-	// Source is SourceOANDA, SourceStooq or SourceAlpaca; empty means SourceOANDA.
+	// Source is SourceOANDA, SourceStooq, SourceAlpaca or SourceComposite; empty
+	// means SourceOANDA.
 	Source      string
 	Instruments []string
 	// Interval is the lower-case token, h1 or d1.
@@ -363,7 +367,7 @@ type SeriesResult struct {
 
 // readableSource is the source a read of the instruments names (empty means
 // SourceOANDA), or why they cannot be read from it: a source other than
-// SourceOANDA, SourceStooq and SourceAlpaca, or a trade-price series the source
+// SourceOANDA, SourceStooq, SourceAlpaca and SourceComposite, or a trade-price series the source
 // does not have (mdservice.SupportsSeries).
 func readableSource(source string, instruments []string, interval string) (string, error) {
 	if source == "" {
@@ -373,7 +377,7 @@ func readableSource(source string, instruments []string, interval string) (strin
 	case source == SourceOANDA:
 		return source, nil
 	case !tradeSource(source):
-		return "", fmt.Errorf("source %q (%s, %s or %s)", source, SourceOANDA, SourceStooq, SourceAlpaca)
+		return "", fmt.Errorf("source %q (%s, %s, %s or %s)", source, SourceOANDA, SourceStooq, SourceAlpaca, SourceComposite)
 	}
 	for _, symbol := range instruments {
 		if !mdservice.SupportsSeries(source, symbol, interval) {
@@ -385,9 +389,11 @@ func readableSource(source string, instruments []string, interval string) (strin
 }
 
 // tradeSource reports whether source is one of trade-price series (Stooq,
-// Alpaca): judged on the US equity calendar, published as versions, with no raw
-// partition to cross-check.
-func tradeSource(source string) bool { return source == SourceStooq || source == SourceAlpaca }
+// Alpaca, and the series composed from them): judged on the US equity calendar,
+// published as versions, with no raw partition to cross-check.
+func tradeSource(source string) bool {
+	return source == SourceStooq || source == SourceAlpaca || source == SourceComposite
+}
 
 // LoadSeries loads the canonical series for req, one instrument at a time, from
 // the source's canonical files. A Stooq series is judged on the US equity session

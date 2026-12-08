@@ -1,0 +1,345 @@
+#+TITLE: ADR-100: A trade-price series composed from two providers at a verified cutover
+#+STARTUP: overview indent
+
+* Status
+
+Accepted for SPY daily research (owner approval, 2026-12-08, of every decision in
+"Owner decisions"; #789, and #794's points, closed as a duplicate of #789). The
+acceptance covers the =composite= SPY d1 series and research-only runs on it;
+another instrument (QQQ, #803) or interval needs its own reviewed rule and
+approval.
+
+It partially amends ADR-095, which says "Nothing merges or splices sources" (the
+rule #736 relied on not to combine Stooq with Alpaca): one series per reviewed
+rule may join two published trade-price series of one instrument and interval at
+a verified cutover, as a source of its own, =composite=. Nothing else splices
+sources, and a single provider's series is unchanged and still selectable. It
+builds on ADR-098 (Proposed: Alpaca's SIP bars, versioned publication, rebuild
+from a pinned input) and ADR-099 (Accepted: the SPY market and research-only
+runs). It changes no trading or risk policy: a composite run trades ADR-099's SPY
+market, unchanged.
+
+* Context
+
+Stooq has SPY's daily history from 2005-02-25 but blocks automated downloads
+(#792), so it cannot keep SPY current. Alpaca's free plan serves SIP daily bars
+from 2016-01-04 to the latest final session (ADR-098). #789 asks for one SPY d1
+series: Stooq before the first verified Alpaca session, Alpaca from it on.
+
+The owner's rules on #789: the cutover is the first verified Alpaca SIP session,
+recorded per instrument and interval; Stooq supplies the earlier sessions; a SIP
+session missing after the cutover stays a gap; overlapping daily returns are
+compared and the price levels at the handoff checked to be on one adjustment
+basis, since matching labels can still leave a step in a buy-and-hold curve; a
+rebasing rule and both input snapshots are recorded in the combined version; and
+Stooq's 2011-02-17 gap stays visible until evidence classifies it.
+
+** The overlap, measured
+
+The two published series on /srv/data on 2026-12-08: Stooq snapshot
+=sha256:54b64bba…= as of 2026-09-10 (version
+=20261208T032121.335425356Z-54b64bba890d=, calendar v3, 5,418 bars), and Alpaca
+SIP snapshot =sha256:d6472a92…= as of 2026-12-07 (version
+=20261207T171023.434073024Z-d6472a92a46c=, 2,747 bars, 2016-01-04 to
+2026-12-04; current under calendar v3, not stale). They overlap from 2016-01-04
+to 2026-09-10, 2,687 sessions, and neither has a session there the other lacks.
+Both are labelled =total-return=. Stooq prices have three decimals and Alpaca's
+two, so rounding alone moves a daily return by at most about 0.3 bp at SPY's
+prices since 2022.
+
+Daily close-to-close returns, the two compared on each overlapping session:
+
+| Year | Median diff | 95th pct | Largest  |
+|------+-------------+----------+----------|
+| 2016 | 1.1 bp      | 4.8 bp   | 53.0 bp  |
+| 2017 | 1.6 bp      | 4.9 bp   | 7.8 bp   |
+| 2018 | 2.2 bp      | 10.0 bp  | 46.3 bp  |
+| 2019 | 2.0 bp      | 7.0 bp   | 11.4 bp  |
+| 2020 | 2.7 bp      | 18.8 bp  | 268.8 bp |
+| 2021 | 0.2 bp      | 5.1 bp   | 10.3 bp  |
+| 2022 | 0.1 bp      | 0.3 bp   | 10.1 bp  |
+| 2023 | 0.07 bp     | 0.19 bp  | 0.3 bp   |
+| 2024 | 0.05 bp     | 0.15 bp  | 0.2 bp   |
+| 2025 | 0.05 bp     | 0.15 bp  | 29.7 bp  |
+| 2026 | 0.05 bp     | 0.12 bp  | 27.2 bp  |
+
+The material discrepancies, and whose they are:
+
+- *Alpaca's unadjusted dividends.* 2016-03-18 (Alpaca's return 0.53% below
+  Stooq's) and 2018-06-15 (0.46%): Alpaca's corporate-action record omits these
+  two ex-dates (#796), so its earlier prices are not scaled for them. The price
+  ratio Alpaca/Stooq steps down at each and stays there (0.9932 in January 2016,
+  0.9881 after the first, 0.9834 after the second).
+- *Alpaca's closes in March 2020.* 2020-03-12/13 (+2.63%, −2.69%): Alpaca's
+  close of 255.24 (unadjusted) disagrees with its own minute bars and with Stooq,
+  248.10 (#796). 2020-03-09/10 (+0.72%, −0.80%) and 2020-03-18/19 (−2.21%,
+  +1.85%) have the same shape: Alpaca's open, high and low agree with Stooq's to
+  the cent and only its close differs, for one session. Attributed to Alpaca's
+  close by that pattern; only 2020-03-12 was checked against minute bars.
+- *Close differences before 2022.* Over 1 bp on 918 sessions before 2022-07-05,
+  over 10 bp on 43 and over 50 bp on 7 (the five above among them). They come in
+  pairs, one session off and the next back, so they are close prices that differ,
+  not adjustments: Alpaca's opens, highs and lows agree with Stooq's. Which close
+  is right is not established beyond March 2020.
+- *Stooq's unadjusted dividends.* 2025-06-20, 2025-09-19, 2025-12-19,
+  2026-03-20 and 2026-06-18: Stooq's return is 0.26% to 0.30% below Alpaca's,
+  each the size of a quarterly dividend, and the ratio steps up and stays: Stooq
+  applies no dividend after March 2025 (#796 counted six; five ex-dates fall in
+  the overlap, the sixth after Stooq's last bar). The ratio is 0.9836 from 2018
+  to March 2025 and 0.9975 at Stooq's last bar.
+- *Rounding.* Alpaca's adjusted prices are rounded to the cent (#796). From
+  2022-07-05 on, every other session agrees within 1 bp.
+
+So the bases are not the same anywhere: before 2018-06-15 by Alpaca's missing
+adjustments, after March 2025 by Stooq's, and in between by a constant factor
+(Alpaca is adjusted for later dividends than Stooq's snapshot knew). A join
+without rebasing would put a step of about 1.6% in a buy-and-hold curve.
+
+* Decision
+
+** 1. A source of its own: =composite=
+
+The combined series is the source =composite=, with its own snapshots, versions
+and catalog entry. Its series are those a reviewed rule describes; SPY d1 is the
+one today. The name says what it is, a series composed from others, and leaves
+which providers to the series' identity (section 6), which records them. Rejected:
+=spy-hybrid= puts an instrument in a source name, where every other source is a
+provider serving several instruments; =stooq-alpaca= names the providers in the
+path, so the name would be wrong for another instrument composed from other
+providers, and says nothing the identity does not.
+
+** 2. The rule, recorded per instrument and interval
+
+=marketdata/service.compositions= holds one reviewed rule per composed series:
+
+| Series             | composite SPY d1                                   |
+|--------------------+----------------------------------------------------|
+| Before the cutover | stooq SPY d1, its current published version        |
+| From the cutover   | alpaca SPY d1 (feed sip), its current version      |
+| Cutover            | 2022-07-05                                         |
+| Tolerance          | 0.0001 (1 bp)                                      |
+| Level window       | 20 overlapping sessions each side of the cutover   |
+| Reviewed list      | five sessions, each with its difference (below)    |
+
+The reviewed list waives a discrepancy only as it was reviewed: each entry is a
+date, the signed difference of the two daily returns (Alpaca's minus Stooq's) as
+measured on the pinned inputs (Stooq =sha256:54b64bba…=, Alpaca
+=sha256:d6472a92…=), and a tolerance of 1 bp around it, enough for the rounding
+of a later re-adjusted Alpaca history. Another difference on the same date is
+refused like any other (#801 review).
+
+| Session    | Difference | Reason                                       |
+|------------+------------+----------------------------------------------|
+| 2025-06-20 | 0.00294093 | Stooq is not adjusted for this ex-dividend   |
+| 2025-09-19 | 0.00278469 | date; Alpaca returns more by the dividend's |
+| 2025-12-19 | 0.00296488 | share of the price                           |
+| 2026-03-20 | 0.00272281 |                                              |
+| 2026-06-18 | 0.00258955 |                                              |
+
+A change to any of it is a code change, reviewed; nothing moves it at run time.
+
+** 3. Verification, on every composition
+
+=mdservice.Compose= resolves each input's current published version once and reads
+that version whole: every month its manifest lists must load, none missing, bad,
+stale or mixed (a listed month whose file is gone is refused, not taken for a
+shorter series; #801 review), and the sessions missing inside those months are
+kept as gaps. A series with no version is refused. It refuses (=ErrComposition=,
+nothing archived or published) unless:
+
+- both have the cutover session, and the window's number of overlapping sessions
+  before it and as many after it (20 and 20; #801 review);
+- *level*: on the cutover session and each of those 40 overlapping sessions,
+  Alpaca's close over Stooq's is within the tolerance of the factor (section 4):
+  |ratio ÷ factor − 1| ≤ 1 bp. This is the adjustment-basis check: a dividend
+  one input has not applied near the handoff fails it, whatever the labels say;
+- *returns*: on every overlapping session from the cutover on, the two daily
+  returns, each from the overlapping session before, agree within the tolerance,
+  or the session is on the reviewed list with that entry's difference.
+
+*The cutover is the first verified session.* A session verifies as a cutover when
+no discrepancy off the reviewed list is on it or after it, and the level check
+passes there. On today's inputs the last such discrepancy is 2022-06-03 (1.25 bp),
+and every candidate from 2022-06-06 to 2022-07-01 fails the level check on
+2022-06-02, whose ratio is 1.1 to 1.3 bp from theirs; 2022-07-05 is the first that
+passes. Re-checked after the #801 review's fixes, with both pinned Alpaca inputs
+(=sha256:d6472a92…=, version =…-d6472a92a46c=, and =sha256:424c89dc…=, version
+=…-424c89dcdc33=, the same bars retrieved again on 2026-12-08) and Stooq
+=sha256:54b64bba…= (version =…-54b64bba890d=): the first verified session is still
+2022-07-05, the factor 0.98363647, and the five reviewed discrepancies match their
+differences. Each composition reports the first verified session of its inputs
+(=CompositionCheck.FirstVerified=) beside the recorded one, so a reviewer sees it
+move; the recorded cutover itself only moves by review. With the same window it
+would be 2022-03-31 with a 2 bp tolerance, 2022-03-25 with 5 bp and 2020-04-28
+with 20 bp: a looser tolerance buys Alpaca months or years by accepting its close
+differences.
+
+Why 1 bp: about three times the rounding bound, so nothing but rounding passes,
+and a single wrong close (1 bp of SPY at 400 is 4 cents) does not.
+
+** 4. Rebasing: =before-ohlc-times-close-ratio-at-cutover-v1=
+
+The factor is Alpaca's close over Stooq's on the cutover session, rounded half to
+even to 8 decimals (0.98363647 today). Every Stooq open, high, low and close
+before the cutover is multiplied by it, rounded half to even to 8 decimals, the
+scale of the canonical prices; volume is not changed. Alpaca's bars are
+unchanged.
+
+So the composed return into the cutover session is Stooq's own (0.00189104 on
+2022-07-05, to the last digit), and every later return is Alpaca's: a buy-and-hold
+curve has no step at the handoff, and the earlier part keeps its own returns,
+scaled. Stooq's prices are rebased, not Alpaca's, so that the latest prices are
+Alpaca's, adjusted to the latest dividend as the canonical series' current
+prices are. The factor changes with each Alpaca snapshot, since every dividend
+rescales Alpaca's history; the returns do not.
+
+** 5. Who owns each session
+
+Before the cutover Stooq, from it on Alpaca, each session once: the cutover
+session is Alpaca's, used exactly once. A session either lacks in the part it
+owns stays missing: nothing is filled from the other. Stooq's 2011-02-17 stays an
+unexplained gap (#791), visible in status, audit and REST, until evidence
+classifies it. A SIP session missing after the cutover is likewise a gap (Alpaca's
+own strict build already refuses to publish a new one). Each composition lists
+the gaps it carries, by owner.
+
+** 6. Resolution of every discrepancy: nothing is corrected
+
+- Alpaca's two unadjusted dividends (2016, 2018), its March 2020 closes,
+  2020-03-12 among them, and every pre-2022 close difference: all before the
+  cutover, so Stooq supplies those sessions and Alpaca's are not used.
+- Stooq's five unadjusted dividends (2025-2026): after the cutover, on the
+  reviewed list with its measured difference, so Alpaca supplies those
+  sessions. Each is recorded in the composition's check with its expected
+  difference and reason.
+- Rounding: within the tolerance.
+
+No provider's data is changed. A correction (for instance to start the cutover in
+2016 with Alpaca's three known faults fixed) would be a separate, reviewed list of
+corrections recorded in the identity; it is not proposed here.
+
+** 7. Identity and snapshot
+
+The composition is a snapshot like any other (ADR-095), its bytes deterministic
+for the same inputs (=composite-v1=):
+
+#+begin_example
+# schema=composite-v1 symbol=SPY interval=d1
+# composition {"cutover":"2022-07-05","before":{"source":"stooq","snapshot":"sha256:…","version":"…"},"from":{"source":"alpaca","feed":"sip","snapshot":"sha256:…","version":"…"},"rebase":"before-ohlc-times-close-ratio-at-cutover-v1","factor":"0.98363647"}
+# verification {"overlap_first":"2016-01-04","overlap_last":"2026-09-10","sessions":2687,"tolerance":"0.0001","window":20,"first_verified":"2022-07-05","discrepancies_before_cutover":918,"reviewed":[…],"gaps":[{"source":"stooq","first":"2011-02-17","sessions":1}]}
+date,source,open,high,low,close,volume
+2005-02-25,stooq,…
+#+end_example
+
+It is archived under =composite/snapshots/SPY/=, and its date is the later of the
+two inputs' dates. Every month of the composed series records the composition
+(=canonical.Composition=, the meta field =composition=, written only for such a
+series): the cutover, both inputs' source, feed, snapshot and published version,
+the rebase rule and the factor. It is part of the series' identity (=SameBuild=, a
+load refuses months that differ in it) and is reported by =trader data status= and
+=audit=, the REST =data= object and a run's =run.json= =data=. The adjustment is
+=total-return=, evidence =observed=: established by comparing the two inputs, not
+documented by either for the whole history.
+
+** 8. Publication
+
+The composed snapshot is published as a new version of the composite series
+through ADR-098's =canonical.PublishVersion=, so a failure at any step, a download
+or part way through writing the months, leaves the previous complete series
+current and readable, and every version a run read is kept. The first composition
+of a series is not strict: with nothing on disk every missing session counts as
+new, and Stooq's 2011-02-17 would refuse it. Every later one is strict
+(=Snapshot.Strict=): it keeps every bar and adds no gap, or nothing is published.
+=trader data rebuild --source composite= rebuilds from the archived composed
+snapshot (=ParseComposite=), as for the other sources.
+
+** 9. Availability: the later input's, for every bar
+
+Every bar is =us-equity-overnight-v1= (04:15 New York the next day, ADR-098), the
+Stooq bars too, which were known at the close: one file has one policy, and late
+is safe where early is not. When ADR-098's verification moves Alpaca's cutoff, the
+composed series follows it. A d1 decision is made at 04:15 and fills at the next
+session's open, as on Stooq.
+
+** 10. One refresh command; freshness
+
+=trader data download --source composite --instrument SPY= downloads Alpaca's
+history (as =--source alpaca=), builds it strictly, and composes again from the
+current published versions (=service.RefreshComposite=). Stooq's archived history
+is reused as published; a Stooq refresh, if any, is its own (#792). The command
+stops at the first step that fails and ends with the composed series' freshness,
+its last bar against the latest one expected under its availability; =trader
+data summary= shows the source as current or behind, and status and audit its
+coverage. =trader data build --source composite= composes without downloading.
+
+** 11. Backtests
+
+=composite= is in =backtestSources=. Its catalog is ADR-099's SPY market,
+unchanged (the 2% entry buffer is a rate, so the rebasing does not change what
+it admits), and every run on it is research-only for ADR-099's three reasons (=adjusted-prices=, =no-bid-or-ask=, =costs-none=) and
+one more, =composed-sources=: no one provider published the whole history. One
+run still has one source. =--source stooq= is unchanged.
+
+A strategy client names =composite= like =stooq= and accepts the run with the
+protocol's =research_only= (ADR-099 section 8a, #790); nothing else in the
+protocol changes. The data object of the run carries =composition=.
+
+* Consequences
+
+- One SPY series runs from 2005-02-25 to the latest final session. Before the
+  cutover its prices are Stooq's times a factor that changes with every Alpaca
+  snapshot; returns, and so every percentage result, do not change.
+- Buy-and-hold over the composed series includes the five dividends Stooq misses
+  (2005-02-25 to 2026-09-10: ×8.2024, Stooq alone ×8.0883) and the two Alpaca
+  misses (2016-01-04 to 2026-09-10: ×4.4722, Alpaca alone ×4.4290).
+- Before 2022-07-05 the closes are Stooq's, which differ from Alpaca's by more than
+  1 bp on 918 sessions; which is right is not established outside March 2020. A
+  result that depends on single closes before 2022 rests on Stooq.
+- Volume changes basis at the cutover: Alpaca's counts are about 2.4% below
+  Stooq's in June and July 2022 (median ratio 0.976). Volume is not rebased; a
+  volume rule sees the step.
+- Every Alpaca refresh is a new composite version (its input version changed),
+  about 2.2 MB, and a 420 KB snapshot; nothing prunes them (as ADR-098).
+- If a new Stooq snapshot applies the 2025-2026 dividends, the reviewed entries no
+  longer occur, which is harmless; a new discrepancy after the cutover refuses the
+  composition until it is reviewed.
+- The composed series inherits ADR-098's open overnight verification.
+
+* Alternatives considered
+
+- *The cutover at 2016-01-04, Alpaca's first session.* Brings Alpaca's two missing
+  dividends and its March 2020 closes into the series; using it for buy-and-hold
+  would need corrections to provider data, which nothing here makes.
+- *A cutover computed on every build.* The owner asked for one recorded per
+  instrument and interval; a cutover that moves with the inputs changes which
+  provider owns past sessions without review. The first verified session is
+  reported instead.
+- *No rebasing.* A step of about 1.6% at the handoff; the level check refuses it.
+- *Rebasing Alpaca onto Stooq.* Stooq's basis is stale (no dividend after March
+  2025), and the latest prices would not be Alpaca's.
+- *A factor from the window's mean or median ratio.* Within the tolerance of the
+  cutover's, but the handoff return would then not be exactly Stooq's.
+- *Each bar keeping its input's availability.* A file has one policy; Stooq's
+  close-v2 bars could not sit beside Alpaca's in the cutover month.
+- *A snapshot of the rule alone, without the bars.* The rebuild would then read
+  the input versions under the build in force, which an upgrade can make
+  unreadable; with the bars the snapshot is self-contained, rebuilt like any
+  other.
+- *A strict first build.* Refuses the series because of Stooq's 2011-02-17 gap,
+  which the owner asked to keep visible.
+
+* Owner decisions (approved 2026-12-08, for SPY daily research)
+
+1. The source =composite= and this partial amendment of ADR-095 (section 1).
+2. The rule for SPY d1: Stooq before 2022-07-05, Alpaca SIP from it, a 1 bp
+   tolerance, a 20-session level window (sections 2, 3).
+3. The rebase rule (section 4).
+4. The reviewed list: Stooq's five unadjusted dividends of 2025-2026 (section 6).
+5. That nothing is corrected: Alpaca's 2016, 2018 and March 2020 faults are left
+   out by the cutover, not fixed (section 6).
+6. Stooq's 2011-02-17 stays an unexplained gap (section 5).
+7. =us-equity-overnight-v1= for every bar (section 9).
+8. Adjustment evidence =observed= (section 7).
+9. A non-strict first composition, strict afterwards (section 8).
+10. The composite catalog: ADR-099's SPY market and the reason =composed-sources=
+    (section 11).
