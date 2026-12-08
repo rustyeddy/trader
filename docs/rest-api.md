@@ -232,9 +232,14 @@ the same data root and time. It reads only, and fetches nothing from a provider.
 - Enrollment and the last refresh are added to each dataset once the enrolled-series
   store exists (#805).
 
+Each row describes one publication: a series is judged again after its audit, and a
+row that a refresh changed in between is read again (at most three times; a series
+that keeps moving is listed with `validation.load_error` saying so).
+
 The manifest audits every dataset, so it is not instant: about 25 seconds for a data
-root of some fifty OANDA `h1` and `d1` series from 2005. Serve with a
-`--request-timeout` that allows for it (the default is 30 seconds).
+root of some fifty OANDA `h1` and `d1` series from 2005. It therefore has its own
+deadline, `trader serve --manifest-timeout` (default 5 minutes), apart from the bars'
+`--request-timeout` (default 30 seconds); past it the response is `504 timeout`.
 
 ## Errors
 
@@ -253,7 +258,7 @@ Every error is `{"error": {"code": "...", "message": "..."}}`, and `no_data` and
 | 422 | `mixed_series` | months of the range come from different snapshots or descriptions; rebuild the series |
 | 499 | `cancelled` | the request was cancelled |
 | 500 | `internal` | an unexpected failure (its detail is logged, never returned) |
-| 504 | `timeout` | the request took longer than `--request-timeout` |
+| 504 | `timeout` | the request took longer than `--request-timeout` (bars) or `--manifest-timeout` (manifest) |
 
 ## Deployment and authentication
 

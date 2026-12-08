@@ -173,6 +173,7 @@ func TestServe_RefusesWhatItShouldNotStartWith(t *testing.T) {
 		"a LAN address without a token":          {nil, []string{"--listen", "192.168.1.5:0"}, envAPIToken},
 		"not an address":                         {nil, []string{"--listen", "nonsense"}, "--listen"},
 		"a zero timeout":                         {nil, []string{"--request-timeout", "0s"}, "--request-timeout"},
+		"a zero manifest timeout":                {nil, []string{"--manifest-timeout", "0s"}, "--manifest-timeout"},
 		"a strategy listener off the machine":    {nil, []string{"--listen", "127.0.0.1:0", "--strategy-listen", "0.0.0.0:0"}, "--strategy-listen"},
 		"a LAN strategy listener":                {nil, []string{"--listen", "127.0.0.1:0", "--strategy-listen", "192.168.1.5:0"}, "loopback"},
 		"a strategy listener that is no address": {nil, []string{"--listen", "127.0.0.1:0", "--strategy-listen", "nonsense"}, "--strategy-listen"},

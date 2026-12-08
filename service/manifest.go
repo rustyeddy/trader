@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -135,17 +136,33 @@ type ManifestValidation struct {
 	LoadError string `json:"load_error,omitempty"`
 }
 
+// manifestAttempts bounds how often one dataset is read again when it was
+// republished while it was being read.
+const manifestAttempts = 3
+
 // BuildManifest lists every dataset under the data root at now (Inventory, as
 // trader data summary does) and audits each one that has canonical months over
 // those months (Audit, as trader data audit does, accepting bad and missing
 // months so every problem is counted rather than stopping the load, and then
-// judging the result as a strict audit would), so the
-// coverage, the validation and the properties are those the other reports give.
-// Freshness is the inventory's latest expected bar, judged for a dataset that
-// needs attention too. It reads only: no provider, no network, no credential. A
-// dataset that cannot be audited is listed with the reason. Only a failure to read
-// the data root, or cancellation, is an error. log may be nil.
+// judging the result as a strict audit would), so the coverage, the validation
+// and the properties are those the other reports give. Freshness is the
+// inventory's latest expected bar, judged for a dataset that needs attention too.
+//
+// Each row describes one publication: the series is judged again after its audit,
+// and when its bounds or its latest expected bar moved in between (a refresh
+// published), the row is read again, up to manifestAttempts times; a series that
+// keeps moving is listed with a load error saying so. It reads only: no provider,
+// no network, no credential. A dataset that cannot be audited is listed with the
+// reason. Only a failure to read the data root, or cancellation, is an error. log
+// may be nil.
 func BuildManifest(ctx context.Context, log *slog.Logger, now time.Time) (Manifest, error) {
+	return buildManifest(ctx, log, now, Audit)
+}
+
+// auditFunc is Audit, or in a test an Audit that publishes first.
+type auditFunc func(context.Context, *slog.Logger, AuditRequest) (AuditReport, error)
+
+func buildManifest(ctx context.Context, log *slog.Logger, now time.Time, audit auditFunc) (Manifest, error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
@@ -156,16 +173,52 @@ func BuildManifest(ctx context.Context, log *slog.Logger, now time.Time) (Manife
 	}
 	m := Manifest{Version: ManifestVersion, AsOf: now, Datasets: make([]ManifestDataset, 0, len(series))}
 	for _, s := range series {
-		d := ManifestDataset{Source: s.Source, Instrument: s.Instrument, Interval: s.Interval, State: s.State,
-			Reason: s.Reason, Freshness: freshness(s)}
-		if s.Months > 0 && !s.FirstBar.IsZero() {
-			if err := auditDataset(ctx, log, s, &d); err != nil {
-				return Manifest{}, err
-			}
+		d, err := manifestDataset(ctx, log, s, now, audit)
+		if err != nil {
+			return Manifest{}, err
 		}
 		m.Datasets = append(m.Datasets, d)
 	}
 	return m, nil
+}
+
+// manifestDataset is the row of the series s, as listed at now. A series with
+// canonical months is audited and then judged again; the row is kept only when
+// the two judgements agree on the series' bounds and latest expected bar, so its
+// freshness and its coverage describe the same publication.
+func manifestDataset(ctx context.Context, log *slog.Logger, s mdservice.SeriesInventory, now time.Time, audit auditFunc) (ManifestDataset, error) {
+	for attempt := 1; ; attempt++ {
+		d := ManifestDataset{Source: s.Source, Instrument: s.Instrument, Interval: s.Interval, State: s.State,
+			Reason: s.Reason, Freshness: freshness(s)}
+		if s.Months == 0 || s.FirstBar.IsZero() {
+			return d, nil
+		}
+		if err := auditDataset(ctx, log, s, &d, audit); err != nil {
+			return ManifestDataset{}, err
+		}
+		after, err := mdservice.InventorySeries(ctx, s.Source, s.Instrument, s.Interval, now)
+		if err != nil {
+			return ManifestDataset{}, err
+		}
+		if samePublication(s, after) {
+			return d, nil
+		}
+		log.Info("series republished while the manifest read it", "source", s.Source, "instrument", s.Instrument,
+			"interval", s.Interval, "attempt", attempt)
+		if attempt == manifestAttempts {
+			d.Validation.OK = false
+			d.Validation.LoadError = fmt.Sprintf("the series was republished while it was read, %d times; read the manifest again", attempt)
+			return d, nil
+		}
+		s = after
+	}
+}
+
+// samePublication reports whether two judgements of a series see the same bounds
+// and the same latest expected bar, so a row built between them is consistent.
+func samePublication(a, b mdservice.SeriesInventory) bool {
+	return a.Months == b.Months && a.FirstBar.Equal(b.FirstBar) && a.LastBar.Equal(b.LastBar) &&
+		a.Expected.Equal(b.Expected) && a.State == b.State && a.Reason == b.Reason
 }
 
 // freshness is the inventory's judgement of how far s reaches.
@@ -183,10 +236,10 @@ func freshness(s mdservice.SeriesInventory) Freshness {
 
 // auditDataset audits s over its canonical months and fills d's data, coverage
 // and validation from the report. Only cancellation is an error.
-func auditDataset(ctx context.Context, log *slog.Logger, s mdservice.SeriesInventory, d *ManifestDataset) error {
+func auditDataset(ctx context.Context, log *slog.Logger, s mdservice.SeriesInventory, d *ManifestDataset, audit auditFunc) error {
 	from := monthStart(s.FirstBar)
 	to := monthStart(s.LastBar).AddDate(0, 1, 0)
-	report, err := Audit(ctx, log, AuditRequest{Source: s.Source, Instruments: []string{s.Instrument}, Interval: s.Interval,
+	report, err := audit(ctx, log, AuditRequest{Source: s.Source, Instruments: []string{s.Instrument}, Interval: s.Interval,
 		From: from, To: to, AllowBad: true, AllowMissing: true})
 	if cerr := ctx.Err(); cerr != nil {
 		return cerr

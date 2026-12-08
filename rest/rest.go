@@ -39,6 +39,9 @@ type Config struct {
 	Token string
 	// Timeout bounds one request; zero is DefaultTimeout.
 	Timeout time.Duration
+	// ManifestTimeout bounds one manifest request, which audits every dataset;
+	// zero is DefaultManifestTimeout.
+	ManifestTimeout time.Duration
 	// Log receives one line per failed request; nil is silent. It never receives a
 	// token or a header.
 	Log *slog.Logger
@@ -48,6 +51,9 @@ type Config struct {
 func NewHandler(cfg Config) http.Handler {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = DefaultTimeout
+	}
+	if cfg.ManifestTimeout <= 0 {
+		cfg.ManifestTimeout = DefaultManifestTimeout
 	}
 	if cfg.Log == nil {
 		cfg.Log = slog.New(slog.DiscardHandler)

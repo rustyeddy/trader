@@ -81,7 +81,16 @@ func TestManifest_IsBoundedByTheTimeoutAndNeedsTheToken(t *testing.T) {
 		<-ctx.Done()
 		return service.Manifest{}, ctx.Err()
 	}
-	assert.Equal(t, http.StatusGatewayTimeout, serve(t, Config{Manifest: slow, Timeout: 20 * time.Millisecond}, ManifestPath).Code)
+	assert.Equal(t, http.StatusGatewayTimeout, serve(t, Config{Manifest: slow, ManifestTimeout: 20 * time.Millisecond}, ManifestPath).Code)
+
+	var left time.Duration
+	budget := func(ctx context.Context) (service.Manifest, error) {
+		deadline, _ := ctx.Deadline()
+		left = time.Until(deadline)
+		return sampleManifest(), nil
+	}
+	require.Equal(t, http.StatusOK, serve(t, Config{Manifest: budget, Timeout: time.Millisecond}, ManifestPath).Code)
+	assert.Greater(t, left, DefaultManifestTimeout-time.Minute, "the bars' timeout does not bound the manifest")
 
 	cfg := Config{Manifest: manifestOf(sampleManifest(), nil), Token: "t0ken"}
 	assert.Equal(t, http.StatusUnauthorized, serve(t, cfg, ManifestPath).Code)

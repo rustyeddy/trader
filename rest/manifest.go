@@ -5,12 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/rustyeddy/trader/service"
 )
 
 // ManifestPath is the endpoint of the corpus manifest.
 const ManifestPath = "/v1/marketdata/manifest"
+
+// DefaultManifestTimeout bounds one manifest request when Config names none. The
+// manifest audits every dataset, which takes tens of seconds on a full data root,
+// so it has its own budget, apart from the bars' Timeout.
+const DefaultManifestTimeout = 5 * time.Minute
 
 // ManifestFunc is what the manifest handler needs from the application service:
 // service.BuildManifest at the current time, or a fake in a test.
@@ -28,7 +34,7 @@ func (h *handler) manifest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_parameter", fmt.Sprintf("unknown parameter %q: the manifest takes none", k), nil)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), h.cfg.Timeout)
+	ctx, cancel := context.WithTimeout(r.Context(), h.cfg.ManifestTimeout)
 	defer cancel()
 	m, err := h.cfg.Manifest(ctx)
 	switch {

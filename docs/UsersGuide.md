@@ -507,7 +507,10 @@ For each dataset it gives:
   lists only the months and partitions with a problem.
 
 A dataset with only raw files has a state and nothing else. The manifest audits
-every dataset, so it takes some seconds per series: about 25 seconds for `/srv/data`.
+every dataset, so it takes some seconds per series: about 25 seconds for `/srv/data`
+(`trader serve` gives the endpoint its own `--manifest-timeout`, 5 minutes by default).
+Each row describes one publication: a series a refresh republishes while the
+manifest reads it is read again.
 `--format json` prints the manifest as one object, the same one `trader serve` returns
 at `GET /v1/marketdata/manifest`; its fields are in [the REST API guide](rest-api.md#corpus-manifest).
 Enrollment and the last refresh will be added to each dataset with the

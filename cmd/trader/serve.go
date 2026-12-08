@@ -30,7 +30,7 @@ type serveFlags struct {
 	config, dataRoot, resultsRoot string
 	listen                        string
 	strategyListen                string
-	timeout                       time.Duration
+	timeout, manifestTimeout      time.Duration
 }
 
 func newServeCmd(a *app) *cobra.Command {
@@ -55,6 +55,9 @@ It serves the canonical bars over a read-only REST API:
   GET /v1/marketdata/bars?instrument=EURUSD&interval=h1&from=2024-01-01T00:00:00Z&to=2024-02-01T00:00:00Z
   GET /v1/marketdata/manifest   (the corpus manifest, as trader data manifest --format json)
 
+--request-timeout bounds a bars request; --manifest-timeout (default 5m) bounds a
+manifest request, which audits every dataset and takes tens of seconds.
+
 It is a transport only: the same service the command line uses reads the files, and
 nothing is fetched from a provider, so it needs no provider credentials and makes no
 network call out. By default it listens on ` + defaultListen + ` only. Listening on any
@@ -76,7 +79,8 @@ seconds for it to be journaled as cancelled.`,
 	fl.StringVar(&f.listen, "listen", defaultListen, "address to listen on, host:port (a non-loopback host needs "+envAPIToken+")")
 	fl.StringVar(&f.strategyListen, "strategy-listen", defaultStrategyListen, "loopback host:port to accept strategy clients on; empty turns the strategy listener off")
 	fl.StringVar(&f.resultsRoot, "results-root", "", "results root for strategy runs (default: "+envResultsRoot+", then results.root in the config file, then "+service.DefaultResultsRoot+")")
-	fl.DurationVar(&f.timeout, "request-timeout", rest.DefaultTimeout, "longest one request may take")
+	fl.DurationVar(&f.timeout, "request-timeout", rest.DefaultTimeout, "longest one bars request may take")
+	fl.DurationVar(&f.manifestTimeout, "manifest-timeout", rest.DefaultManifestTimeout, "longest one manifest request may take (it audits every dataset)")
 	return cmd
 }
 
@@ -107,6 +111,9 @@ func (a *app) runServe(cmd *cobra.Command, f serveFlags) error {
 	if f.timeout <= 0 {
 		return errors.New("--request-timeout must be positive")
 	}
+	if f.manifestTimeout <= 0 {
+		return errors.New("--manifest-timeout must be positive")
+	}
 	cfg, err := loadConfig(f.config, cmd.Flags().Changed("config"))
 	if err != nil {
 		return err
@@ -134,13 +141,13 @@ func (a *app) runServe(cmd *cobra.Command, f serveFlags) error {
 		Manifest: func(ctx context.Context) (service.Manifest, error) {
 			return service.BuildManifest(ctx, log, a.now())
 		},
-		Token: token, Timeout: f.timeout, Log: log,
+		Token: token, Timeout: f.timeout, ManifestTimeout: f.manifestTimeout, Log: log,
 	})
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      f.timeout + 5*time.Second,
+		WriteTimeout:      max(f.timeout, f.manifestTimeout) + 5*time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    1 << 16,
 		BaseContext:       func(net.Listener) context.Context { return ctx },

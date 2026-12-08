@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -20,7 +21,7 @@ import (
 // manifestNow is a Wednesday noon: the latest h1 bar expected opens at 11:00.
 var manifestNow = utc(2024, 1, 10, 12)
 
-func buildManifest(t *testing.T, now time.Time) Manifest {
+func manifestAt(t *testing.T, now time.Time) Manifest {
 	t.Helper()
 	m, err := BuildManifest(context.Background(), nil, now)
 	require.NoError(t, err)
@@ -49,7 +50,7 @@ func TestBuildManifest_ListsEveryDatasetInAStableOrderWithItsVersionAndTime(t *t
 	require.NoError(t, store.Write(context.Background(), "dukascopy/raw/EURUSD/2024/01/02/00h_ticks.bi5", []byte("x")))
 	buildSPY(t, stooqRow("20240108", "10"), stooqRow("20240109", "20"))
 
-	m := buildManifest(t, manifestNow.In(time.FixedZone("EST", -5*3600)))
+	m := manifestAt(t, manifestNow.In(time.FixedZone("EST", -5*3600)))
 
 	assert.Equal(t, ManifestVersion, m.Version)
 	assert.Equal(t, manifestNow, m.AsOf)
@@ -65,7 +66,7 @@ func TestBuildManifest_ListsEveryDatasetInAStableOrderWithItsVersionAndTime(t *t
 		{"oanda", "GBPUSD", "h1"},
 		{"stooq", "SPY", "d1"},
 	}, ids, "every source, enrolled or not, by source, interval and instrument")
-	assert.Equal(t, m, buildManifest(t, manifestNow), "the same state gives the same manifest")
+	assert.Equal(t, m, manifestAt(t, manifestNow), "the same state gives the same manifest")
 }
 
 func TestBuildManifest_ACurrentAndABehindSeriesWithTheirCoverageAndValidation(t *testing.T) {
@@ -73,7 +74,7 @@ func TestBuildManifest_ACurrentAndABehindSeriesWithTheirCoverageAndValidation(t 
 	buildHours(t, "EURUSD", utc(2024, 1, 10, 9), 3)
 	buildHours(t, "GBPUSD", utc(2024, 1, 10, 5), 3)
 
-	m := buildManifest(t, manifestNow)
+	m := manifestAt(t, manifestNow)
 
 	eur := datasetOf(t, m, "oanda", "EURUSD", "h1")
 	assert.Equal(t, SeriesCurrent, eur.State)
@@ -93,8 +94,8 @@ func TestBuildManifest_AWeekendIsNotBehind(t *testing.T) {
 	storetest.Root(t)
 	buildHours(t, "EURUSD", utc(2024, 1, 12, 19), 3) // to Friday 21:00, the last bar before the close
 
-	saturday := buildManifest(t, utc(2024, 1, 13, 12))
-	sunday := buildManifest(t, utc(2024, 1, 14, 23))
+	saturday := manifestAt(t, utc(2024, 1, 13, 12))
+	sunday := manifestAt(t, utc(2024, 1, 14, 23))
 
 	assert.Equal(t, FreshCurrent, datasetOf(t, saturday, "oanda", "EURUSD", "h1").Freshness.State)
 	assert.Equal(t, FreshBehind, datasetOf(t, sunday, "oanda", "EURUSD", "h1").Freshness.State, "the reopening bar has closed")
@@ -105,8 +106,8 @@ func TestBuildManifest_AStooqSeriesNamesItsDataAndAHolidayIsNotBehind(t *testing
 	// Thursday 28 March 2024; Good Friday the 29th is an exchange holiday.
 	fingerprint := buildSPY(t, stooqRow("20240327", "10"), stooqRow("20240328", "20"))
 
-	holiday := buildManifest(t, utc(2024, 3, 29, 22))
-	monday := buildManifest(t, utc(2024, 4, 2, 12))
+	holiday := manifestAt(t, utc(2024, 3, 29, 22))
+	monday := manifestAt(t, utc(2024, 4, 2, 12))
 
 	spy := datasetOf(t, holiday, "stooq", "SPY", "d1")
 	assert.Equal(t, FreshCurrent, spy.Freshness.State, "Good Friday expects no session")
@@ -129,7 +130,7 @@ func TestBuildManifest_BadRecordsFailValidationAndFreshnessIsStillJudged(t *test
 	putRaw(t, "EURUSD", 2024, time.January, rec(utc(2024, 1, 10, 10), true), rec(utc(2024, 1, 10, 11), false))
 	require.NoError(t, BuildCanonical(context.Background(), nil, janToMar("EURUSD"), nil))
 
-	d := datasetOf(t, buildManifest(t, manifestNow), "oanda", "EURUSD", "h1")
+	d := datasetOf(t, manifestAt(t, manifestNow), "oanda", "EURUSD", "h1")
 
 	assert.Equal(t, SeriesNeedsAttention, d.State)
 	assert.Equal(t, "2024-01 bad: 1 bad records", d.Reason)
@@ -152,7 +153,7 @@ func TestBuildManifest_AMonthWithNoRawCannotBeCertified(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.Remove(filepath.Join(root, rawPath)))
 
-	v := datasetOf(t, buildManifest(t, manifestNow), "oanda", "EURUSD", "h1").Validation
+	v := datasetOf(t, manifestAt(t, manifestNow), "oanda", "EURUSD", "h1").Validation
 
 	assert.False(t, v.OK)
 	assert.Equal(t, 1, v.RawUnverifiable)
@@ -165,7 +166,7 @@ func TestBuildManifest_AnUnexplainedGapFailsValidationAndIsCovered(t *testing.T)
 	putRaw(t, "EURUSD", 2024, time.January, rec(utc(2024, 1, 10, 6), true), rec(utc(2024, 1, 10, 11), true))
 	require.NoError(t, BuildCanonical(context.Background(), nil, janToMar("EURUSD"), nil))
 
-	d := datasetOf(t, buildManifest(t, manifestNow), "oanda", "EURUSD", "h1")
+	d := datasetOf(t, manifestAt(t, manifestNow), "oanda", "EURUSD", "h1")
 
 	assert.Equal(t, 1, d.Coverage.GapsUnexplained)
 	require.Len(t, d.Coverage.Gaps, 1)
@@ -180,7 +181,7 @@ func TestBuildManifest_RawOnlyAndUnreadableDatasetsAreListedWithoutCoverage(t *t
 	putRaw(t, "AUDUSD", 2024, 1, rec(utc(2024, 1, 10, 5), true))
 	require.NoError(t, store.Write(context.Background(), "oanda/canonical/USDJPY/2024/01/USDJPY-2024-01-h1.csv", []byte("x")))
 
-	m := buildManifest(t, manifestNow)
+	m := manifestAt(t, manifestNow)
 
 	aud := datasetOf(t, m, "oanda", "AUDUSD", "h1")
 	assert.Equal(t, SeriesRawOnly, aud.State)
@@ -198,7 +199,7 @@ func TestBuildManifest_RawOnlyAndUnreadableDatasetsAreListedWithoutCoverage(t *t
 func TestBuildManifest_AnEmptyRootHasNoDatasetsAndMarshalsThemAsAnEmptyList(t *testing.T) {
 	storetest.Root(t)
 
-	m := buildManifest(t, manifestNow)
+	m := manifestAt(t, manifestNow)
 
 	assert.NotNil(t, m.Datasets)
 	b, err := json.Marshal(m)
@@ -236,4 +237,69 @@ func TestFreshness_IsUnknownUnlessBothBarsAreKnown(t *testing.T) {
 			assert.Equal(t, tc.want, got.State)
 		})
 	}
+}
+
+// publishingAudit builds n consecutive EURUSD h1 bars from start and returns an
+// Audit that, on each of its first `times` calls, first publishes the next hour's
+// bar: a refresh landing between the manifest's discovery of a series and its
+// audit. It also returns how often it was called.
+func publishingAudit(t *testing.T, start time.Time, n, times int) (auditFunc, *int) {
+	t.Helper()
+	byMonth := map[time.Month][]oanda.Record{}
+	publish := func(ctx context.Context, at time.Time) {
+		byMonth[at.Month()] = append(byMonth[at.Month()], rec(at, true))
+		key := oanda.PartitionKey{Symbol: "EURUSD", Interval: oanda.RawH1, Year: at.Year(), Month: at.Month()}
+		require.NoError(t, oanda.WritePartition(ctx, key, byMonth[at.Month()], false))
+		require.NoError(t, BuildCanonical(ctx, nil, janToMar("EURUSD"), nil))
+	}
+	next := start
+	for range n {
+		publish(context.Background(), next)
+		next = next.Add(time.Hour)
+	}
+	calls := 0
+	return func(ctx context.Context, log *slog.Logger, req AuditRequest) (AuditReport, error) {
+		calls++
+		if calls <= times {
+			publish(ctx, next)
+			next = next.Add(time.Hour)
+		}
+		return Audit(ctx, log, req)
+	}, &calls
+}
+
+// TestBuildManifest_ARowDescribesOnePublicationWhenARefreshLandsMidRead is the
+// regression for the review of #808: a publication between the inventory and the
+// audit, here into a month the first listing did not reach, must not leave a row
+// with the old freshness and the new coverage.
+func TestBuildManifest_ARowDescribesOnePublicationWhenARefreshLandsMidRead(t *testing.T) {
+	storetest.Root(t)
+	// To Wednesday 31 January 22:00; the refresh adds 23:00, then 00:00 February.
+	// At 01:00 the latest h1 bar expected opens at 00:00.
+	audit, calls := publishingAudit(t, utc(2024, 1, 31, 21), 2, 2)
+	now := utc(2024, 2, 1, 1)
+
+	m, err := buildManifest(context.Background(), nil, now, audit)
+
+	require.NoError(t, err)
+	d := datasetOf(t, m, "oanda", "EURUSD", "h1")
+	assert.Equal(t, manifestAttempts, *calls, "read again until nothing moved")
+	assert.Equal(t, Freshness{State: FreshCurrent, LastBar: ptr(utc(2024, 2, 1, 0)), LatestExpected: ptr(utc(2024, 2, 1, 0))}, d.Freshness)
+	assert.Equal(t, d.Freshness.LastBar, d.Coverage.LastBar, "freshness and coverage describe the same publication")
+	assert.Equal(t, 4, d.Coverage.Bars, "the audit covers the month the refresh added")
+	assert.True(t, d.Validation.OK)
+	assert.Equal(t, SeriesCurrent, d.State)
+}
+
+func TestBuildManifest_ASeriesThatKeepsMovingIsReportedNotRetriedForever(t *testing.T) {
+	storetest.Root(t)
+	audit, calls := publishingAudit(t, utc(2024, 1, 10, 5), 2, 100)
+
+	m, err := buildManifest(context.Background(), nil, manifestNow, audit)
+
+	require.NoError(t, err)
+	assert.Equal(t, manifestAttempts, *calls)
+	v := datasetOf(t, m, "oanda", "EURUSD", "h1").Validation
+	assert.False(t, v.OK)
+	assert.Contains(t, v.LoadError, "republished while it was read")
 }
