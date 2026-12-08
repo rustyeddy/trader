@@ -1026,6 +1026,11 @@ func TestRunBacktest_AStooqSPYRunIsResearchOnlyAndRecordsItsData(t *testing.T) {
 	assert.Equal(t, SourceStooq, run.rec["source"])
 	assert.Equal(t, researchOnly, run.rec["evidence"])
 	assert.Equal(t, researchOnly, run.rec["result"].(map[string]any)["evidence"])
+	data := run.rec["data"].([]any)
+	require.Len(t, data, 1)
+	spy := data[0].(map[string]any)
+	assert.Regexp(t, `^\d{8}T\d{6}\.\d+Z-[0-9a-f]{12}$`, spy["version"], "the published version the bars came from (ADR-098)")
+	delete(spy, "version")
 	assert.Equal(t, []any{map[string]any{"instrument": "SPY", "price_basis": "trade", "currency": "USD", "volume_unit": "shares",
 		"adjustment": "total-return", "adjustment_evidence": "observed", "availability_policy": "us-equity-close-v2",
 		"calendar": "us-equity-calendar-v3", "snapshot_fingerprint": fingerprint, "snapshot_as_of": "2026-09-10",
@@ -1082,7 +1087,7 @@ func TestRunBacktest_AStooqRunMustBeAcceptedAsResearchOnly(t *testing.T) {
 	req = spyRequest(t)
 	req.Interval = "h1"
 	_, err = RunBacktest(context.Background(), nil, req)
-	require.ErrorContains(t, err, `stooq has only SPY and QQQ d1`)
+	require.ErrorContains(t, err, `stooq has only QQQ and SPY d1`)
 }
 
 // An OANDA run records no evidence class and no data object, as before.
