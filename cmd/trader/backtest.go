@@ -47,7 +47,7 @@ and account.jsonl (the account's equity after every frame). The results root is 
 ` + envResultsRoot + `, then results.root in the config file, then the default ` + service.DefaultResultsRoot + `.
 A run that fails or is cancelled is journaled too, with its status and why.
 
---source stooq backtests Stooq's SPY daily trade bars (ADR-095, ADR-098): the
+--source stooq backtests Stooq's SPY daily trade bars (ADR-095, ADR-099): the
 prices are dividend-adjusted trade prices with no bid or ask, and no commission,
 spread or slippage is charged, so the result is research-only, not evidence of
 executable performance. Such a run is refused unless --research-only accepts it,

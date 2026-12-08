@@ -141,7 +141,7 @@ type InstrumentLimits struct {
 	// unset: such entries are refused. A limit entry's buffer is always zero.
 	EntryBuffer *num.Price `json:"entry_buffer,omitempty"`
 	// EntryBufferRate is the entry buffer of a market that sets it as a fraction
-	// of the sizing price ("0.02" is 2%; ADR-098) instead of a price distance.
+	// of the sizing price ("0.02" is 2%; ADR-099) instead of a price distance.
 	// Absent for a market with an EntryBuffer.
 	EntryBufferRate *num.Rate `json:"entry_buffer_rate,omitempty"`
 	// QuoteCurrency is the currency the instrument's prices are in, and

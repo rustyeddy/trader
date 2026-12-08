@@ -1,4 +1,4 @@
-#+TITLE: ADR-098: Executing SPY on Stooq's daily trade bars
+#+TITLE: ADR-099: Executing SPY on Stooq's daily trade bars
 #+STARTUP: overview indent
 
 * Status
@@ -161,7 +161,10 @@ is the opening time of the bar it was decided or filled on, as for FX.
 - A catalog built for adjusted trade data carries the reasons it is
   research-only. =stooqCatalog= carries =adjusted-prices=, =no-quotes= and
   =costs-none=. =trader.RunEvidence(source)= returns
-  ={"class": "research-only", "reasons": [...]}=, or nothing for an FX run.
+  ={"class": "research-only", "reasons": [...]}=, or nothing for an FX run, and
+  =trader.RunSettingsFor(source)= the settings of a run on that source's markets.
+  =trader.RunSettings()= keeps its signature and is an FX run's; as with #798,
+  both leave =Settings.Source= for =service.RunBacktest= to set.
 - =trader.RunOptions.ResearchOnly= accepts such a run; without it
   =RunSeriesWith= refuses it with =trader.ErrResearchOnly= before anything is
   traded. =service.BacktestRequest.ResearchOnly= and =trader backtest
@@ -182,7 +185,8 @@ a stop 1% from the decision close, market entries, a 10,000 USD account): no
 parameter was chosen for SPY. Its stops are a percentage distance, as ADR-095
 asks. Its shorts are refused (section 6), so it trades long only. It is a
 capability check of the pipeline, not a strategy proposal. A buy-and-hold
-baseline needs the strategy protocol to name the source (#790).
+baseline needs a strategy client to run on Stooq, which waits for the protocol to
+accept a research-only run (#790).
 
 ** Where no convention is defensible, the engine refuses
 
@@ -196,16 +200,24 @@ baseline needs the strategy protocol to name the source (#790).
 * Consequences
 
 - SPY can be backtested on Stooq d1 through =trader backtest --source stooq
-  --research-only= and the service. The strategy protocol's source is #790.
+  --research-only= and the service (=stooq= is in =backtestSources=, #798). A
+  strategy client can name =stooq= as its run's source (#798), but the protocol
+  has no way yet to accept a research-only run, so such a request is refused with
+  =trader.ErrResearchOnly= before a run exists; how a client accepts it is #790's.
 - Results are optimistic: no costs, no spread, entries and stops at adjusted
   opens. Investor must not rank them with quote-data runs (ADR-095).
 - A third of equity per EMAX position, from the 2% buffer, so returns and
   drawdowns are smaller than an all-in long would show.
 - The SPY market is not in an FX run's settings; FX settings, journals and the
   EMAX checksum are unchanged.
-- A later source with SPY (the Stooq/Alpaca series of #789) needs its own
-  catalog entry and evidence: Alpaca's split-only adjustment is not
-  =adjusted-prices= in the same sense, and its trades are not quotes either.
+- A later source with SPY needs its own catalog entry and evidence reasons:
+  Alpaca's SIP daily bars (ADR-098, Proposed, #793, PR #796) and the Stooq/Alpaca
+  series of #789. Alpaca's bars are requested with =adjustment=split,dividend=
+  and recorded as =total-return=, the same basis as Stooq's, so they too are
+  =adjusted-prices= (and =no-quotes=); but they are rounded to the cent and
+  Alpaca's corporate-action record omits at least two SPY dividends that Stooq
+  applies, so a combined series must first pass #789's overlap validation at the
+  cutover, and its evidence names that series, not either source alone.
 
 * Alternatives considered
 

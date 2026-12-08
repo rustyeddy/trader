@@ -371,7 +371,7 @@ func (act *account) size(o *order, reserved reservation) error {
 // entryBound is the buffer and price bound o is sized with in m. bounded is false
 // for a market that bypasses the bound. A limit entry cannot fill worse than its
 // price, so its buffer is zero whatever the market's is. A market or stop entry
-// of a market with no buffer is rejected. A market with a buffer rate (ADR-098)
+// of a market with no buffer is rejected. A market with a buffer rate (ADR-099)
 // buffers o by its price times the rate, rounded up to the tick.
 func entryBound(o *order, m *market) (buffer, bound num.Price, bounded bool, err error) {
 	if m.rules.unbounded {

@@ -27,7 +27,9 @@
 //	        "from":"2024-01-01T00:00:00Z","to":"2025-01-01T00:00:00Z"}}
 //
 // Trader refuses a source it cannot backtest before it makes a run, with an error
-// that names the source and the ones it can, so the client gets no RunID. Servers
+// that names the source and the ones it can, so the client gets no RunID. A Stooq
+// run is research-only (ADR-099), which a request cannot accept yet (#790), so
+// Trader refuses it too, before a run exists. Servers
 // before #790 refuse "source" as a field they do not define, so a request that
 // names one is never silently run on OANDA's bars. A request without it means
 // what it always did on any server.

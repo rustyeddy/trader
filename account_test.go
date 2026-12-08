@@ -2236,7 +2236,7 @@ func TestAccount_Size_RefusesAShortSaleOfAShare(t *testing.T) {
 	assert.True(t, o.units.IsZero())
 }
 
-// SPY's entry buffer is 2% of the sizing price (ADR-098): at 500 the bound is 510,
+// SPY's entry buffer is 2% of the sizing price (ADR-099): at 500 the bound is 510,
 // and 1% of 10,000 over the 5 stop distance plus the 10 buffer is 6 whole shares.
 func TestAccount_Size_AnEntryBufferRateBoundsTheEntryByItsPrice(t *testing.T) {
 	act := newAccount("a", usd(10000), must1(stooqCatalog()))

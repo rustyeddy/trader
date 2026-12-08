@@ -699,7 +699,7 @@ func TestMarket_CheckOrderPrices_AtTheJPYTick(t *testing.T) {
 }
 
 // An equity or an ETF is valued in its settlement currency, with a multiplier of 1
-// (ADR-098): it has no base currency, so it is never converted, and an account in
+// (ADR-099): it has no base currency, so it is never converted, and an account in
 // another currency cannot value it.
 func TestNewCatalog_ValuesAnEquityOrAnETFInItsSettlementCurrency(t *testing.T) {
 	for _, ins := range []instr.Instrument{must1(instr.NewEquity("NASDAQ", "AAPL")), must1(instr.NewETF("ARCX", "SPY"))} {
@@ -722,7 +722,7 @@ func TestNewCatalog_ValuesAnEquityOrAnETFInItsSettlementCurrency(t *testing.T) {
 	assert.False(t, testMarkets().byKey["EURUSD"].isEquity())
 }
 
-// An entry buffer rate (ADR-098) is in [0, 1); a market sets it or a price buffer,
+// An entry buffer rate (ADR-099) is in [0, 1); a market sets it or a price buffer,
 // not both, and cannot set it and bypass the bound.
 func TestNewCatalog_ChecksTheEntryBufferRate(t *testing.T) {
 	two := num.MustParsePrice("0.0002")
@@ -756,7 +756,7 @@ func TestNewCatalog_ChecksTheEntryBufferRate(t *testing.T) {
 	}
 }
 
-// A Stooq run's one market (ADR-095, ADR-098).
+// A Stooq run's one market (ADR-095, ADR-099).
 func TestStooqCatalog_HoldsSPY(t *testing.T) {
 	c := must1(stooqCatalog())
 

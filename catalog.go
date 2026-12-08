@@ -13,7 +13,7 @@ import (
 // errUnsupportedInstrument reports a catalog entry the engine cannot value yet: a
 // kind other than a currency pair, an equity or an ETF; a pair whose settlement
 // currency is not its quote currency; or a contract multiplier other than 1
-// (ADR-088, ADR-098). An account values only a market priced in its own currency
+// (ADR-088, ADR-099). An account values only a market priced in its own currency
 // or, converting at the pair's own quotes, a pair whose base is its currency
 // (ADR-096); account.size refuses others.
 var errUnsupportedInstrument = errors.New("instrument not supported")
@@ -40,7 +40,7 @@ type tradingRules struct {
 	// entryBufferRate is set.
 	entryBuffer *num.Price
 	// entryBufferRate is the entry buffer as a fraction of the sizing price, for a
-	// market whose prices are scaled by an adjustment (ADR-098): the buffer of an
+	// market whose prices are scaled by an adjustment (ADR-099): the buffer of an
 	// entry is its price times this, rounded up to the tick. A market sets at most
 	// one of entryBuffer and entryBufferRate.
 	entryBufferRate *num.Rate
@@ -136,7 +136,7 @@ func newMarket(e marketConfig) (*market, error) {
 		return nil, fmt.Errorf("%w: %q lists %s, not its instrument %s", errCatalog, e.key, e.listing.InstrumentID(), id)
 	}
 
-	// The supported valuation contract (ADR-088, ADR-098): a currency pair
+	// The supported valuation contract (ADR-088, ADR-099): a currency pair
 	// settling in its quote currency, or an equity or an ETF priced in its
 	// settlement currency, with a multiplier of 1.
 	spec := e.listing.Spec()
@@ -461,7 +461,7 @@ func catalogFor(source string) (*catalog, error) {
 }
 
 // spyEntryBufferRate is SPY's entry buffer as a fraction of its sizing price
-// (ADR-098, Proposed): 2%, the smallest whole percent that covers 99% of the
+// (ADR-099, Proposed): 2%, the smallest whole percent that covers 99% of the
 // next-session opens of the Stooq SPY series, 2005-02-25 to 2026-09-10, on the
 // side a long buys (99.06%; 1%: 95.40%). A rate, not a price, because the
 // dividend adjustment scales every earlier price: a rate admits the same
@@ -469,7 +469,7 @@ func catalogFor(source string) (*catalog, error) {
 var spyEntryBufferRate = num.MustParseRate("0.02")
 
 // stooqCatalog is the market of a run on Stooq's daily trade bars (ADR-095,
-// ADR-098), and every run on it is research-only: SPY, an ETF listed on NYSE Arca, settling in USD with a multiplier of 1.
+// ADR-099), and every run on it is research-only: SPY, an ETF listed on NYSE Arca, settling in USD with a multiplier of 1.
 // Its tick is 0.00000001, the scale of the canonical prices, so adjusted prices
 // are never rounded; it trades whole shares, at least one; its margin rate is 1,
 // a cash account with no leverage; and its entry buffer is spyEntryBufferRate.
