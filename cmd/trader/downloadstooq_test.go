@@ -96,7 +96,7 @@ func TestDataDownloadStooq_Refusals(t *testing.T) {
 		"has only the d1 interval":       stooqDownloadArgs(t, root, srv.URL, "--interval", "h1"),
 		`only QQQ and SPY d1, not "IWM"`: stooqDownloadArgs(t, root, srv.URL, "--instrument", "IWM"),
 		"not an absolute http":           stooqDownloadArgs(t, root, "stooq.com"),
-		"is not oanda or stooq":          {"data", "download", "--source", "alpaca"},
+		"is not oanda, stooq or alpaca":  {"data", "download", "--source", "bogus"},
 	} {
 		t.Run(want, func(t *testing.T) {
 			_, _, err := runData(t, nil, args...)

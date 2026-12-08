@@ -47,10 +47,11 @@ func TestStatus_AStooqSeriesIsJudgedOnTheEquityCalendarAndNamesItsData(t *testin
 	assert.Empty(t, spy.LoadError)
 	assert.Equal(t, &SeriesData{PriceBasis: "trade", Currency: "USD", VolumeUnit: "shares", Adjustment: "total-return",
 		AdjustmentEvidence: "observed", AvailabilityPolicy: "us-equity-close-v2", Calendar: "us-equity-calendar-v3",
-		SnapshotFingerprint: fingerprint, SnapshotAsOf: "2026-09-10"}, spy.Data)
+		SnapshotFingerprint: fingerprint, SnapshotAsOf: "2026-09-10", Version: spy.Data.Version}, spy.Data)
+	assert.Regexp(t, `^\d{8}T\d{6}\.\d{9}Z-`+fingerprint[len("sha256:"):][:12]+`$`, spy.Data.Version)
 	assert.Equal(t, []AuditMonth{
-		{Year: 2024, Month: 3, State: "loaded", Path: "stooq/canonical/SPY/2024/03/SPY-2024-03-d1.csv", Good: 1},
-		{Year: 2024, Month: 4, State: "loaded", Path: "stooq/canonical/SPY/2024/04/SPY-2024-04-d1.csv", Good: 1},
+		{Year: 2024, Month: 3, State: "loaded", Path: currentPath(t, "stooq", "SPY", utc(2024, 3, 1, 0)), Good: 1},
+		{Year: 2024, Month: 4, State: "loaded", Path: currentPath(t, "stooq", "SPY", utc(2024, 4, 1, 0)), Good: 1},
 	}, spy.Months)
 	assert.Equal(t, StatusSummary{Months: 2, MonthsLoaded: 2, Bars: 2}, got.Summary)
 }
@@ -130,9 +131,9 @@ func TestStatus_RefusesWhatItCannotRun(t *testing.T) {
 		req  func(*LoadRequest)
 		want string
 	}{
-		"another source":     {req: func(r *LoadRequest) { r.Source = "alpaca" }, want: `source "alpaca" (oanda or stooq)`},
-		"another instrument": {req: func(r *LoadRequest) { r.Instruments = []string{"SPY", "IWM"} }, want: `stooq has only SPY and QQQ d1, not "IWM" "d1"`},
-		"another interval":   {req: func(r *LoadRequest) { r.Interval = "h1" }, want: "stooq has only SPY and QQQ d1"},
+		"another source":     {req: func(r *LoadRequest) { r.Source = "bogus" }, want: `source "bogus" (oanda, stooq or alpaca)`},
+		"another instrument": {req: func(r *LoadRequest) { r.Instruments = []string{"SPY", "IWM"} }, want: `stooq has only QQQ and SPY d1, not "IWM" "d1"`},
+		"another interval":   {req: func(r *LoadRequest) { r.Interval = "h1" }, want: "stooq has only QQQ and SPY d1"},
 		"no instrument":      {req: func(r *LoadRequest) { r.Instruments = nil }, want: "no instrument"},
 		"cancelled":          {ctx: cancelled, req: func(*LoadRequest) {}, want: context.Canceled.Error()},
 	} {

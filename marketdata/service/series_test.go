@@ -1,9 +1,9 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -59,11 +59,67 @@ func days(name string, dates ...time.Time) Snapshot {
 	return snapshotOf(name, rows...)
 }
 
+// spyKey is the stooq SPY d1 month m of 2024.
+func spyKey(m time.Month) canonical.Key {
+	return canonical.Key{Source: "stooq", Symbol: "SPY", Interval: canonical.D1, Year: 2024, Month: m}
+}
+
+// spyPath is where the current version of the stooq SPY series keeps month m.
+func spyPath(t *testing.T, m time.Month) string {
+	t.Helper()
+	s, err := canonical.Current("stooq", "SPY", canonical.D1)
+	require.NoError(t, err)
+	path, err := s.Path(spyKey(m))
+	require.NoError(t, err)
+	return path
+}
+
+// spyFile reads month m of the current version of the stooq SPY series.
 func spyFile(t *testing.T, m time.Month) canonical.File {
 	t.Helper()
-	f, err := canonical.Read(context.Background(), canonical.Key{Source: "stooq", Symbol: "SPY", Interval: canonical.D1, Year: 2024, Month: m})
+	s, err := canonical.Current("stooq", "SPY", canonical.D1)
+	require.NoError(t, err)
+	f, err := s.Read(context.Background(), spyKey(m))
 	require.NoError(t, err)
 	return f
+}
+
+// tamper replaces f's month in the current version of its series and records
+// its digest in the version's manifest, as if the version had been published
+// with that file: it is how these tests make a version that the reader's own
+// checks (one series, the build in force) must refuse. Nothing in Trader changes
+// a published version; a file changed without its manifest is ErrDigest
+// (TestBuildSeries_StrictRefusesAMonthThatIsNotTheOnePublished).
+func tamper(t *testing.T, f canonical.File) {
+	t.Helper()
+	var buf bytes.Buffer
+	require.NoError(t, canonical.Encode(context.Background(), &buf, f))
+	rewrite(t, f.Key, buf.Bytes())
+}
+
+// rewrite replaces month k of the current version with data and records its
+// digest in the manifest, as tamper does.
+func rewrite(t *testing.T, k canonical.Key, data []byte) {
+	t.Helper()
+	ctx := context.Background()
+	s, err := canonical.Current(k.Source, k.Symbol, k.Interval)
+	require.NoError(t, err)
+	path, err := s.Path(k)
+	require.NoError(t, err)
+	require.NoError(t, store.Write(ctx, path, data))
+	dir, err := s.Dir()
+	require.NoError(t, err)
+	manifest := filepath.Join(dir, "manifest.json")
+	text, err := store.Read(manifest)
+	require.NoError(t, err)
+	var m map[string]any
+	require.NoError(t, json.Unmarshal(text, &m))
+	rel, err := filepath.Rel(dir, path)
+	require.NoError(t, err)
+	m["files"].(map[string]any)[rel] = canonical.Fingerprint(data)
+	text, err = json.Marshal(m)
+	require.NoError(t, err)
+	require.NoError(t, store.Write(ctx, manifest, text))
 }
 
 func TestBuildSeries_WritesSessionTimesProvenanceAndTheArchive(t *testing.T) {
@@ -78,7 +134,9 @@ func TestBuildSeries_WritesSessionTimesProvenanceAndTheArchive(t *testing.T) {
 	assert.Equal(t, "2026-09-10", got.AsOf)
 	require.Len(t, got.Months, 2)
 	assert.Equal(t, Result{Source: "stooq", Instrument: "SPY", Interval: "d1", Year: 2024, Month: time.March,
-		Path: "stooq/canonical/SPY/2024/03/SPY-2024-03-d1.csv", Action: Built, Good: 2}, got.Months[0])
+		Path: spyPath(t, time.March), Action: Built, Good: 2}, got.Months[0])
+	assert.Equal(t, "stooq/versions/SPY/d1/"+got.Version+"/2024/03/SPY-2024-03-d1.csv", got.Months[0].Path)
+	assert.Empty(t, got.PreviousVersion)
 	raw, err := store.Read(got.SnapshotPath)
 	require.NoError(t, err)
 	assert.Equal(t, "one", string(raw))
@@ -257,7 +315,7 @@ func TestBuildSeries_AMonthOnDiskThatCannotBeReadIsCountedNotCompared(t *testing
 	ctx := context.Background()
 	_, err := BuildSeries(ctx, days("one", day(time.March, 4), day(time.April, 1)), builtAt)
 	require.NoError(t, err)
-	require.NoError(t, store.Write(ctx, "stooq/canonical/SPY/2024/03/SPY-2024-03-d1.csv", []byte("not canonical\n")))
+	require.NoError(t, store.Write(ctx, spyPath(t, time.March), []byte("not canonical\n")))
 
 	got, err := BuildSeries(ctx, days("two", day(time.March, 4), day(time.April, 1)), builtAt)
 
@@ -354,73 +412,36 @@ func readOnly(t *testing.T, root, dir string) {
 	t.Cleanup(func() { _ = os.Chmod(abs, 0o755) })
 }
 
-func TestBuildSeries_AFailedMonthPutsBackTheMonthsAlreadyPublished(t *testing.T) {
-	// March 29 2024 is Good Friday, so March 28 and April 1 are consecutive
-	// sessions and the series on disk has no gap: the strict reader accepts it.
-	for name, tc := range map[string]struct {
-		old, next []time.Time
-		failDir   string
-	}{
-		"the second month fails": {
-			old:     []time.Time{day(time.March, 28), day(time.April, 1)},
-			next:    []time.Time{day(time.March, 27), day(time.March, 28), day(time.April, 1), day(time.April, 2)},
-			failDir: "stooq/canonical/SPY/2024/04",
-		},
-		"a month new to the disk is removed": {
-			old:     []time.Time{day(time.March, 28)},
-			next:    []time.Time{day(time.March, 28), day(time.April, 1), day(time.May, 1)},
-			failDir: "stooq/canonical/SPY/2024/05",
-		},
-	} {
+// TestBuildSeries_AFailedPublicationKeepsThePreviousVersion: the new version
+// cannot be written, so nothing is switched and every reader still reads the
+// previous version, whole.
+func TestBuildSeries_AFailedPublicationKeepsThePreviousVersion(t *testing.T) {
+	for name, strict := range map[string]bool{"a build": false, "a strict refresh": true} {
 		t.Run(name, func(t *testing.T) {
 			root := storetest.Root(t)
 			ctx := context.Background()
-			first, err := BuildSeries(ctx, days("one", tc.old...), builtAt)
+			// March 29 2024 is Good Friday, so March 28 and April 1 are consecutive
+			// sessions and the series has no gap: the strict reader accepts it.
+			first, err := BuildSeries(ctx, days("one", day(time.March, 28), day(time.April, 1)), builtAt)
 			require.NoError(t, err)
-			last := tc.old[len(tc.old)-1].Month()
-			before, err := loadSPY(t, last)
+			before, err := loadSPY(t, time.April)
 			require.NoError(t, err)
-			march, err := store.Read(first.Months[0].Path)
-			require.NoError(t, err)
-			readOnly(t, root, tc.failDir)
+			readOnly(t, root, "stooq/versions/SPY/d1")
+			next := days("two", day(time.March, 27), day(time.March, 28), day(time.April, 1), day(time.April, 2))
+			next.Strict = strict
 
-			got, err := BuildSeries(ctx, days("two", tc.next...), builtAt)
+			got, err := BuildSeries(ctx, next, builtAt.Add(time.Hour))
 
 			require.Error(t, err)
-			assert.Empty(t, got.Months, "nothing is left published")
-			after, err := loadSPY(t, last)
-			require.NoError(t, err, "the previous series is still readable")
+			assert.NotErrorIs(t, err, ErrNotPublished, "it was a publication that failed")
+			assert.Empty(t, got.Months)
+			assert.Empty(t, got.Version)
+			after, err := loadSPY(t, time.April)
+			require.NoError(t, err, "the previous version is still readable")
 			assert.Equal(t, first.Fingerprint, after.Data.SnapshotFingerprint)
 			assert.Equal(t, before.Series.Bars, after.Series.Bars)
-			back, err := store.Read(first.Months[0].Path)
-			require.NoError(t, err)
-			assert.Equal(t, march, back, "March is put back byte for byte")
-			_, err = store.Read("stooq/canonical/SPY/2024/04/SPY-2024-04-d1.csv")
-			if len(first.Months) == 1 {
-				assert.ErrorIs(t, err, fs.ErrNotExist, "a month that had no file has none again")
-			} else {
-				assert.NoError(t, err)
-			}
 		})
 	}
-}
-
-func TestBuildSeries_AFailedPublicationLeavesNoMonthOfTheNewSnapshot(t *testing.T) {
-	root := storetest.Root(t)
-	ctx := context.Background()
-	_, err := BuildSeries(ctx, days("one", day(time.March, 28), day(time.April, 1)), builtAt)
-	require.NoError(t, err)
-	readOnly(t, root, "stooq/canonical/SPY/2024/04")
-	next := days("two", day(time.March, 28), day(time.April, 1))
-	next.Strict = true
-
-	got, err := BuildSeries(ctx, next, builtAt)
-
-	require.Error(t, err)
-	assert.NotErrorIs(t, err, ErrNotPublished, "it was a publication that failed")
-	assert.ErrorContains(t, err, "2024-04")
-	assert.Empty(t, got.Months)
-	assert.NotEqual(t, got.Fingerprint, spyFile(t, time.March).Meta.Trade.SnapshotFingerprint)
 }
 
 func TestBuildSeries_StrictRefusesASnapshotThatIntroducesAGap(t *testing.T) {
@@ -500,4 +521,378 @@ func TestChanges_String(t *testing.T) {
 	assert.Equal(t, "bars changed 1, added 2, removed 0", Changes{Changed: 1, Added: 2}.String())
 	assert.Equal(t, "bars changed 0, added 0, removed 3, months not compared (unreadable) 1, new missing sessions 2, missing sessions kept 1",
 		Changes{Removed: 3, Unreadable: 1, NewGaps: 2, KeptGaps: 1}.String())
+}
+
+// alpacaSnapshot is days as an alpaca SIP snapshot, strict.
+func alpacaSnapshot(name string, dates ...time.Time) Snapshot {
+	s := days(name, dates...)
+	for i := range s.Partitions {
+		s.Partitions[i].Source = "alpaca"
+	}
+	s.Feed, s.Strict, s.AsOf = "sip", true, "2026-12-06"
+	return s
+}
+
+func alpacaKey(m time.Month) canonical.Key {
+	return canonical.Key{Source: "alpaca", Symbol: "SPY", Interval: canonical.D1, Year: 2024, Month: m}
+}
+
+func loadAlpaca(t *testing.T, from, to time.Time) LoadResult {
+	t.Helper()
+	got, err := Load(context.Background(), LoadRequest{Source: "alpaca", Instrument: "SPY", Interval: "d1", From: from, To: to})
+	require.NoError(t, err)
+	return got
+}
+
+// TestBuildSeries_AlpacaBarsAreAvailableAt0415TheNextDayAndRecordTheFeed builds an
+// early close and a normal day: the bars open at 09:30 like Stooq's, are available
+// at 04:15 New York the next day, after the overnight session and the free feed's
+// delay (us-equity-overnight-v1), and the files record the feed and the documented
+// adjustment.
+func TestBuildSeries_AlpacaBarsAreAvailableAt0415TheNextDayAndRecordTheFeed(t *testing.T) {
+	storetest.Root(t)
+
+	got, err := BuildSeries(context.Background(), alpacaSnapshot("a", day(time.November, 27), day(time.November, 29)), builtAt)
+
+	require.NoError(t, err)
+	assert.Equal(t, []Result{{Source: "alpaca", Instrument: "SPY", Interval: "d1", Year: 2024, Month: time.November,
+		Path: "alpaca/versions/SPY/d1/" + got.Version + "/2024/11/SPY-2024-11-d1.csv", Action: Built, Good: 2}}, got.Months)
+	s, err := canonical.Current("alpaca", "SPY", canonical.D1)
+	require.NoError(t, err)
+	f, err := s.Read(context.Background(), alpacaKey(time.November))
+	require.NoError(t, err)
+	assert.Equal(t, canonical.PolicyUSEquityOvernightV1, f.Meta.AvailabilityPolicy)
+	assert.Equal(t, "sip", f.Meta.Trade.Feed)
+	assert.Equal(t, canonical.AdjustmentTotalReturn, f.Meta.Trade.Adjustment)
+	assert.Equal(t, canonical.EvidenceDocumented, f.Meta.Trade.AdjustmentEvidence)
+	assert.Equal(t, utc(2024, 11, 27, 14).Add(30*time.Minute), f.Bars[0].Time)
+	assert.Equal(t, utc(2024, 11, 28, 9).Add(15*time.Minute), f.Bars[0].AvailableAt, "04:15 EST the next day")
+	assert.Equal(t, utc(2024, 11, 29, 14).Add(30*time.Minute), f.Bars[1].Time)
+	assert.Equal(t, utc(2024, 11, 30, 9).Add(15*time.Minute), f.Bars[1].AvailableAt, "an early close too, on Saturday")
+
+	loaded := loadAlpaca(t, day(time.November, 1), day(time.December, 1))
+	require.Len(t, loaded.Series.Bars, 2)
+	assert.Equal(t, "sip", loaded.Data.Feed)
+	assert.Equal(t, canonical.PolicyUSEquityOvernightV1, loaded.Data.AvailabilityPolicy)
+}
+
+// TestBuildSeries_ADateAfterTheCalendarFailsAndKeepsTheSeries: a bar dated after
+// us-equity-calendar-v3 ends (2028-12-31) fails the build with
+// ErrOutsideCalendar before anything is archived or published.
+func TestBuildSeries_ADateAfterTheCalendarFailsAndKeepsTheSeries(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	_, err := BuildSeries(ctx, alpacaSnapshot("good", day(time.March, 1)), builtAt)
+	require.NoError(t, err)
+	next := alpacaSnapshot("2029", day(time.March, 1))
+	next.Partitions = append(next.Partitions, marketdata.SourcePartition{Source: "alpaca", Instrument: "SPY", Interval: "d1",
+		Year: 2029, Month: time.January, Fingerprint: "jan", Rows: []marketdata.SourceRow{tradeRow(2, utc(2029, 1, 3, 0))}})
+	next.AsOf = "2029-01-05"
+
+	_, err = BuildSeries(ctx, next, builtAt)
+
+	assert.ErrorIs(t, err, canonical.ErrOutsideCalendar)
+	assert.Len(t, loadAlpaca(t, day(time.March, 1), day(time.April, 1)).Series.Bars, 1, "the last good series stays")
+	exists, err := store.Exists("alpaca/snapshots/SPY/" + canonical.Fingerprint([]byte("2029"))[7:] + ".raw")
+	require.NoError(t, err)
+	assert.False(t, exists, "nothing archived")
+}
+
+func TestBuildSeries_RefusesASnapshotOfAnotherFeed(t *testing.T) {
+	storetest.Root(t)
+	for _, feed := range []string{"", "iex"} {
+		s := alpacaSnapshot("a", day(time.March, 1))
+		s.Feed = feed
+		_, err := BuildSeries(context.Background(), s, builtAt)
+		assert.ErrorIs(t, err, ErrUnsupportedSeries, feed)
+	}
+	s := days("s", day(time.March, 1))
+	s.Feed = "sip"
+	_, err := BuildSeries(context.Background(), s, builtAt)
+	assert.ErrorIs(t, err, ErrUnsupportedSeries, "stooq has no feed")
+	exists, err := store.Exists("alpaca")
+	require.NoError(t, err)
+	assert.False(t, exists, "nothing written")
+}
+
+// TestBuildSeries_ADividendRevisionIsPublishedAsOneVersion is the refresh after a
+// dividend: the new download rewrote bars already published and added a session.
+// The revised history replaces every month at once, and the version it replaced
+// is kept whole, with its snapshot archived, for the runs that used it.
+func TestBuildSeries_ADividendRevisionIsPublishedAsOneVersion(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	first := alpacaSnapshot("before the dividend", day(time.February, 28), day(time.February, 29), day(time.March, 1))
+	before, err := BuildSeries(ctx, first, builtAt)
+	require.NoError(t, err)
+
+	revised := alpacaSnapshot("after the dividend", day(time.February, 28), day(time.February, 29), day(time.March, 1), day(time.March, 4))
+	for i := range revised.Partitions {
+		for j := range revised.Partitions[i].Rows {
+			revised.Partitions[i].Rows[j].Bar.Trade.Close = px("499.25") // every earlier close adjusted down
+		}
+	}
+	after, err := BuildSeries(ctx, revised, builtAt)
+
+	require.NoError(t, err)
+	assert.Equal(t, []Action{Replaced, Replaced}, []Action{after.Months[0].Action, after.Months[1].Action})
+	loaded := loadAlpaca(t, day(time.February, 1), day(time.April, 1))
+	require.Len(t, loaded.Series.Bars, 4)
+	for _, b := range loaded.Series.Bars {
+		assert.Equal(t, px("499.25"), b.Trade.Close, "one adjustment basis throughout")
+	}
+	assert.Equal(t, after.Fingerprint, loaded.Data.SnapshotFingerprint)
+	assert.Equal(t, before.Version, after.PreviousVersion)
+	kept := canonical.Series{Source: "alpaca", Symbol: "SPY", Interval: canonical.D1, Version: before.Version}
+	f, err := kept.Read(context.Background(), alpacaKey(time.February))
+	require.NoError(t, err)
+	assert.Equal(t, before.Fingerprint, f.Meta.Trade.SnapshotFingerprint, "the previous version is kept whole")
+	assert.Equal(t, px("500.5"), f.Bars[0].Trade.Close)
+
+	raw, err := store.Read(before.SnapshotPath)
+	require.NoError(t, err)
+	assert.Equal(t, "before the dividend", string(raw), "and its input stays archived")
+}
+
+// TestBuildSeries_StrictRefusesWhenTheCurrentVersionLostAMonth is the review's
+// fixture (#796): a version of March 28 and April 1 whose March file is gone
+// while its manifest still lists it. A strict refresh must count March as a month
+// it cannot compare with, whether or not it covers March, and leave the pointer
+// where it was.
+func TestBuildSeries_StrictRefusesWhenTheCurrentVersionLostAMonth(t *testing.T) {
+	for name, next := range map[string][]time.Time{
+		"an April-only snapshot":       {day(time.April, 1)},
+		"a snapshot that covers March": {day(time.March, 28), day(time.April, 1), day(time.April, 2)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := storetest.Root(t)
+			ctx := context.Background()
+			first, err := BuildSeries(ctx, alpacaSnapshot("one", day(time.March, 28), day(time.April, 1)), builtAt)
+			require.NoError(t, err)
+			s, err := canonical.Current("alpaca", "SPY", canonical.D1)
+			require.NoError(t, err)
+			march, err := s.Path(alpacaKey(time.March))
+			require.NoError(t, err)
+			require.NoError(t, os.Remove(filepath.Join(root, march)))
+
+			_, err = BuildSeries(ctx, alpacaSnapshot("two", next...), builtAt.Add(time.Hour))
+
+			require.Error(t, err)
+			after, cerr := canonical.Current("alpaca", "SPY", canonical.D1)
+			require.NoError(t, cerr)
+			assert.Equal(t, first.Version, after.Version, "the pointer stays on the version it was")
+		})
+	}
+}
+
+// retire rewrites every month of the current version of a series as a calendar
+// upgrade leaves it: under a calendar the codec no longer reads.
+func retire(t *testing.T, source string) {
+	t.Helper()
+	s, err := canonical.Current(source, "SPY", canonical.D1)
+	require.NoError(t, err)
+	months, err := s.Months()
+	require.NoError(t, err)
+	for _, k := range months {
+		path, err := s.Path(k)
+		require.NoError(t, err)
+		data, err := store.Read(path)
+		require.NoError(t, err)
+		old := bytes.ReplaceAll(data, []byte(canonical.CalendarUSEquityV3), []byte("us-equity-calendar-v2"))
+		require.NoError(t, store.Write(context.Background(), path, old))
+	}
+}
+
+// rebuild is days(name, dates...) of source, as a Rebuild of its archived bytes.
+func rebuild(source, name string, dates ...time.Time) Snapshot {
+	s := days(name, dates...)
+	if source == "alpaca" {
+		s = alpacaSnapshot(name, dates...)
+		s.Strict = false
+	}
+	s.AsOf, s.Rebuild = "", true
+	return s
+}
+
+// TestBuildSeries_RebuildRepublishesASeriesAnUpgradeMadeUnreadable: after a
+// calendar upgrade a strict refresh of the same input refuses (it cannot compare
+// with the months on disk); a rebuild from the archived input publishes it again
+// as a new version and keeps the previous one.
+func TestBuildSeries_RebuildRepublishesASeriesAnUpgradeMadeUnreadable(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	dates := []time.Time{day(time.March, 28), day(time.April, 1)}
+	first, err := BuildSeries(ctx, alpacaSnapshot("one", dates...), builtAt)
+	require.NoError(t, err)
+	retire(t, "alpaca")
+
+	_, err = BuildSeries(ctx, alpacaSnapshot("one", dates...), builtAt.Add(time.Hour))
+	require.ErrorIs(t, err, ErrNotPublished, "a strict refresh stays fail-closed")
+	assert.ErrorContains(t, err, "could not be read")
+
+	got, err := BuildSeries(ctx, rebuild("alpaca", "one", dates...), builtAt.Add(2*time.Hour))
+
+	require.NoError(t, err)
+	assert.Equal(t, first.Fingerprint, got.Fingerprint)
+	assert.Equal(t, first.Version, got.PreviousVersion)
+	assert.NotEqual(t, first.Version, got.Version)
+	assert.Equal(t, Changes{Added: 2, Unreadable: 2}, got.Changes)
+	loaded := loadAlpaca(t, day(time.March, 1), day(time.May, 1))
+	assert.Len(t, loaded.Series.Bars, 2)
+	assert.Equal(t, got.Version, loaded.Data.Version)
+	kept := canonical.Series{Source: "alpaca", Symbol: "SPY", Interval: canonical.D1, Version: first.Version}
+	months, err := kept.Months()
+	require.NoError(t, err)
+	assert.Len(t, months, 2, "the previous version is kept whole")
+	_, err = kept.Read(ctx, alpacaKey(time.March))
+	assert.ErrorIs(t, err, canonical.ErrMalformedData, "as it was: a calendar the codec no longer reads")
+}
+
+// TestBuildSeries_RebuildPublishesTheFirstVersionOfASeriesBuiltBeforeVersions is
+// the Stooq series on /srv/data: months in the old layout, under a retired
+// calendar, which record their snapshot in their meta line.
+func TestBuildSeries_RebuildPublishesTheFirstVersionOfASeriesBuiltBeforeVersions(t *testing.T) {
+	root := storetest.Root(t)
+	ctx := context.Background()
+	dates := []time.Time{day(time.March, 28), day(time.April, 1)}
+	first, err := BuildSeries(ctx, days("one", dates...), builtAt)
+	require.NoError(t, err)
+	// Move the version to the old layout and forget it, as a series built before versions.
+	for _, m := range []time.Month{time.March, time.April} {
+		data, err := store.Read(spyPath(t, m))
+		require.NoError(t, err)
+		legacy, err := spyKey(m).Path()
+		require.NoError(t, err)
+		require.NoError(t, store.Write(ctx, legacy, bytes.ReplaceAll(data, []byte(canonical.CalendarUSEquityV3), []byte("us-equity-calendar-v2"))))
+	}
+	require.NoError(t, os.RemoveAll(filepath.Join(root, "stooq", "versions")))
+	_, err = Load(ctx, spyLoad(day(time.March, 1), day(time.May, 1)))
+	require.ErrorIs(t, err, ErrIncomplete, "stale under the new calendar")
+
+	got, err := BuildSeries(ctx, rebuild("stooq", "one", dates...), builtAt.Add(time.Hour))
+
+	require.NoError(t, err)
+	assert.Empty(t, got.PreviousVersion, "it had no version")
+	assert.Equal(t, first.Fingerprint, got.Fingerprint)
+	loaded, err := Load(ctx, spyLoad(day(time.March, 1), day(time.May, 1)))
+	require.NoError(t, err)
+	assert.Equal(t, got.Version, loaded.Data.Version)
+	legacy, err := spyKey(time.March).Path()
+	require.NoError(t, err)
+	assert.FileExists(t, filepath.Join(root, legacy), "the old files are left where they were")
+}
+
+// TestBuildSeries_ARefusedRebuildLeavesThePointer covers each check of a
+// rebuild: the series stays on the version it was, or on none.
+func TestBuildSeries_ARefusedRebuildLeavesThePointer(t *testing.T) {
+	dates := []time.Time{day(time.March, 28), day(time.April, 1)}
+	for name, tc := range map[string]struct {
+		setup func(t *testing.T) // publishes what is on disk
+		next  Snapshot
+		want  string
+	}{
+		"bytes never archived": {
+			setup: func(t *testing.T) {
+				_, err := BuildSeries(context.Background(), days("one", dates...), builtAt)
+				require.NoError(t, err)
+			},
+			next: rebuild("stooq", "other", dates...), want: "not an archived snapshot",
+		},
+		"another archived snapshot than the series was built from": {
+			setup: func(t *testing.T) {
+				ctx := context.Background()
+				_, err := BuildSeries(ctx, days("one", dates...), builtAt)
+				require.NoError(t, err)
+				two := days("two", day(time.March, 28), day(time.March, 30), day(time.April, 1)) // archived, refused: a Saturday
+				two.Strict = true
+				_, err = BuildSeries(ctx, two, builtAt)
+				require.ErrorIs(t, err, ErrNotPublished)
+			},
+			next: rebuild("stooq", "two", day(time.March, 28), day(time.March, 30), day(time.April, 1)), want: "was built from sha256:",
+		},
+		"no published series": {
+			setup: func(t *testing.T) {
+				_, _, err := canonical.ArchiveSnapshot(context.Background(), "stooq", "SPY", []byte("one"), canonical.SnapshotRecord{AsOf: "2026-09-10"})
+				require.NoError(t, err)
+			},
+			next: rebuild("stooq", "one", dates...), want: "no published series",
+		},
+		"bad records": {
+			setup: func(t *testing.T) {
+				_, err := BuildSeries(context.Background(), days("bad", day(time.March, 28), day(time.March, 30)), builtAt) // a Saturday
+				require.NoError(t, err)
+			},
+			next: rebuild("stooq", "bad", day(time.March, 28), day(time.March, 30)), want: "1 bad records",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storetest.Root(t)
+			tc.setup(t)
+			before, err := canonical.Current("stooq", "SPY", canonical.D1)
+			require.NoError(t, err)
+
+			got, err := BuildSeries(context.Background(), tc.next, builtAt.Add(time.Hour))
+
+			require.ErrorIs(t, err, ErrNotPublished)
+			assert.ErrorContains(t, err, tc.want)
+			assert.Empty(t, got.Months)
+			after, err := canonical.Current("stooq", "SPY", canonical.D1)
+			require.NoError(t, err)
+			assert.Equal(t, before.Version, after.Version, "the pointer is unchanged")
+		})
+	}
+	bad := rebuild("stooq", "one", dates...)
+	bad.Strict = true
+	_, err := BuildSeries(context.Background(), bad, builtAt)
+	assert.ErrorIs(t, err, ErrInvalidRequest)
+}
+
+// TestBuildSeries_StrictRefusesAMonthThatIsNotTheOnePublished is the review's
+// fixture (#796): March 27 and 28 and April 1 published, then the March file
+// replaced by a valid canonical file of March 28 alone, with the snapshot's own
+// metadata, the manifest untouched. It still decodes, but it is not the file the
+// manifest records, so a strict refresh that would drop March 27 cannot compare
+// with it and refuses, leaving the pointer. The rebuild from the archived input
+// the series records then restores March 27 as a new version.
+func TestBuildSeries_StrictRefusesAMonthThatIsNotTheOnePublished(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	dates := []time.Time{day(time.March, 27), day(time.March, 28), day(time.April, 1)}
+	first, err := BuildSeries(ctx, alpacaSnapshot("one", dates...), builtAt)
+	require.NoError(t, err)
+	s, err := canonical.Current("alpaca", "SPY", canonical.D1)
+	require.NoError(t, err)
+	march, err := s.Read(ctx, alpacaKey(time.March))
+	require.NoError(t, err)
+	march.Bars = march.Bars[1:] // March 28 alone, its build and snapshot as published
+	var buf bytes.Buffer
+	require.NoError(t, canonical.Encode(ctx, &buf, march))
+	path, err := s.Path(alpacaKey(time.March))
+	require.NoError(t, err)
+	require.NoError(t, store.Write(ctx, path, buf.Bytes()))
+	_, err = canonical.Decode(bytes.NewReader(buf.Bytes()))
+	require.NoError(t, err, "the replacement is valid canonical data")
+	_, err = s.Read(ctx, alpacaKey(time.March))
+	require.ErrorIs(t, err, canonical.ErrDigest)
+	require.ErrorIs(t, err, canonical.ErrMalformedData)
+
+	got, err := BuildSeries(ctx, alpacaSnapshot("two", day(time.March, 28), day(time.April, 1)), builtAt.Add(time.Hour))
+
+	require.ErrorIs(t, err, ErrNotPublished)
+	assert.ErrorContains(t, err, "could not be read")
+	assert.Equal(t, 1, got.Changes.Unreadable)
+	after, err := canonical.Current("alpaca", "SPY", canonical.D1)
+	require.NoError(t, err)
+	assert.Equal(t, first.Version, after.Version, "the pointer stays on the published history")
+	_, err = Load(ctx, LoadRequest{Source: "alpaca", Instrument: "SPY", Interval: "d1", From: day(time.March, 1), To: day(time.May, 1)})
+	require.ErrorIs(t, err, ErrIncomplete, "a reader does not serve the changed month either")
+
+	restored, err := BuildSeries(ctx, rebuild("alpaca", "one", dates...), builtAt.Add(2*time.Hour))
+
+	require.NoError(t, err)
+	assert.Equal(t, first.Version, restored.PreviousVersion)
+	assert.Equal(t, Changes{Added: 2, Unreadable: 1}, restored.Changes)
+	loaded := loadAlpaca(t, day(time.March, 1), day(time.May, 1))
+	require.Len(t, loaded.Series.Bars, 3, "March 27 is back")
+	assert.Equal(t, restored.Version, loaded.Data.Version)
 }

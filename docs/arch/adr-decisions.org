@@ -221,6 +221,8 @@ the original decided, use full supersession instead.
 | 093 | Trader is the sole risk authority for all requested orders (in adr-093-trader-is-the-risk-authority.org) | Accepted (owner approval, #686) |
 | 095 | Trade-price canonical bars and US equity daily semantics (in adr-095-equity-trade-bars.org) | Accepted (owner approval, #733) |
 | 096 | Valuing a USD-base currency pair in a USD account from its own quotes (in adr-096-usd-base-pair-conversion.org) | Accepted (owner approval, #771); partial amendment of 087; extended to USDCHF and USDJPY by #775 (settings approved on #775: https://github.com/rustyeddy/trader/issues/775#issuecomment-7377114638) |
+| 097 | A long equity open with the strategy's quantity and no stop (in adr-097-stopless-equity-open.org) | Accepted (owner decision, discussion #742); implemented by #784; partially amends 093 |
+| 098 | Alpaca SIP daily equity bars (in adr-098-alpaca-sip-daily-bars.org) | Proposed (#793); extends 095 with a second trade source, a =feed= field, the =us-equity-overnight-v1= policy (verification open) and versioned publication of every trade-price series, rebuild from the pinned archived input; #799's equity-execution ADR is 099 |
 
 ADR-065 partially amends public-boundary sub-decisions in ADR-002, 007, 008,
 015, 017, 019, 020, 022, 023, 031, 035, 036, 038, 039, 043, 058, and 062.

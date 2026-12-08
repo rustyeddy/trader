@@ -100,6 +100,12 @@ type dataJSON struct {
 	// pages with different fingerprints must not be joined.
 	SnapshotFingerprint string `json:"snapshot_fingerprint"`
 	SnapshotAsOf        string `json:"snapshot_as_of"`
+	// Feed is the provider's data feed ("sip" for alpaca); absent for a source
+	// with one feed.
+	Feed string `json:"feed,omitempty"`
+	// Version is the published version of the series that was read (ADR-098);
+	// absent for a series read where it was before versions.
+	Version string `json:"version,omitempty"`
 }
 
 func dataOf(d *service.DataInfo) *dataJSON {
@@ -108,7 +114,7 @@ func dataOf(d *service.DataInfo) *dataJSON {
 	}
 	return &dataJSON{PriceBasis: d.PriceBasis, Currency: d.Currency, VolumeUnit: d.VolumeUnit, Adjustment: d.Adjustment,
 		AdjustmentEvidence: d.AdjustmentEvidence, AvailabilityPolicy: d.AvailabilityPolicy, Calendar: d.Calendar,
-		SnapshotFingerprint: d.SnapshotFingerprint, SnapshotAsOf: d.SnapshotAsOf}
+		SnapshotFingerprint: d.SnapshotFingerprint, SnapshotAsOf: d.SnapshotAsOf, Feed: d.Feed, Version: d.Version}
 }
 
 type errorJSON struct {

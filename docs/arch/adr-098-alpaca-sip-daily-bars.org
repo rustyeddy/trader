@@ -1,0 +1,371 @@
+#+TITLE: ADR-098: Alpaca SIP daily equity bars
+#+STARTUP: overview indent
+
+* Status
+
+Proposed (#793). Implements the owner's guidance on #793 (2026-12-06): explicit
+=feed=sip= and =adjustment=split,dividend=, SIP kept apart from the IEX files, the
+New York session date before Trader's bar timing, finality decided from which
+fields count extended hours, a request =end= at least 15 minutes old, and a
+dividend revision published as one version with the previous one kept. It extends
+ADR-095 to a second trade-price source; it does not combine sources (that is #789's
+decision, and ADR-095's rule that nothing splices sources stands until then). #789
+also stays responsible for validating the Stooq cutover and resolving material
+price discrepancies before the combined series is used for buy-and-hold.
+
+The owner's second review of #796 (2026-12-07) accepted the versioned
+publication (section 6), the interim 04:15 cutoff (section 4) and the rebuild
+from a pinned archived input (section 7). It stays Proposed until:
+
+1. *Open: the availability boundary is verified* against post-rollout SIP data
+   (section 4): which daily bar Alpaca's overnight prints land in, and when a
+   completed bar is available on the free feed. The checks done so far are
+   recorded there, with the dates to re-check.
+
+The number stays 098; PR #799's equity-execution ADR moves to 099.
+
+* Context
+
+Stooq blocks automated downloads (#792), so it cannot keep SPY current. Alpaca's
+free plan serves historical bars from the consolidated feed (SIP) except the latest
+15 minutes. The Alpaca files under =alpaca/raw= today are =feed=iex=, sparse before
+2020, and have no canonical form.
+
+Checked against Alpaca on 2026-12-06 (SPY, =timeframe=1Day=):
+
+- History starts on 2016-01-04; a request from 2010 returns the same 2,747 bars to
+  2026-12-04, with no session missing against =us-equity-calendar-v2= (and v3,
+  which carries v2's dates unchanged).
+- A daily bar is stamped at midnight New York of its session date: 05:00Z in
+  standard time, 04:00Z in daylight time.
+- Compared with the 1-minute SIP bars of 2016-01-04, 2024-07-15, 2024-11-29 (an
+  early close) and 2026-11-20: high and low are the regular session's; open and
+  close are the official opening and closing prints, which can differ from the
+  first and last regular minute (2016-01-04 close 201.0192, last minute 200.99);
+  and *volume counts the whole day, extended hours included* (2016-01-04: 225.9M
+  against 202.5M in regular hours and 225.9M over 04:00 to 20:00; 2024-11-29:
+  30.2M against 20.8M). Before 2026-12-06 the bar was therefore final when
+  extended-hours trading ended, at 20:00 New York. All four sessions predate
+  the change below.
+- =adjustment=split,dividend= and =adjustment=all= return identical SPY bars (no
+  spin-offs); =split= returns the traded prices (SPY has never split).
+- A request whose =end= is within 15 minutes of now is refused with 403
+  "subscription does not permit querying recent SIP data".
+- On 2026-12-06 five NMS exchanges joined the overnight session and Alpaca's SIP
+  feed extended into it, 21:00 to 04:00 New York, with a maintenance pause
+  20:00 to 21:00 (Alpaca's FAQ, updated 2026-12-02:
+  https://docs.alpaca.markets/us/docs/nms-exchanges-235-overnight-dec-6-2026-faq).
+  The FAQ says the trade date shifts to a 20:00-to-20:00 day, that SIP carries no
+  ATS data, and that "combined historical bar data, returning 24/5 bar data" is
+  planned with no date. It says nothing about =/v2/stocks/bars= or =1Day= bars.
+
+* Decision
+
+** 1. Request
+
+Every request names =feed=sip=, =adjustment=split,dividend= and =timeframe=1Day=,
+from 2016-01-01, sorted ascending, following =next_page_token=. Its =end= is the
+retrieval time minus 28 hours 15 minutes (=alpaca.FinalAfter=): only bars taken
+as final (section 4) are asked for, and the end is always far older than 15
+minutes. There is no silent fallback to IEX: a refused
+request fails the download.
+
+** 2. Raw files: one download, beside the IEX files
+
+The download keeps Alpaca's JSON numbers as text, unchanged, in monthly files whose
+name and first line carry the feed and adjustment:
+
+#+begin_example
+alpaca/raw/SPY/2024/03/SPY-2024-03-d1-sip-split-dividend.csv
+# schema=alpaca-bars-v1 source=alpaca symbol=SPY timeframe=1Day feed=sip adjustment=split,dividend year=2024 month=03 retrieved=2026-12-06T15:04:05Z
+t,o,h,l,c,v,n,vw
+#+end_example
+
+The IEX files (=SPY-2024-03-d1.csv=, =feed=iex=) are never read or written; the
+layout does not take the SIP files for partitions (=layout.VariantPath=).
+
+Adjusted prices change at every ex-dividend date, all of history at once, so a
+download rewrites every month, and every month records its retrieval time. Files of
+two retrievals (a download that failed part way) are refused by the build, never
+joined. A download that lacks a month on disk is refused before writing.
+
+** 3. Snapshot and canonical series
+
+The build joins the raw months in order: those bytes are the snapshot (ADR-095),
+archived under =alpaca/snapshots/SPY/=, its date the retrieval's UTC date. Each
+month becomes a =canonical-trade-v1= file:
+
+- =provider=alpaca=, =adjustment=total-return=, =adjustment_evidence=documented=
+  (Alpaca documents =split,dividend=);
+- a new optional meta field, =feed= (="sip"=), written last and only for a source
+  with more than one feed: Stooq files are unchanged byte for byte. It is part of
+  =SameBuild=, of the data description and of the REST =data= object, and a load
+  refuses months that differ in it;
+- =Time= is 09:30 New York of the session date, as for Stooq (14:30Z or 13:30Z).
+
+** 4. Availability: =us-equity-overnight-v1= (verification open)
+
+A new availability policy for trade bars: =Time= as =us-equity-close-v2=, and
+=AvailableAt= *04:15 New York on the next calendar day*, on an early-close day
+too. The series' profile names the policy in force (Stooq: =us-equity-close-v2=;
+Alpaca: this one); a file declares its policy and its bars are checked against
+it; the latest expected bar in =trader data summary= and the sessions a strict
+=audit= expects follow it. =alpaca.FinalAfter= (28h15m after the midnight stamp)
+is the same instant for the download, and a test holds the two equal.
+
+*Why this cutoff.* Before 2026-12-06 a bar was final at 20:00 New York (the
+evidence above). Since then SIP trades from 21:00 to 04:00, and it is not yet
+verified which daily bar such a trade lands in: the next trading date's (the
+FAQ's 20:00-to-20:00 trade date), the calendar date's in New York, or none. By
+04:00 New York on the next day every trade that could belong to the bar of a
+date has happened, under each of those, and the free plan delays SIP by 15
+minutes, so 04:15 is a cutoff that is never early. Late is safe; early is not.
+Refusing to publish a bar until it is verified final was the alternative; it
+would leave the series a day behind the same way but would need a second,
+time-dependent rule in the build, so the cutoff is the one rule. The cost: every
+bar, also those before 2026-12-06, is available about eight hours later than
+under the 20:00 rule. A strategy acting at the next open still has it; one
+acting the same evening does not. When the verification is done, the cutoff can
+move back (a new policy name; files under this one stay valid, only later).
+=us-equity-extended-v1= (20:00, this PR's first version) was never released and
+is retired.
+
+*Verified on 2026-12-07* (queried 16:52 to 16:54Z, read only, =feed=sip=,
+=adjustment=raw=, SPY):
+
+- The 1Day bar of 2026-12-04 (v 54,154,407, n 735,549) is byte for byte the one
+  downloaded at 2026-12-07T02:34:36Z, after the first overnight session had
+  begun (02:00Z). The first overnight session's trades did not land in the
+  previous trading date's bar.
+- There is no 1Day bar for Sunday 2026-12-06, although SIP has 1Min bars from
+  21:00 New York that day (146,057 shares to midnight, 69,015 from midnight to
+  04:00) and 8,383 trades from 02:00 to 09:00Z (224,170 shares; FINRA ADF 6,758,
+  NYSE Arca 1,347, others 278; 723.12 to 728.64). So overnight trades are not
+  given a bar of their New York calendar date when it is not a session.
+- The 1Day bar of 2026-12-07, still forming, has high 725.64 and low 719.62:
+  the overnight trades (up to 728.64) and the pre-market (up to 729.86) set
+  neither. Its open, high, low and close stay the regular session's.
+- The method for volume works: for 2026-12-03, a completed day, the 1Day volume
+  (36,830,736) equals the 1Min SIP volume from 04:00 to 20:00 within 1,682
+  shares. On 2026-12-07 the comparison cannot decide yet: the forming bar
+  (14,447,931 at 16:53Z) is fresher than the 1Min bars the free plan returns
+  (through 16:37Z: 1,085,634 pre-market and 12,198,762 regular), by about a
+  million shares, more than the 215,072 overnight shares to be told apart.
+
+*Checked on 2026-12-08 at 02:28Z, inconclusive* (step 1 of the list below):
+the completed 2026-12-07 bar has volume 40,029,082 and 636,115 trades (low
+718.92, close 721.14). The 1Min SIP bars from 04:00 to 20:00 sum to 39,896,329
+shares and 631,415 trades; with the overnight session of the 6th to the 7th,
+40,111,401 and 638,574. Neither matches: the bar is 132,753 shares and 4,700
+trades above the first and 82,319 shares and 2,459 trades below the second.
+Before the rollout the same comparison left 1,682 shares and 349 trades
+(2026-12-03) and 642,185 shares and 216 trades (2026-12-04, likely a print the
+1Min bars leave out), so volume cannot separate 215,072 shares, and the trade
+count, 4,700 above the 04:00 to 20:00 bars against a few hundred before,
+suggests that some but not all of the previous night's overnight trades are in
+the bar. That would place them before the bar's date ends, not after, but it is
+not established. The trades of that night by venue (FINRA ADF 6,758, NYSE Arca
+1,347, others 278) do not explain the 4,700 either.
+
+*Pending, with the dates to re-check:*
+
+1. Done above, inconclusive: whether the completed 2026-12-07 bar counts the
+   overnight session of the 6th to the 7th. Next: compare its trades with the
+   SIP trades (not 1Min bars) by venue and condition over 04:00 to 20:00 and the
+   overnight window, which the 1Min bars filter.
+2. After 2026-12-08 09:15Z (04:15 New York on the 8th): is the 2026-12-07 bar
+   unchanged since step 1? If it is, the overnight session after a date does not
+   reach its bar and the bar is final at 20:00 New York plus the feed's delay.
+3. 2026-12-09: the 2026-12-08 bar against the overnight session of the 7th to
+   the 8th, to confirm step 1 on a weekday night.
+4. 2026-12-14 and 15: a Friday bar (the 11th) and the Sunday night session
+   before Monday the 14th, across the weekend.
+5. Whenever Alpaca releases its combined 24/5 historical bars: whether =1Day=
+   changes meaning.
+
+** 5. Strict publication as one version
+
+=trader data build --source alpaca= publishes a snapshot only when:
+
+- it has no bad record;
+- every month of the series on disk can be read to compare with it;
+- it keeps every bar the series on disk has; and
+- it leaves no session missing that the series on disk does not already lack.
+
+These are the checks of #792's =Snapshot.Strict= (one definition, shared with the
+Stooq refresh). Otherwise the snapshot stays archived, nothing is published, and
+the command fails (=ErrNotPublished=). A date the calendar does not cover (after
+2028-12-31) fails the build before anything is archived.
+
+** 6. Versions behind one pointer, for every trade-price series
+
+Stooq and Alpaca series are published by one mechanism,
+=canonical.PublishVersion=; #792's month-by-month =PublishSeries= and this PR's
+first two-rename =ReplaceSeries= are gone:
+
+#+begin_example
+<source>/versions/<SYM>/<interval>/current.json                    {"version": "<id>", "published_at": ...}
+<source>/versions/<SYM>/<interval>/<id>/manifest.json              each file's SHA-256 and the snapshot, written last
+<source>/versions/<SYM>/<interval>/<id>/YYYY/MM/<SYM>-YYYY-MM-<interval>.csv
+#+end_example
+
+=<id>= is the build time (UTC, nanoseconds) and the first 12 hex digits of the
+snapshot's hash. A publication (1) removes the series' incomplete versions, those
+with no manifest, which only an interrupted publication leaves; (2) writes every
+month into a new =<id>/= (each file synced and linked into place, never
+overwriting), reads each back byte for byte and decodes it, and writes the
+manifest; (3) replaces =current.json= with a synced temporary file renamed over it,
+under the store's lock for that path, only if it still names the version the build
+read and compared against, and otherwise fails (=ErrPublishConflict=). When every
+month is already the current version's, from the same build, nothing is written.
+
+A reader resolves the pointer once (=canonical.Current=) and reads every month from
+that version: =Load= (and so =status=, =audit=, =backtest= and REST), the inventory
+(=summary=, the refresh's judgement) and the build's own comparison each resolve
+once per series. The version read is reported (=data.version= in status, audit and
+REST). A series with no =current.json= is read where it was before versions,
+=<source>/canonical/<SYM>/...=: OANDA always, whose layout, load path and output are
+unchanged, and a Stooq series built before this, until its next build or refresh
+publishes its first version; the old files are left in place, unused. No migration
+command is needed.
+
+A version's months are those its manifest lists, and a month is read only if its
+bytes are the ones the manifest records: =Series.Read= hashes the bytes it has
+already read (SHA-256) and compares them with the manifest, which =Current= reads
+once per resolve. A month whose file is gone is =ErrNotFound=; one whose bytes
+differ, or that the manifest does not list, is =ErrDigest= (also
+=ErrMalformedData=). So a strict build counts such a month as one it cannot
+compare with and refuses (=ErrNotPublished=, the pointer unchanged), and =Load=,
+and so status, audit, backtest and REST, reports it stale and never serves it
+(#796 review: a month replaced by a valid file with fewer bars, the manifest left
+intact, no longer lets a strict refresh drop bars). The cost is one hash of each
+month read, which is already in memory; the inventory's header-only reads
+(=Series.ReadHeader=, for =summary=) are not checked.
+
+*Guarantees.* Within these assumptions: one publisher per series at a time (the
+store's locks are process-local, as for every canonical write), and nothing but a
+publication writes under =versions/=:
+
+- *One version per read.* A reader that resolved the pointer reads every month
+  from one version, even if another is published meanwhile: versions are complete
+  before a pointer names them and are never changed or removed afterwards. A load
+  that overlaps a switch sees the version it started with, never
+  =ErrMixedSeries= from the switch. Separate reads (two REST pages, say) resolve
+  separately and can see two versions; =data.version= and
+  =data.snapshot_fingerprint= tell them apart.
+- *Never no series.* Once a series has a pointer it always has one, naming a
+  complete version: the pointer changes only by one rename. A process that exits,
+  is killed or fails at any step leaves the previous version current (before the
+  rename) or the new one (after it).
+- *Recovery.* An interrupted publication leaves at most an incomplete version
+  directory, which no pointer names and no reader opens; the next publication of
+  the series removes it. A complete version left unswitched (an exit between the
+  manifest and the rename) is kept, unused.
+- *Retention.* Every version a pointer named is kept for the runs that read it,
+  with its snapshot archived; nothing prunes them (about 1.2 MB per SPY version).
+
+*Not guaranteed.* The store syncs files but not directories: after a power failure
+or kernel crash the pointer can be the one before the last switch (a complete
+version), and in the worst case a directory entry of a just-written version can be
+lost while the rename survived; =Current= then refuses a pointer whose version has
+no manifest (=ErrVersion=), and a lost month reads as missing, so a read fails
+rather than mixing versions, until the series is published again. Two processes
+publishing one series at once can lose one publication or remove the other's
+version in progress. A file changed by hand inside a version is refused, not
+read, unless its manifest is changed to match; the manifest is not signed.
+
+** 7. Rebuild from the pinned archived input
+
+A strict refresh stays fail-closed after an upgrade (owner decision, #796).
+To republish a series whose months an upgrade made unreadable, the operator runs
+
+#+begin_example
+trader data rebuild --source stooq|alpaca --instrument <SYM> --snapshot sha256:<hex>
+#+end_example
+
+which rebuilds the series from that archived snapshot, under the builder,
+calendar and availability policy in force, and publishes it through
+=canonical.PublishVersion= as a new version, keeping the previous one
+(=service.RebuildSeries=, =mdservice.Snapshot.Rebuild=). It publishes only when:
+
+- the snapshot is archived for the series and its bytes hash to the
+  fingerprint (=canonical.ReadSnapshot=): a rebuild never takes new input;
+- every month of the published series records that snapshot: the version's
+  manifest, or, for a series built before versions, each month's meta line,
+  read leniently so that a month the codec no longer reads still names its input
+  (=Series.RecordedSnapshots=); a series with no months is not rebuilt (build it);
+- the rebuilt series has no bad record and keeps every bar of the months on disk
+  that can still be read.
+
+Otherwise it is =ErrNotPublished= and the pointer stays where it was. Months that
+cannot be read are counted and reported, not compared: they are the output of
+the same pinned input under a retired build, or files changed after publication
+(=ErrDigest=). The rebuild also restores the latter: the manifest still records
+the snapshot, so the series is rebuilt from it whole, as a new version. There is no other override for
+unreadable published data. The input is parsed by its provider as when it was
+first built (=stooq.Parse=, =alpaca.Parse=).
+
+For the Stooq series on /srv/data, stale since #797 and built before versions,
+the commands are the owner's to run:
+
+#+begin_example
+trader data rebuild --data-root /srv/data --source stooq --instrument SPY --snapshot sha256:54b64bba890d89495bc2108824ba378a3f7f92349d5021595499bbc47696ee6b
+trader data rebuild --data-root /srv/data --source stooq --instrument QQQ --snapshot sha256:e5aa016e52bbf693368eafe6c900e7575644567fc14eb9e6017fdf1a4c0d8dc2
+#+end_example
+
+Rehearsed on a copy on 2026-12-08: SPY 5,418 bars in 260 months, QQQ 6,918 in
+331, each the first version of its series, every old month counted unreadable
+and none lost; the old files stay in =stooq/canonical/=. A strict audit then
+passes QQQ and fails SPY only on its known 2011-02-17 gap (#791).
+
+* Consequences
+
+- A refresh after a dividend publishes the whole history as one new version;
+  archived runs name the snapshot and the version they read, and both are kept.
+- =versions/= grows by one series per published change (about 1.2 MB for Alpaca
+  SPY). Pruning is not decided.
+- An Alpaca bar is usable at 04:15 New York the next day, Stooq's at the close,
+  until the verification in section 4 allows otherwise.
+- A strict refresh refuses while it cannot read the series on disk, and a new
+  calendar or availability policy makes every published month unreadable to it.
+  That stays so (owner decision); the way back is the rebuild of section 7. On
+  /srv/data on 2026-12-07 this PR's first, never-released Alpaca output
+  (=us-equity-extended-v1=, calendar v2, the old layout, no recorded version)
+  was moved to =alpaca/pre-versions/canonical/= before the series was built as
+  its first version; the Stooq series there, stale since #797, waits for the
+  owner's rebuild (section 7).
+- Not established, and recorded as such: which trades Alpaca counts in the volume
+  beyond "extended hours included", and whether its open and close are the listing
+  exchange's official prints in every year.
+- Alpaca's adjusted prices are rounded to the cent. Its corporate-action record
+  omits at least two SPY dividends that Stooq applies (ex 2016-03-18 and
+  2018-06-15), and its daily close for 2020-03-12 (255.24) disagrees with its own
+  minute bars (248.10 at 15:59) and with Stooq. These matter to #789's overlap
+  validation, not to this series' build.
+- Only SPY d1 has a profile. Another symbol needs its own check of this rule.
+
+* Alternatives considered
+
+- *=adjustment=all=.* Same SPY bars today, but it also adjusts for spin-offs
+  (owner, #793).
+- *=adjustment=split=.* Prices as traded for SPY, but not on Stooq's total-return
+  basis: the Stooq/Alpaca price ratio drifts from 0.855 to 1.000 over 2016-2026.
+- *=us-equity-close-v2= availability.* Simpler, but it leaks the extended-hours
+  volume to a 16:00 reader.
+- *20:00 New York (=us-equity-extended-v1=).* Right for every session before
+  2026-12-06, the only ones checked; not shown to be right since the overnight
+  session began (section 4).
+- *Refusing to publish a bar until it is verified final.* Equivalent in effect to
+  a later cutoff, but a second, time-dependent rule beside the availability policy.
+- *Raw files that are never rewritten (OANDA's rule).* An adjusted history is
+  revised by every dividend; months of two downloads would mix adjustment bases.
+- *A blanket override that publishes over unreadable months.* It would accept a
+  new download no comparison has checked; the rebuild accepts only the input the
+  series records (owner decision, #796).
+- *Publishing month by month (#792's =PublishSeries=).* A failure part way, or a
+  reader between two months, sees months of two snapshots, which loads refuse.
+- *Staging the series and switching it in with two renames.* A process exit
+  between the renames leaves no series until recovery, and a range load that
+  resolves each month separately can still read across the switch (#796 review).
+- *A symbolic link as the pointer.* Equally atomic, but the store does not follow
+  or create links, and a JSON file can say more (the publication time).

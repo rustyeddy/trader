@@ -112,6 +112,25 @@ func (p Partition) Path() (string, error) {
 	return filepath.Join(dir, name), nil
 }
 
+// VariantPath returns the path, relative to the data root, of a variant of the
+// partition file: a file one source keeps beside its plain partitions for data of
+// another kind, such as Alpaca's raw bars of one feed and adjustment
+// (<instrument>-<YYYY>-<MM>-<interval>-<variant>.csv in the partition's
+// directory). variant is lower-case letters and digits, in words joined by '-'.
+// Parse does not take a variant path for a partition, so the partitions of a
+// stage stay those Path names.
+func (p Partition) VariantPath(variant string) (string, error) {
+	if variant == "" || variant[0] == '-' || variant[len(variant)-1] == '-' || strings.Contains(variant, "--") ||
+		!allOf(variant, func(c byte) bool { return isLower(c) || isDigit(c) || c == '-' }) {
+		return "", fmt.Errorf("%w: variant %q is not lower-case words joined by '-'", ErrInvalidComponent, variant)
+	}
+	path, err := p.Path()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(path, fileExt) + "-" + variant + fileExt, nil
+}
+
 // snapshotDir is the directory of a source that keeps the exact input bytes its
 // canonical series were built from (ADR-095). It is not a Stage: its files are not
 // monthly partitions.

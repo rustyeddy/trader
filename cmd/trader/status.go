@@ -67,7 +67,7 @@ only, needs no token and makes no network call. The data root is --data-root, th
 	fl.StringVar(&f.dataRoot, "data-root", "", "data root (default: "+envDataRoot+", then marketdata.root in the config file, then "+store.DefaultRoot+")")
 	fl.StringVar(&f.source, "source", service.SourceOANDA, sourceFlagUsage)
 	fl.StringSliceVar(&f.instruments, "instrument", nil, "instrument, such as EURUSD or SPY; repeat or separate with commas (default for oanda: marketdata.instruments)")
-	fl.StringVar(&f.interval, "interval", "", "h1 or d1 (default: marketdata.interval for oanda, d1 for stooq)")
+	fl.StringVar(&f.interval, "interval", "", "h1 or d1 (default: marketdata.interval for oanda, d1 for stooq and alpaca)")
 	fl.StringVar(&f.from, "from", "", "first instant, UTC: YYYY-MM-DD or RFC 3339 (required)")
 	fl.StringVar(&f.to, "to", "", "end of the range, exclusive, UTC: YYYY-MM-DD or RFC 3339 (required)")
 	fl.BoolVar(&f.allowBad, "allow-bad", false, "accept months that have bad records (their good bars load)")
@@ -78,27 +78,30 @@ only, needs no token and makes no network call. The data root is --data-root, th
 
 // sourceFlagUsage and sourceHelp describe --source for status and audit.
 const (
-	sourceFlagUsage = "where the data came from: oanda or stooq"
+	sourceFlagUsage = "where the data came from: oanda, stooq or alpaca"
 	sourceHelp      = `--source oanda (the default) reads OANDA's quote bars and judges them on the FX
 calendar: weekends are not gaps, year-end holidays are known closures and runs on
 the reviewed list of provider holes are known holes. --source stooq reads Stooq's
-SPY or QQQ daily trade bars and judges them on the US equity session calendar:
-weekends and exchange holidays are not gaps, and a missing session is unexplained.
-A stooq series also reports what the data is: trade prices, the currency, the
-adjustment for corporate actions (total-return: split- and dividend-adjusted,
-ADR-073) and the snapshot it was built from (its fingerprint and the date it was
-obtained). With --source stooq, --instrument is required, --interval defaults to
-d1, and the config file's instrument list and interval are not used.`
+SPY or QQQ daily trade bars, and --source alpaca Alpaca's SPY daily trade bars
+from its consolidated (SIP) feed (ADR-098); both are judged on the US equity
+session calendar: weekends and exchange holidays are not gaps, and a missing
+session is unexplained. A stooq or alpaca series also reports what the data is
+on its data: line: trade prices, the currency, the adjustment for corporate
+actions (total-return: split- and dividend-adjusted, ADR-073), the calendar, the
+feed (sip, for alpaca), the snapshot it was built from (its fingerprint and the
+date it was obtained) and the published version read. With --source stooq or
+alpaca, --instrument is required, --interval defaults to d1, and the config
+file's instrument list and interval are not used.`
 )
 
-// resolveSourceRange resolves the options of a read from one source. For stooq the
-// config file's instrument list and interval describe the OANDA data and are not
-// used: --instrument is required and --interval defaults to d1.
+// resolveSourceRange resolves the options of a read from one source. For stooq and
+// alpaca the config file's instrument list and interval describe the OANDA data
+// and are not used: --instrument is required and --interval defaults to d1.
 func (a *app) resolveSourceRange(cmd *cobra.Command, f buildFlags, source string) (rangeOptions, error) {
-	if source == service.SourceStooq {
+	if source == service.SourceStooq || source == service.SourceAlpaca {
 		fl := cmd.Flags()
 		if !fl.Changed("instrument") {
-			return rangeOptions{}, errors.New("--source stooq needs --instrument")
+			return rangeOptions{}, fmt.Errorf("--source %s needs --instrument", source)
 		}
 		if !fl.Changed("interval") {
 			f.interval = "d1"
@@ -184,10 +187,19 @@ func coverageText(r service.SeriesStatus, layout string) string {
 	return fmt.Sprintf("coverage: first bar %s, last bar %s", r.FirstBar.Format(layout), r.LastBar.Format(layout))
 }
 
-// dataText describes a trade-price series in one line.
+// dataText describes a trade-price series in one line: the feed when the source
+// has more than one, and the version read when it is published as versions.
 func dataText(d service.SeriesData) string {
-	return fmt.Sprintf("%s prices in %s, adjustment %s (%s), calendar %s; snapshot %s as of %s",
-		d.PriceBasis, d.Currency, d.Adjustment, d.AdjustmentEvidence, d.Calendar, d.SnapshotFingerprint, d.SnapshotAsOf)
+	out := fmt.Sprintf("%s prices in %s, adjustment %s (%s), calendar %s", d.PriceBasis, d.Currency, d.Adjustment,
+		d.AdjustmentEvidence, d.Calendar)
+	if d.Feed != "" {
+		out += ", feed " + d.Feed
+	}
+	out += fmt.Sprintf("; snapshot %s as of %s", d.SnapshotFingerprint, d.SnapshotAsOf)
+	if d.Version != "" {
+		out += ", version " + d.Version
+	}
+	return out
 }
 
 // badReasonsText counts a month's bad records by reason, in reason order, as

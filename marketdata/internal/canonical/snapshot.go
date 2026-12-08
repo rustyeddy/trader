@@ -9,8 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"path/filepath"
-	"slices"
+	"strings"
 	"time"
 
 	"github.com/rustyeddy/trader/internal/marketdata/layout"
@@ -148,28 +147,11 @@ func readSnapshotRecord(path, fingerprint string) (SnapshotRecord, bool, error) 
 	return rec, true, nil
 }
 
-// Months returns the keys of the canonical files a series already has, in time
-// order. A series with none, or no directory, has no months.
+// Months returns the keys of the canonical files a series has at Key.Path, in
+// time order: a series with no version (Series.Months). A series with none, or no
+// directory, has no months.
 func Months(source, symbol string, interval Interval) ([]Key, error) {
-	base, err := layout.StageDir(source, layout.Canonical)
-	if err != nil {
-		return nil, fmt.Errorf("canonical: %w", err)
-	}
-	parts, _, err := Partitions(filepath.Join(base, symbol))
-	if err != nil {
-		return nil, err
-	}
-	var keys []Key
-	for _, p := range parts {
-		if p.Source != source || p.Instrument != symbol || p.Interval != string(interval) {
-			continue // another interval
-		}
-		keys = append(keys, Key{Source: source, Symbol: symbol, Interval: interval, Year: p.Year, Month: p.Month})
-	}
-	slices.SortFunc(keys, func(a, b Key) int {
-		return time.Date(a.Year, a.Month, 1, 0, 0, 0, 0, time.UTC).Compare(time.Date(b.Year, b.Month, 1, 0, 0, 0, 0, time.UTC))
-	})
-	return keys, nil
+	return Series{Source: source, Symbol: symbol, Interval: interval}.Months()
 }
 
 // Partitions lists the files under the root-relative directory dir, recursively,
@@ -196,4 +178,30 @@ func Partitions(dir string) (parts []layout.Partition, others []string, err erro
 		parts = append(parts, p)
 	}
 	return parts, others, nil
+}
+
+// ReadSnapshot returns the archived bytes of the snapshot fingerprint
+// ("sha256:<hex>") of the source's symbol and their record. The bytes must hash
+// to the fingerprint and the record must be there (ErrSnapshot otherwise); a
+// snapshot never archived is an error satisfying errors.Is(err, fs.ErrNotExist).
+func ReadSnapshot(source, symbol, fingerprint string) ([]byte, SnapshotRecord, string, error) {
+	rawPath, recPath, err := layout.Snapshot(source, symbol, strings.TrimPrefix(fingerprint, "sha256:"))
+	if err != nil {
+		return nil, SnapshotRecord{}, "", fmt.Errorf("canonical: %w", err)
+	}
+	data, err := store.Read(rawPath)
+	if err != nil {
+		return nil, SnapshotRecord{}, "", fmt.Errorf("canonical: snapshot: %w", err)
+	}
+	if got := Fingerprint(data); got != fingerprint {
+		return nil, SnapshotRecord{}, "", fmt.Errorf("%w: %s hashes to %s", ErrSnapshot, rawPath, got)
+	}
+	rec, found, err := readSnapshotRecord(recPath, fingerprint)
+	if err != nil {
+		return nil, SnapshotRecord{}, "", err
+	}
+	if !found {
+		return nil, SnapshotRecord{}, "", fmt.Errorf("%w: %s has no record", ErrSnapshot, rawPath)
+	}
+	return data, rec, rawPath, nil
 }

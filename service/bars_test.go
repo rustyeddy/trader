@@ -261,7 +261,7 @@ func TestReadBars_RefusesARequestItCannotRun(t *testing.T) {
 	storetest.Root(t)
 	good := barsReq(utc(2024, 1, 1, 0), utc(2024, 2, 1, 0))
 	tests := map[string]func(*BarsRequest){
-		"another source":          func(r *BarsRequest) { r.Source = "alpaca" },
+		"another source":          func(r *BarsRequest) { r.Source = "dukascopy" },
 		"a negative limit":        func(r *BarsRequest) { r.Limit = -1 },
 		"a limit over the max":    func(r *BarsRequest) { r.Limit = MaxBarsLimit + 1 },
 		"an empty range":          func(r *BarsRequest) { r.To = r.From },

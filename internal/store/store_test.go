@@ -114,6 +114,18 @@ func TestRemove_DeletesAFileAndAMissingOneIsNotAnError(t *testing.T) {
 	require.NoError(t, store.Remove(ctx, "d/f.csv"), "already gone")
 }
 
+func TestRemove_DeletesADirectoryWithEverythingInIt(t *testing.T) {
+	root := storetest.Root(t)
+	ctx := context.Background()
+	require.NoError(t, store.Write(ctx, "d/v/2024/01/f.csv", []byte("x")))
+	require.NoError(t, store.Write(ctx, "d/keep.csv", []byte("y")))
+
+	require.NoError(t, store.Remove(ctx, "d/v"))
+
+	assert.NoDirExists(t, filepath.Join(root, "d", "v"))
+	assert.FileExists(t, filepath.Join(root, "d", "keep.csv"), "the parent and its other files stay")
+}
+
 func TestRemove_RefusesAnEscapingPathAndHonoursCancellation(t *testing.T) {
 	storetest.Root(t)
 	require.NoError(t, store.Write(context.Background(), "f.csv", []byte("x")))

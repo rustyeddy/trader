@@ -19,9 +19,10 @@ go run ./cmd/trader   # or run without building
 | Command | What it does |
 |---|---|
 | `trader` | Backtests the six EMAX scenarios in `testdata/emax` and prints a summary of each. Deterministic: the output is the same every run. |
-| `trader data download` | Downloads OANDA bid/ask candles into the raw store. Needs a token and the network. With `--source stooq`, optionally refreshes the SPY and QQQ daily history from Stooq as a new snapshot; no token. |
-| `trader data build` | Builds canonical bars from the raw store, or SPY and QQQ daily bars from a Stooq file. Needs no token and makes no network call. |
-| `trader data status` | Shows which canonical months a range can load (loaded, bad, missing, stale) without changing anything, from OANDA or (`--source stooq`) Stooq. Needs no token and makes no network call. |
+| `trader data download` | Downloads OANDA bid/ask candles into the raw store. Needs a token and the network. With `--source stooq`, optionally refreshes the SPY and QQQ daily history from Stooq as a new snapshot; no token. With `--source alpaca`, downloads SPY daily bars from Alpaca's SIP feed into the raw store; needs Alpaca's keys. |
+| `trader data build` | Builds canonical bars from the raw store, SPY and QQQ daily bars from a Stooq file, or SPY daily bars from the Alpaca SIP raw months. Needs no token and makes no network call. |
+| `trader data rebuild` | Rebuilds a Stooq or Alpaca series from the archived input it was built from, as a new version, after an upgrade made it stale. Needs no token and makes no network call. |
+| `trader data status` | Shows which canonical months a range can load (loaded, bad, missing, stale) without changing anything, from OANDA, Stooq (`--source stooq`) or Alpaca (`--source alpaca`). Needs no token and makes no network call. |
 | `trader data summary` | Counts the market data the data root holds, one row per source and interval: current, behind, needs attention, raw only, unknown. Needs no instrument, range, token or network. |
 | `trader backtest` | Backtests canonical bars from the data store: EMAX on each instrument, one shared account. Needs no token and makes no network call. |
 
@@ -122,11 +123,18 @@ One request per symbol, no token, and the whole history each time (Stooq rewrite
 past prices on every ex-dividend date). Each download is archived as received, with
 its URL and retrieval time, and built as a new snapshot; nothing is published unless
 the whole download is good (no bad records, every month on disk comparable, no bar
-removed and no new missing session), and the months are published as one change, so a
-failed refresh leaves the last good series in place and exits non-zero. It prints the new and previous snapshots, the bars that changed,
+removed and no new missing session), and the series is published as one new version,
+switched in atomically, so a failed refresh leaves the last good series in place and
+exits non-zero. It prints the new and previous snapshots, the bars that changed,
 were added or were removed, and whether the series is now current. Without
 `--instrument` both symbols are refreshed. See
 [Stooq daily bars](stooq-daily.md#refresh).
+
+`--source alpaca --instrument SPY` downloads SPY's whole daily history from Alpaca's
+consolidated (SIP) feed, adjusted for splits and dividends, into raw monthly files
+that name the feed and adjustment, beside the IEX files, which it never touches. The
+keys come only from `TRADER_ALPACA_KEY_ID` and `TRADER_ALPACA_SECRET_KEY`. See
+[Alpaca SIP daily bars](alpaca-daily.md).
 
 ### trader data build
 
@@ -157,6 +165,35 @@ missing raw N, failed N; good bars N, bad records N`.
 
 `--source stooq` builds SPY or QQQ daily trade bars from a Stooq file instead, with its own
 options and no date range: see [Stooq daily bars](stooq-daily.md).
+
+`--source alpaca --instrument SPY` builds SPY daily trade bars from the raw SIP months
+and publishes the whole series at once, or nothing: see
+[Alpaca SIP daily bars](alpaca-daily.md).
+
+### trader data rebuild
+
+```sh
+trader data rebuild --data-root /srv/data --source stooq --instrument SPY --snapshot sha256:54b64bba890d89495bc2108824ba378a3f7f92349d5021595499bbc47696ee6b
+```
+
+Rebuilds one published Stooq or Alpaca series (d1) from the archived input it was built
+from, under this binary's builder, calendar and availability policy, and publishes it as a
+new version, keeping the previous one (ADR-098). Use it after an upgrade makes a series
+stale: a new calendar or availability policy makes the published months unreadable, and a
+strict refresh (`data download --source stooq`, `data build --source alpaca`) refuses to
+compare with them and stays refused.
+
+`--snapshot` pins the input: an archived snapshot under `<source>/snapshots/<SYM>/` that
+every month of the published series records: the version's `manifest.json`, or the
+`snapshot_fingerprint` in the `# meta` line of any month's file (a stale month no longer
+loads, so `data status` cannot print it; a rebuild that names another archived snapshot says which
+one the series records). Its bytes are verified against the fingerprint. Nothing is
+published, and the series is left as it was, when the snapshot was never archived, the
+series was built from another snapshot or there is none, or the rebuilt series has a bad
+record or lacks a bar of a month that can still be read. Months that can no longer be read
+are counted (`months not compared (unreadable) N`). Output: one line per month, the
+snapshot, the comparison, `version <id>, replacing <id>, which is kept`, then a total.
+No network and no token.
 
 ### trader data status
 
@@ -210,35 +247,41 @@ shows the bounds of the bars read from its usable months (loaded, and bad ones w
 
 `status` does not compare a file with the raw it was built from.
 
-#### Stooq daily bars
+#### Stooq and Alpaca daily bars
 
 ```sh
 trader data status --source stooq --instrument SPY --from 2005-02-01 --to 2026-09-11
 trader data audit  --source stooq --instrument SPY,QQQ --from 2005-02-01 --to 2026-09-11 --format json
+trader data status --source alpaca --instrument SPY --from 2016-01-01 --to 2026-12-05
 ```
 
 `--source` (default `oanda`) chooses whose canonical bars `status` and `audit` read.
 `--source stooq` reads the SPY and QQQ daily trade bars built by `trader data build
---source stooq` ([Stooq daily bars](stooq-daily.md)). `--instrument` is required,
+--source stooq` ([Stooq daily bars](stooq-daily.md)), and `--source alpaca` the SPY
+daily trade bars built by `trader data build --source alpaca` ([Alpaca SIP daily
+bars](alpaca-daily.md)). For either, `--instrument` is required,
 `--interval` defaults to `d1`, and the config file's instrument list and interval
 (which describe the OANDA data) are not used.
 
-A Stooq series is judged on the US equity session calendar, not the FX calendar:
+A Stooq or Alpaca series is judged on the US equity session calendar, not the FX calendar:
 weekends and exchange holidays are closures and are not reported, and a missing
 session is an `unexplained` gap. A duplicate date, an incomplete row or a row dated on
 a closed day is a bad record of its month, counted by reason. Each instrument also
 gets a line that says what the data is, from its files:
 
 ```
-SPY: data: trade prices in USD, adjustment total-return (observed), calendar us-equity-calendar-v3; snapshot sha256:54b6... as of 2026-09-10
+SPY: data: trade prices in USD, adjustment total-return (observed), calendar us-equity-calendar-v3; snapshot sha256:54b6... as of 2026-09-10, version 20261207T170252.303206874Z-54b64bba890d
+SPY: data: trade prices in USD, adjustment total-return (documented), calendar us-equity-calendar-v3, feed sip; snapshot sha256:... as of 2026-12-07, version ...
 ```
 
 that is, trade-price bars, split- and dividend-adjusted (`total-return`, established
-by observation, ADR-073), and the snapshot the whole series was built from: its
-fingerprint and the date it was obtained (ADR-095). In JSON it is the instrument's
-`data` object (`price_basis`, `currency`, `volume_unit`, `adjustment`,
+by observation for Stooq, ADR-073, documented by Alpaca, ADR-098), the feed for
+Alpaca (`sip`), the snapshot the whole series was built from: its fingerprint and the
+date it was obtained (ADR-095), and the published version that was read (ADR-098;
+absent for a Stooq series not rebuilt since versions). In JSON it is the
+instrument's `data` object (`price_basis`, `currency`, `volume_unit`, `adjustment`,
 `adjustment_evidence`, `availability_policy`, `calendar`, `snapshot_fingerprint`,
-`snapshot_as_of`); an OANDA series has none.
+`snapshot_as_of`, and `feed` and `version` when they apply); an OANDA series has none.
 
 The ends of the range are judged as for OANDA: a month the range touches with no file
 is `missing`. The coverage line shows where the series actually ends.
@@ -316,7 +359,7 @@ prints one row per source and interval, sorted by source and then by interval
 
 ```
 Source     Interval  Instruments  Current  Behind  Needs attention  Raw only  Unknown
-alpaca     d1        15           0        0       0                15        0
+alpaca     d1        15           1        0       0                14        0
 dukascopy  -         10           0        0       0                10        0
 oanda      m1        24           0        0       0                24        0
 oanda      h1        26           0        26      0                0         0
@@ -349,9 +392,9 @@ and are not counted. Each series counts once, in exactly one column:
 
 The latest expected bar follows the calendar of the files' schema: the FX calendar
 for OANDA quote data (the weekly close, the year-end holidays and the reviewed known
-provider holes) and the US equity calendar for Stooq trade data. A bar is expected
-once its availability policy makes it available (`scheduled-close-v1`,
-`us-equity-close-v2`), so a bar still forming and a market closure never count as
+provider holes) and the US equity calendar for Stooq and Alpaca trade data. A bar is
+expected once its availability policy makes it available (`scheduled-close-v1`,
+`us-equity-close-v2`, or `us-equity-overnight-v1` for Alpaca: 04:15 New York the next day), so a bar still forming and a market closure never count as
 missing. No extra provider delay is modeled: a series one bar old is Behind until it
 is downloaded and built.
 
@@ -379,13 +422,14 @@ series (`unexplained`, or a year-end `closure`; weekends are not reported) and t
 cross-check of each canonical month against its raw (what `trader data verify`
 does), with the instrument's coverage as `status` shows it (`  coverage: first bar
 <open>, last bar <open>` or `  coverage: none`; JSON `first_bar`, `last_bar`).
-`--source stooq` audits a Stooq series as `status` reads it (see [Stooq daily
-bars](#stooq-daily-bars)), with its `data` line: a Stooq series has no raw
-partitions, so there is no raw cross-check, and the report says so (`note: no raw
-cross-check: ...`; JSON `raw_skipped`). The command exits non-zero when the data is not sound: a stale month, a bad
+`--source stooq` and `--source alpaca` audit such a series as `status` reads it (see
+[Stooq and Alpaca daily bars](#stooq-and-alpaca-daily-bars)), with its `data` line:
+the series is built from one snapshot, not raw partition by partition, so there is no
+raw cross-check, and the report says so (`note: no raw cross-check: ...`; JSON
+`raw_skipped`). The command exits non-zero when the data is not sound: a stale month, a bad
 or missing month or an unexplained gap (unless `--allow-bad` / `--allow-missing`
-accept them, as for `status`), a Stooq series with no bar in a range that expects a
-trading session already available (`  not loadable: no bars, but the range expects
+accept them, as for `status`), a Stooq or Alpaca series with no bar in a range that
+expects a trading session already available under its availability policy (`  not loadable: no bars, but the range expects
 the session opening <open>`; unless `--allow-missing`; a range of only weekends and
 exchange holidays expects none, and its coverage stays `none`), or a file that
 disagrees with its raw. `--sample N`

@@ -191,3 +191,28 @@ func TestSnapshot_PathsAndRefusals(t *testing.T) {
 		assert.ErrorIs(t, err, layout.ErrInvalidComponent, "%q", bad)
 	}
 }
+
+func TestVariantPath_SitsBesideThePartitionAndIsNotOne(t *testing.T) {
+	p := layout.Partition{Source: "alpaca", Stage: layout.Raw, Instrument: "SPY", Year: 2024, Month: time.March, Interval: "d1"}
+
+	got, err := p.VariantPath("sip-all")
+
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join("alpaca", "raw", "SPY", "2024", "03", "SPY-2024-03-d1-sip-all.csv"), got)
+	_, err = layout.Parse(got)
+	assert.ErrorIs(t, err, layout.ErrNotPartitionPath, "the stage's partitions stay the plain files")
+	plain, err := p.Path()
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Dir(plain), filepath.Dir(got))
+}
+
+func TestVariantPath_Refusals(t *testing.T) {
+	p := layout.Partition{Source: "alpaca", Stage: layout.Raw, Instrument: "SPY", Year: 2024, Month: time.March, Interval: "d1"}
+	for _, v := range []string{"", "SIP", "sip_all", "-sip", "sip-", "sip--all", "sip/all", "sip.all"} {
+		_, err := p.VariantPath(v)
+		assert.ErrorIs(t, err, layout.ErrInvalidComponent, v)
+	}
+	p.Instrument = "../x"
+	_, err := p.VariantPath("sip")
+	assert.ErrorIs(t, err, layout.ErrInvalidComponent, "the partition is checked too")
+}

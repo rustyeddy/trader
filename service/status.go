@@ -22,6 +22,12 @@ type SeriesData struct {
 	// built from and the date it was obtained.
 	SnapshotFingerprint string `json:"snapshot_fingerprint"`
 	SnapshotAsOf        string `json:"snapshot_as_of"`
+	// Feed is the provider's data feed ("sip" for alpaca); absent for a source
+	// with one feed.
+	Feed string `json:"feed,omitempty"`
+	// Version is the published version that was read (ADR-098); absent for a
+	// series read where it was before versions.
+	Version string `json:"version,omitempty"`
 }
 
 // SeriesStatus is what one instrument's load came to, for a report.
@@ -141,5 +147,5 @@ func seriesData(d *DataInfo) *SeriesData {
 	}
 	return &SeriesData{PriceBasis: d.PriceBasis, Currency: d.Currency, VolumeUnit: d.VolumeUnit, Adjustment: d.Adjustment,
 		AdjustmentEvidence: d.AdjustmentEvidence, AvailabilityPolicy: d.AvailabilityPolicy, Calendar: d.Calendar,
-		SnapshotFingerprint: d.SnapshotFingerprint, SnapshotAsOf: d.SnapshotAsOf}
+		SnapshotFingerprint: d.SnapshotFingerprint, SnapshotAsOf: d.SnapshotAsOf, Feed: d.Feed, Version: d.Version}
 }

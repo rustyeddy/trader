@@ -42,8 +42,8 @@ const (
 )
 
 // TradeMeta is what a canonical-trade-v1 file records about its data beyond the
-// build. Every field is required; the builder sets them and a reader never infers
-// one. It is comparable, and all of it is part of Meta.SameBuild.
+// build. Every field but Feed is required; the builder sets them and a reader
+// never infers one. It is comparable, and all of it is part of Meta.SameBuild.
 type TradeMeta struct {
 	// PriceBasis is PriceBasisTrade.
 	PriceBasis string
@@ -64,6 +64,10 @@ type TradeMeta struct {
 	// Calendar names the date table the bar times come from, such as
 	// CalendarUSEquityV3.
 	Calendar string
+	// Feed names the provider's data feed the prices come from, such as "sip"
+	// (Alpaca's consolidated feed), for a source that offers more than one. It is
+	// empty for a source with a single feed (stooq), and then not written.
+	Feed string
 }
 
 // validFingerprint reports whether s is "sha256:" and 64 lower-case hex digits.
@@ -81,8 +85,8 @@ func (f File) checkTradeMeta() error {
 	if f.Key.Interval != D1 {
 		return bad("only d1 is supported, not %q", string(f.Key.Interval))
 	}
-	if f.Meta.AvailabilityPolicy != PolicyUSEquityCloseV2 {
-		return bad("availability policy %q, want %s", f.Meta.AvailabilityPolicy, PolicyUSEquityCloseV2)
+	if p := f.Meta.AvailabilityPolicy; p != PolicyUSEquityCloseV2 && p != PolicyUSEquityOvernightV1 {
+		return bad("availability policy %q, want %s or %s", p, PolicyUSEquityCloseV2, PolicyUSEquityOvernightV1)
 	}
 	if m.Calendar != CalendarUSEquityV3 {
 		return bad("calendar %q, want %s", m.Calendar, CalendarUSEquityV3)
@@ -112,6 +116,9 @@ func (f File) checkTradeMeta() error {
 	if _, err := time.Parse(time.DateOnly, m.SnapshotAsOf); err != nil {
 		return bad("snapshot as-of %q is not a YYYY-MM-DD date", m.SnapshotAsOf)
 	}
+	if strings.Trim(m.Feed, "abcdefghijklmnopqrstuvwxyz0123456789") != "" {
+		return bad("feed %q is not lower-case letters and digits", m.Feed)
+	}
 	return nil
 }
 
@@ -126,9 +133,13 @@ func (f File) checkTradeBar(b marketdata.Bar) error {
 	if err != nil {
 		return fmt.Errorf("%w: bar %s: %w", ErrMalformedData, at, err)
 	}
-	if !b.AvailableAt.Equal(s.Available) {
+	available, err := TradeAvailable(f.Meta.AvailabilityPolicy, s)
+	if err != nil {
+		return err
+	}
+	if !b.AvailableAt.Equal(available) {
 		return fmt.Errorf("%w: bar %s is available at %s, but %s gives %s", ErrMalformedData, at,
-			b.AvailableAt.UTC().Format(time.RFC3339), PolicyUSEquityCloseV2, s.Available.Format(time.RFC3339))
+			b.AvailableAt.UTC().Format(time.RFC3339), f.Meta.AvailabilityPolicy, available.Format(time.RFC3339))
 	}
 	return nil
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/rustyeddy/trader/marketdata"
@@ -41,6 +42,11 @@ type seriesProfile struct {
 	currency   string
 	adjustment canonical.Adjustment
 	evidence   canonical.Evidence
+	// feed is the provider's data feed, for a source that has more than one; a
+	// snapshot must declare the same.
+	feed string
+	// policy is the availability policy of the series' bars.
+	policy string
 }
 
 // seriesID names a series BuildSeries supports.
@@ -48,13 +54,23 @@ type seriesID struct{ source, instrument, interval string }
 
 // profiles lists the supported series (ADR-095). Stooq's daily history is
 // dividend-adjusted, as observed by comparison with unadjusted-for-dividends
-// prices of each symbol (ADR-073, #728, #740).
+// prices of each symbol (ADR-073, #728, #740). Alpaca's is requested from its
+// consolidated (SIP) feed with adjustment=all, which Alpaca documents as split
+// and dividend adjusted (ADR-098, #793).
 var profiles = map[seriesID]seriesProfile{
-	{"stooq", "QQQ", "d1"}: stooqTotalReturn,
-	{"stooq", "SPY", "d1"}: stooqTotalReturn,
+	{"stooq", "QQQ", "d1"}:  stooqTotalReturn,
+	{"stooq", "SPY", "d1"}:  stooqTotalReturn,
+	{"alpaca", "SPY", "d1"}: alpacaSIPTotalReturn,
 }
 
-var stooqTotalReturn = seriesProfile{currency: "USD", adjustment: canonical.AdjustmentTotalReturn, evidence: canonical.EvidenceObserved}
+var (
+	stooqTotalReturn = seriesProfile{currency: "USD", adjustment: canonical.AdjustmentTotalReturn,
+		evidence: canonical.EvidenceObserved, policy: canonical.PolicyUSEquityCloseV2}
+	// Alpaca's SIP feed has an overnight session since 2026-12-06, so its bar is
+	// taken as final at 04:15 New York the next day (canonical.PolicyUSEquityOvernightV1).
+	alpacaSIPTotalReturn = seriesProfile{currency: "USD", adjustment: canonical.AdjustmentTotalReturn,
+		evidence: canonical.EvidenceDocumented, feed: "sip", policy: canonical.PolicyUSEquityOvernightV1}
+)
 
 // SupportsSeries reports whether BuildSeries has the market rules of a series.
 func SupportsSeries(source, instrument, interval string) bool {
@@ -91,6 +107,10 @@ type Snapshot struct {
 	// URL and RetrievedAt say where and when the bytes were downloaded; they are
 	// empty for a file the operator supplied. Like AsOf, they are recorded the
 	// first time the bytes are archived.
+	// Feed is the provider's data feed that Data declares, for a source that has
+	// more than one ("sip" for alpaca); it must be the series' feed. Empty for
+	// stooq.
+	Feed        string
 	URL         string
 	RetrievedAt time.Time
 	// Partitions are the provider's reading of Data: one per month, in month
@@ -102,6 +122,16 @@ type Snapshot struct {
 	// gap); any other is archived and ErrNotPublished, and the series on disk
 	// stays as it was.
 	Strict bool
+	// Rebuild rebuilds the published series from the archived input it was
+	// built from, under the builder, calendar and policies in force: the way to
+	// republish a series after an upgrade has made its months unreadable, which a
+	// Strict build refuses to compare with. Data must be an archived snapshot
+	// (ArchivedSnapshot), every month of the series on disk must record that
+	// same snapshot (canonical.Series.RecordedSnapshots), and the rebuilt series
+	// must have no bad record and keep every bar of the months that can still be
+	// read; otherwise it is ErrNotPublished and the series stays as it was. It is
+	// published as a new version, keeping the previous one. Not with Strict.
+	Rebuild bool
 }
 
 // Changes compares a snapshot's bars with the bars on disk it replaces, by the
@@ -159,10 +189,15 @@ type SeriesBuild struct {
 	Changes Changes
 	// LastBar is when the snapshot's latest bar opens; zero when it has none.
 	LastBar time.Time
-	// Months are the partitions published, in order. After a failed publication
-	// the months written are put back, so Months is empty, unless putting one
-	// back failed too: Months then lists the months left from this snapshot.
+	// Months are the partitions of the version current after the build, in
+	// order, with what each came to against the version before. Empty when
+	// nothing was published.
 	Months []Result
+	// Version is the series' version after the build and PreviousVersion the one
+	// before (canonical.PublishVersion); empty for none. They are equal when the
+	// snapshot was already the current version, and empty when nothing was
+	// published.
+	Version, PreviousVersion string
 }
 
 // BuildSeries converts one snapshot of a trade-price daily series to
@@ -178,13 +213,16 @@ type SeriesBuild struct {
 //
 // Everything is converted and checked before anything is written. Then the bytes
 // are archived with their record (never overwritten), and the months are
-// published as one change (canonical.PublishSeries), leaving alone those already
-// built from the same input: if a month fails, the months already written are put
-// back, so the previous series stays readable. A snapshot that lacks a month the
-// series has on disk is refused (ErrSnapshotConflict) and nothing is written.
-// Before publishing, the bars are compared with those on disk
-// (SeriesBuild.Changes), and a Strict build stops there when the snapshot is not
-// one to publish. builtAt is provenance only.
+// published as a new version of the series (canonical.PublishVersion): written
+// whole beside the version readers use, then switched in by one atomic rename of
+// the series' pointer, so a reader sees the old version or the new one, never a
+// mix, and a failure or an exit part way leaves the old one current. When every
+// month is already the current version's, from the same build, nothing is
+// written. A snapshot that lacks a month the series has is refused
+// (ErrSnapshotConflict) and nothing is written. Before publishing, the bars are
+// compared with the current version's (SeriesBuild.Changes), and a Strict build
+// stops there when the snapshot is not one to publish. builtAt is provenance and
+// names the version.
 func BuildSeries(ctx context.Context, s Snapshot, builtAt time.Time) (SeriesBuild, error) {
 	if err := ctx.Err(); err != nil {
 		return SeriesBuild{}, err
@@ -199,9 +237,12 @@ func BuildSeries(ctx context.Context, s Snapshot, builtAt time.Time) (SeriesBuil
 		return SeriesBuild{}, err
 	}
 	if !archived {
+		if s.Rebuild {
+			return SeriesBuild{Fingerprint: fingerprint}, fmt.Errorf("%w: %s is not an archived snapshot; a rebuild takes only the input a series was built from", ErrNotPublished, fingerprint)
+		}
 		asOf = s.AsOf
 	}
-	files, last, err := convertSeries(ctx, id, s.Partitions)
+	files, last, err := convertSeries(ctx, id, profile.policy, s.Partitions)
 	if err != nil {
 		return SeriesBuild{}, err
 	}
@@ -215,7 +256,7 @@ func BuildSeries(ctx context.Context, s Snapshot, builtAt time.Time) (SeriesBuil
 	meta := canonical.TradeMeta{
 		PriceBasis: canonical.PriceBasisTrade, Currency: profile.currency, VolumeUnit: canonical.VolumeShares,
 		Adjustment: profile.adjustment, AdjustmentEvidence: profile.evidence,
-		SnapshotFingerprint: fingerprint, SnapshotAsOf: asOf, Calendar: canonical.CalendarUSEquityV3,
+		SnapshotFingerprint: fingerprint, SnapshotAsOf: asOf, Calendar: canonical.CalendarUSEquityV3, Feed: profile.feed,
 	}
 	for i := range files {
 		trade := meta
@@ -224,9 +265,20 @@ func BuildSeries(ctx context.Context, s Snapshot, builtAt time.Time) (SeriesBuil
 			return SeriesBuild{}, err
 		}
 	}
-	previous, changes, err := compareOnDisk(ctx, id, files)
+	// The series is resolved once: compared, and replaced only if it is still the
+	// current version when the new one is switched in.
+	from, err := canonical.Current(id.source, id.instrument, canonical.Interval(id.interval))
 	if err != nil {
 		return SeriesBuild{}, err
+	}
+	previous, changes, err := compareOnDisk(ctx, from, files)
+	if err != nil {
+		return SeriesBuild{}, err
+	}
+	if s.Rebuild {
+		if err := rebuildRefusal(from, fingerprint, files, changes); err != nil {
+			return SeriesBuild{Fingerprint: fingerprint, AsOf: asOf, Previous: previous, Changes: changes, LastBar: lastBar(files)}, err
+		}
 	}
 
 	rec := canonical.SnapshotRecord{AsOf: asOf, File: s.File, Member: s.Member, ArchiveSHA256: s.ArchiveSHA256, URL: s.URL}
@@ -257,22 +309,18 @@ func BuildSeries(ctx context.Context, s Snapshot, builtAt time.Time) (SeriesBuil
 			return out, fmt.Errorf("%w: it leaves %d sessions missing that the series on disk does not lack", ErrNotPublished, changes.NewGaps)
 		}
 	}
-	outcomes, err := canonical.PublishSeries(ctx, files)
-	for i, outcome := range outcomes {
-		if outcome == "" {
-			continue
-		}
-		f := files[i]
-		rel, perr := f.Key.Path()
-		if perr != nil {
-			return out, perr
-		}
+	pub, err := canonical.PublishVersion(ctx, from, files, fingerprint, builtAt)
+	if err != nil {
+		return out, err
+	}
+	out.Version, out.PreviousVersion = pub.Version, pub.Previous
+	for i, f := range files {
 		out.Months = append(out.Months, Result{
 			Source: id.source, Instrument: id.instrument, Interval: id.interval, Year: f.Key.Year, Month: f.Key.Month,
-			Path: rel, Action: Action(outcome), Good: len(f.Bars), Bad: len(f.Bad),
+			Path: pub.Paths[i], Action: Action(pub.Outcomes[i]), Good: len(f.Bars), Bad: len(f.Bad),
 		})
 	}
-	return out, err
+	return out, nil
 }
 
 // checkSnapshot holds the shape rules of a Snapshot and finds its profile.
@@ -281,11 +329,18 @@ func checkSnapshot(s Snapshot) (seriesID, seriesProfile, error) {
 	if len(s.Data) == 0 || len(s.Partitions) == 0 {
 		return none, seriesProfile{}, fmt.Errorf("%w: a snapshot needs its bytes and its partitions", ErrInvalidRequest)
 	}
+	if s.Rebuild && s.Strict {
+		return none, seriesProfile{}, fmt.Errorf("%w: a rebuild has its own checks; it is not also Strict", ErrInvalidRequest)
+	}
 	first := s.Partitions[0]
 	id := seriesID{first.Source, first.Instrument, first.Interval}
 	profile, ok := profiles[id]
 	if !ok {
 		return none, seriesProfile{}, fmt.Errorf("%w: %s %s %s", ErrUnsupportedSeries, id.source, id.instrument, id.interval)
+	}
+	if s.Feed != profile.feed {
+		return none, seriesProfile{}, fmt.Errorf("%w: %s %s %s is feed %q, the snapshot declares %q", ErrUnsupportedSeries,
+			id.source, id.instrument, id.interval, profile.feed, s.Feed)
 	}
 	var prev time.Time
 	for _, p := range s.Partitions {
@@ -307,7 +362,7 @@ func checkSnapshot(s Snapshot) (seriesID, seriesProfile, error) {
 // convertSeries classifies every row, in raw-file order across the months, and
 // returns one file per partition (without TradeMeta and build time) and the
 // latest date of any row.
-func convertSeries(ctx context.Context, id seriesID, partitions []marketdata.SourcePartition) ([]canonical.File, time.Time, error) {
+func convertSeries(ctx context.Context, id seriesID, policy string, partitions []marketdata.SourcePartition) ([]canonical.File, time.Time, error) {
 	type placed struct {
 		row   marketdata.SourceRow
 		month int // index into files
@@ -318,7 +373,7 @@ func convertSeries(ctx context.Context, id seriesID, partitions []marketdata.Sou
 		files[i] = canonical.File{
 			Key: canonical.Key{Source: id.source, Symbol: id.instrument, Interval: canonical.Interval(id.interval), Year: p.Year, Month: p.Month},
 			Meta: canonical.Meta{RawFingerprint: p.Fingerprint, BuilderVersion: TradeBuilderVersion,
-				ValidatorVersion: TradeValidatorVersion, AvailabilityPolicy: canonical.PolicyUSEquityCloseV2},
+				ValidatorVersion: TradeValidatorVersion, AvailabilityPolicy: policy},
 		}
 		for _, r := range p.Rows {
 			rows = append(rows, placed{r, i})
@@ -341,7 +396,7 @@ func convertSeries(ctx context.Context, id seriesID, partitions []marketdata.Sou
 			return nil, time.Time{}, fmt.Errorf("%w: row %d is dated %s, not a day of %04d-%02d", marketdata.ErrInvalidSource,
 				r.row.Row, date.Format(time.RFC3339), f.Key.Year, int(f.Key.Month))
 		}
-		bar, reason, err := classifyTrade(id.instrument, r.row, date)
+		bar, reason, err := classifyTrade(id.instrument, policy, r.row, date)
 		if err != nil {
 			return nil, time.Time{}, fmt.Errorf("row %d: %w", r.row.Row, err)
 		}
@@ -370,7 +425,7 @@ func convertSeries(ctx context.Context, id seriesID, partitions []marketdata.Sou
 // classifyTrade decides one row on its own merits: a finished bar and no reason,
 // or the first reason that applies (incomplete, non-session, invalid). A date the
 // calendar does not cover is an error.
-func classifyTrade(symbol string, r marketdata.SourceRow, date time.Time) (marketdata.Bar, canonical.Reason, error) {
+func classifyTrade(symbol, policy string, r marketdata.SourceRow, date time.Time) (marketdata.Bar, canonical.Reason, error) {
 	session, err := canonical.USEquitySession(date.Year(), date.Month(), date.Day())
 	switch {
 	case errors.Is(err, canonical.ErrNonSession):
@@ -383,20 +438,24 @@ func classifyTrade(symbol string, r marketdata.SourceRow, date time.Time) (marke
 	case !r.Complete:
 		return marketdata.Bar{}, canonical.ReasonIncomplete, nil
 	}
+	available, err := canonical.TradeAvailable(policy, session)
+	if err != nil {
+		return marketdata.Bar{}, "", err
+	}
 	b := r.Bar
-	b.Instrument, b.Time, b.AvailableAt = symbol, session.Open, session.Available
+	b.Instrument, b.Time, b.AvailableAt = symbol, session.Open, available
 	if r.Unrepresentable || !b.Bid.IsZero() || !b.Ask.IsZero() || !b.Mid.IsZero() || b.Trade.IsZero() || b.Validate() != nil {
 		return marketdata.Bar{}, canonical.ReasonInvalid, nil
 	}
 	return b, "", nil
 }
 
-// compareOnDisk refuses a snapshot that leaves out a month the series has on disk
-// (those files would stay behind from another snapshot), and compares the
+// compareOnDisk refuses a snapshot that leaves out a month the series has (the
+// new version would silently drop it), and compares the
 // snapshot's bars, and the sessions missing between them, with those on disk.
 // previous is the snapshot of the latest month on disk that could be read.
-func compareOnDisk(ctx context.Context, id seriesID, files []canonical.File) (previous string, c Changes, err error) {
-	existing, err := canonical.Months(id.source, id.instrument, canonical.Interval(id.interval))
+func compareOnDisk(ctx context.Context, from canonical.Series, files []canonical.File) (previous string, c Changes, err error) {
+	existing, err := from.Months()
 	if err != nil {
 		return "", Changes{}, err
 	}
@@ -411,7 +470,7 @@ func compareOnDisk(ctx context.Context, id seriesID, files []canonical.File) (pr
 	}
 	old := map[int64]marketdata.Bar{}
 	for _, k := range existing {
-		f, err := canonical.Read(ctx, k)
+		f, err := from.Read(ctx, k)
 		if err := ctx.Err(); err != nil {
 			return "", Changes{}, err
 		}
@@ -480,4 +539,43 @@ func lastBar(files []canonical.File) time.Time {
 		}
 	}
 	return last
+}
+
+// rebuildRefusal is ErrNotPublished, with the reason, when a Rebuild of archived
+// bytes must not publish files: the series on disk is not one
+// built from them (or there is none), or the rebuilt months have a bad record or
+// lack a bar of a month on disk that can still be read. nil means publish.
+func rebuildRefusal(from canonical.Series, fingerprint string, files []canonical.File, c Changes) error {
+	recorded, err := from.RecordedSnapshots()
+	if err != nil {
+		return fmt.Errorf("%w: the series on disk does not say what it was built from: %s", ErrNotPublished, firstLine(err))
+	}
+	switch {
+	case len(recorded) == 0:
+		return fmt.Errorf("%w: there is no published series to rebuild; build it", ErrNotPublished)
+	case len(recorded) > 1 || recorded[0] != fingerprint:
+		return fmt.Errorf("%w: the series on disk was built from %s, not %s", ErrNotPublished, strings.Join(recorded, " and "), fingerprint)
+	}
+	bad := 0
+	for _, f := range files {
+		bad += len(f.Bad)
+	}
+	switch {
+	case bad > 0:
+		return fmt.Errorf("%w: it has %d bad records", ErrNotPublished, bad)
+	case c.Removed > 0:
+		return fmt.Errorf("%w: it lacks %d bars the series on disk has", ErrNotPublished, c.Removed)
+	}
+	return nil
+}
+
+// ArchivedSnapshot returns the bytes of the archived snapshot fingerprint
+// ("sha256:<hex>") of a source's instrument, verified against the fingerprint,
+// and where they are, relative to the data root: the pinned input of a Rebuild.
+func ArchivedSnapshot(source, instrument, fingerprint string) ([]byte, string, error) {
+	if !strings.HasPrefix(fingerprint, "sha256:") {
+		fingerprint = "sha256:" + fingerprint
+	}
+	data, _, path, err := canonical.ReadSnapshot(source, instrument, fingerprint)
+	return data, path, err
 }

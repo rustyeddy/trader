@@ -16,6 +16,8 @@ marketdata/                public model: Bar, OHLC, MidOf, SourcePartition
   service/                 domain service: Build (classify, availability, publish)
   internal/canonical/      canonical-v2 files, availability rule (private)
 provider/oanda/            OANDA: raw store, REST client, raw-to-source mapping
+provider/stooq/            Stooq: daily file reader (no network)
+provider/alpaca/           Alpaca: SIP daily bars client, raw monthly files, raw-to-source mapping
 internal/store/              the only data-file I/O (internal: not importable from outside the module); storetest for tests
 internal/marketdata/layout/  the one data path resolver
 internal/logging/          structured logging on log/slog
@@ -108,8 +110,9 @@ build:     raw partition --ReadSourcePartition--> marketdata.SourcePartition
   records, an unreadable month on disk, fewer bars than the series on disk or a new
   missing session is not published. `BuildSeries` compares the new bars, and the
   sessions missing between them, with those on disk (`Changes`) before publishing,
-  publishes the months with `canonical.PublishSeries` (staged, and put back if a month
-  fails), and the series is judged afterwards with `InventorySeries`. Tests inject a `DailyFetcher` or
+  publishes the series as a new version with `canonical.PublishVersion` (see
+  [Trade-series versions](#trade-series-versions)), and the series is judged afterwards
+  with `InventorySeries`. Tests inject a `DailyFetcher` or
   an `httptest` server.
 - `rest` (`trader serve`, [REST API](rest-api.md)) is the HTTP transport: it normalizes
   the query parameters, calls `service.ReadBars` and writes JSON; reading, paging, the
@@ -143,6 +146,53 @@ build:     raw partition --ReadSourcePartition--> marketdata.SourcePartition
   (`runSeries`) validates it itself.
 - `Bar.Instrument` names a bar. Readers set it from the file's key; it is never a
   column of a row.
+- Alpaca SIP daily bars (ADR-098, [alpaca-daily.md](alpaca-daily.md)):
+  `service.DownloadAlpaca` builds `alpaca.Client` (`feed=sip`,
+  `adjustment=split,dividend`, the request `end` `alpaca.FinalAfter`, 28h15m, before the retrieval, which a test holds
+  equal to the `us-equity-overnight-v1` availability) and
+  `alpaca.WriteRaw` rewrites every raw month of the download
+  (`layout.VariantPath`: `-d1-sip-split-dividend.csv`, beside the IEX partitions).
+  `service.BuildAlpaca` joins them (`alpaca.ReadRaw`), parses them as one download
+  (`alpaca.Parse`) and calls `marketdata/service.BuildSeries` with `Strict`, which
+  refuses bad records, an unreadable month on disk, lost bars and new gaps
+  (`ErrNotPublished`) and publishes the whole series as a new version with
+  `canonical.PublishVersion`, as for Stooq. The availability policy comes from the
+  series' profile (`us-equity-overnight-v1` for Alpaca, `canonical.TradeAvailable`).
+
+### Trade-series versions
+
+Every trade-price series (Stooq and Alpaca; ADR-098) is published as immutable
+versions behind one pointer, by one mechanism, `canonical.PublishVersion`:
+
+```
+<source>/versions/<SYM>/<interval>/current.json               {"version": "<id>", ...}
+<source>/versions/<SYM>/<interval>/<id>/manifest.json         files and SHA-256, written last
+<source>/versions/<SYM>/<interval>/<id>/YYYY/MM/<SYM>-YYYY-MM-<interval>.csv
+```
+
+`<id>` is the build time and the start of the snapshot's hash. A publication removes
+the series' incomplete versions (no manifest: an earlier publication stopped part
+way), writes every month into a new `<id>/`, reads each back byte for byte, writes the
+manifest, and then replaces `current.json` atomically (a synced temporary file renamed
+over it), only if it still names the version the build compared against
+(`ErrPublishConflict` otherwise). A reader resolves the pointer once
+(`canonical.Current`) and reads every month from that version (`Series.Read`,
+`Series.ReadHeader`, `Series.Months`): `Load` and `InventorySeries` do, so a load that
+overlaps a publication reads the version it started with, whole. A version's months are
+its manifest's, and `Series.Read` checks each month's SHA-256 against the manifest
+(`ErrDigest`, also `ErrMalformedData`), so a file changed after publication is never
+served or compared with; `ReadHeader` does not check. No version a pointer has named is
+changed or removed, so the previous one stays for the runs that used it.
+`trader data rebuild` (`service.RebuildSeries`, `mdservice.Snapshot.Rebuild`) is the only
+way to publish over months that cannot be read: it rebuilds from the archived snapshot
+every month records (`canonical.ReadSnapshot`, `Series.RecordedSnapshots`) and publishes
+through the same `PublishVersion`; a strict refresh stays fail-closed.
+A series with no `current.json` is read where it was before versions,
+`<source>/canonical/<SYM>/...`: OANDA always (its layout and load path are unchanged),
+and a Stooq series built before versions until its next build or refresh, which
+publishes its first version and leaves the old files untouched. The guarantees,
+and what they do not cover (one publisher per series, no directory fsync), are in
+ADR-098.
 
 ## The engine
 

@@ -69,7 +69,21 @@ stooq/snapshots/SPY/ and every month of the series is published; there is no
 --from or --to, since a series is one snapshot. --snapshot-as-of is the date the
 input was obtained, required the first time its bytes are built. A row that is not
 a good bar is kept as a bad record, and the command then fails after publishing.
---instrument must be given; --interval is d1.`,
+--instrument must be given; --interval is d1.
+
+With --source alpaca it builds SPY's daily trade bars from the raw SIP months
+trader data download --source alpaca wrote (ADR-098):
+
+  trader data build --source alpaca --instrument SPY
+
+The raw months must be one download. They are archived as one snapshot under
+alpaca/snapshots/SPY/, and the whole series is published at once, only if it has
+no bad records, keeps every bar already published and adds no unexplained gap;
+otherwise nothing is published and the series on disk stays as it was. It is
+published as a new version, switched in atomically; the version it replaces is
+kept under alpaca/versions/SPY/d1/ (ADR-098). Bars open at 09:30 and are
+available at 04:15 New York the next day (us-equity-overnight-v1). A date after the US equity calendar's last
+(2028-12-31) fails the build.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			switch s.source {
@@ -82,8 +96,10 @@ a good bar is kept as a bad record, and the command then fails after publishing.
 				return a.runBuild(cmd, f)
 			case "stooq":
 				return a.runBuildStooq(cmd, f, s)
+			case "alpaca":
+				return a.runBuildAlpaca(cmd, f)
 			default:
-				return fmt.Errorf("--source %q is not oanda or stooq", s.source)
+				return fmt.Errorf("--source %q is not oanda, stooq or alpaca", s.source)
 			}
 		},
 	}
@@ -94,7 +110,7 @@ a good bar is kept as a bad record, and the command then fails after publishing.
 	fl.StringVar(&f.interval, "interval", "", "h1 or d1 (default: marketdata.interval)")
 	fl.StringVar(&f.from, "from", "", "first instant, UTC: YYYY-MM-DD or RFC 3339 (required)")
 	fl.StringVar(&f.to, "to", "", "end of the range, exclusive, UTC: YYYY-MM-DD or RFC 3339 (required)")
-	fl.StringVar(&s.source, "source", "oanda", "where the raw data came from: oanda or stooq")
+	fl.StringVar(&s.source, "source", "oanda", "where the raw data came from: oanda, stooq or alpaca")
 	fl.StringVar(&s.input, "input", "", "stooq: the file to read, relative to the data root (required)")
 	fl.StringVar(&s.member, "member", "", "stooq: the symbol's file inside a ZIP input")
 	fl.StringVar(&s.asOf, "snapshot-as-of", "", "stooq: the date the input was obtained, YYYY-MM-DD (required for new bytes)")

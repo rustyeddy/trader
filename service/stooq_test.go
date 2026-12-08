@@ -23,6 +23,17 @@ func stooqRow(date, volume string) string {
 	return "SPY.US,D," + date + ",000000,500.1234,501,499,500.5," + volume + ",0\r\n"
 }
 
+// currentPath is where the current version of a trade-price series keeps the
+// month starting at month, as a read reports it.
+func currentPath(t *testing.T, source, symbol string, month time.Time) string {
+	t.Helper()
+	got, _ := Status(context.Background(), nil, LoadRequest{Source: source, Instruments: []string{symbol}, Interval: "d1",
+		From: month, To: month.AddDate(0, 1, 0), AllowBad: true, AllowMissing: true})
+	require.Len(t, got.Instruments, 1)
+	require.Len(t, got.Instruments[0].Months, 1)
+	return got.Instruments[0].Months[0].Path
+}
+
 // putStooq writes synthetic input and returns the request that builds it.
 func putStooq(t *testing.T, rows string) StooqBuildRequest {
 	t.Helper()
@@ -40,7 +51,8 @@ func TestBuildStooq_BuildsEveryMonthAndReadBarsServesItWithItsData(t *testing.T)
 	require.NoError(t, err)
 	require.Len(t, got, 2)
 	assert.Equal(t, PartitionResult{Instrument: "SPY", Year: 2024, Month: time.April,
-		Path: "stooq/canonical/SPY/2024/04/SPY-2024-04-d1.csv", Action: Built, Good: 1}, got[1])
+		Path: currentPath(t, "stooq", "SPY", utc(2024, 4, 1, 0)), Action: Built, Good: 1}, got[1])
+	assert.Regexp(t, `^stooq/versions/SPY/d1/[^/]+/2024/04/SPY-2024-04-d1\.csv$`, got[1].Path)
 	assert.Equal(t, "2026-09-10", built.SnapshotAsOf)
 	raw, err := store.Read(built.SnapshotPath)
 	require.NoError(t, err)
@@ -101,7 +113,7 @@ func TestReadBars_RefusesOtherStooqSeriesAndMixedSnapshots(t *testing.T) {
 	req := BarsRequest{Source: "stooq", Instrument: "SPY", Interval: "d1", From: utc(2024, 3, 1, 0), To: utc(2024, 5, 1, 0)}
 	for _, mutate := range []func(*BarsRequest){
 		func(r *BarsRequest) { r.Instrument = "IWM" }, func(r *BarsRequest) { r.Interval = "h1" },
-		func(r *BarsRequest) { r.Source = "alpaca" },
+		func(r *BarsRequest) { r.Source = "dukascopy" },
 	} {
 		other := req
 		mutate(&other)
@@ -111,16 +123,25 @@ func TestReadBars_RefusesOtherStooqSeriesAndMixedSnapshots(t *testing.T) {
 
 	_, err := BuildStooq(ctx, nil, putStooq(t, stooqRow("20240328", "10")+stooqRow("20240401", "20")), nil)
 	require.NoError(t, err)
-	march := "stooq/canonical/SPY/2024/03/SPY-2024-03-d1.csv"
-	old, err := store.Read(march)
+	old, err := store.Read(currentPath(t, "stooq", "SPY", utc(2024, 3, 1, 0)))
 	require.NoError(t, err)
 	_, err = BuildStooq(ctx, nil, putStooq(t, stooqRow("20240328", "11")+stooqRow("20240401", "20")), nil)
 	require.NoError(t, err)
-	require.NoError(t, store.Write(ctx, march, old)) // as a rebuild stopped part way would leave it
+	// Damage: publication never mixes versions, and a file changed by hand is not
+	// the one its version's manifest records, so it is never served, mixed or not.
+	require.NoError(t, store.Write(ctx, currentPath(t, "stooq", "SPY", utc(2024, 3, 1, 0)), old))
 
-	_, err = ReadBars(ctx, nil, req)
+	page, err := ReadBars(ctx, nil, req)
 
-	assert.ErrorIs(t, err, ErrBarsMixed)
+	require.NoError(t, err, "partial by default")
+	assert.Equal(t, 1, page.Coverage.Summary.Stale)
+	for _, b := range page.Bars {
+		assert.NotEqual(t, time.March, b.Time.Month(), "the changed month is not served")
+	}
+	strict := req
+	strict.Strict = true
+	_, err = ReadBars(ctx, nil, strict)
+	assert.Error(t, err)
 }
 
 func TestBuildStooq_QQQFromItsFirstYearAndAnOldCalendarIsRebuilt(t *testing.T) {
@@ -138,8 +159,8 @@ func TestBuildStooq_QQQFromItsFirstYearAndAnOldCalendarIsRebuilt(t *testing.T) {
 	assert.Equal(t, "total-return", page.Data.Adjustment)
 
 	// A file of a retired calendar is never served, and a build replaces it.
-	path := "stooq/canonical/QQQ/1999/03/QQQ-1999-03-d1.csv"
 	for _, retired := range []string{"us-equity-calendar-v1", "us-equity-calendar-v2"} {
+		path := currentPath(t, "stooq", "QQQ", utc(1999, 3, 1, 0))
 		data, err := store.Read(path)
 		require.NoError(t, err)
 		old := bytes.Replace(data, []byte("us-equity-calendar-v3"), []byte(retired), 1)
@@ -306,7 +327,7 @@ func TestRefreshStooq_AFailedRefreshKeepsTheLastGoodSeriesAndTheRestCarryOn(t *t
 			f := &fakeStooq{bodies: map[string]string{"SPY": good, "QQQ": strings.ReplaceAll(good, "500.5", "500.25")}, retrieved: afterTuesday}
 			_, err := refresh(t, f, afterTuesday, "SPY")
 			require.NoError(t, err)
-			march := "stooq/canonical/SPY/2024/03/SPY-2024-03-d1.csv"
+			march := currentPath(t, "stooq", "SPY", utc(2024, 3, 1, 0))
 			before, err := store.Read(march)
 			require.NoError(t, err)
 			f.bodies["SPY"], f.fail = tc.body, map[string]error{"SPY": tc.fail}

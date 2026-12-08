@@ -24,6 +24,11 @@ const (
 	envOANDAToken = "TRADER_OANDA_TOKEN"
 	envDataRoot   = "TRADER_DATA_ROOT"
 
+	// envAlpacaKeyID and envAlpacaSecretKey are the only place Alpaca's key pair
+	// comes from (ADR-078), for `data download --source alpaca`.
+	envAlpacaKeyID     = "TRADER_ALPACA_KEY_ID"
+	envAlpacaSecretKey = "TRADER_ALPACA_SECRET_KEY"
+
 	// envResultsRoot is where a run's results (its RunID directory) go.
 	envResultsRoot = "TRADER_RESULTS_ROOT"
 
@@ -49,6 +54,7 @@ func newDataCmd(a *app) *cobra.Command {
 	}
 	data.AddCommand(newDownloadCmd(a))
 	data.AddCommand(newBuildCmd(a))
+	data.AddCommand(newRebuildCmd(a))
 	data.AddCommand(newStatusCmd(a))
 	data.AddCommand(newVerifyCmd(a))
 	data.AddCommand(newAuditCmd(a))
@@ -71,7 +77,7 @@ func newDownloadCmd(a *app) *cobra.Command {
 	var f downloadFlags
 	cmd := &cobra.Command{
 		Use:   "download",
-		Short: "Download OANDA candles, or refresh Stooq daily equity history",
+		Short: "Download OANDA candles, refresh Stooq daily equity history, or download Alpaca SIP daily bars",
 		Long: `Download OANDA bid/ask candles for a UTC range into the raw store, one month
 partition file at a time:
 
@@ -100,7 +106,21 @@ cannot be compared, a bar the series on disk has and the download lacks, or a
 session missing that the series on disk does not lack leaves the last good series in
 place and fails the command. Without --instrument every supported symbol is refreshed. --from, --to and
 --interval do not apply; --base-url is Stooq's host (default https://stooq.com), and
-the config file's instruments and base_url, which describe OANDA, are not used.`,
+the config file's instruments and base_url, which describe OANDA, are not used.
+
+With --source alpaca it downloads one symbol's whole daily history (SPY only)
+from Alpaca's consolidated SIP feed, adjusted for splits and dividends, from 2016
+to the latest bar taken as final by now (04:15 New York the next day, after the
+overnight session and the free feed's delay; ADR-098), into raw monthly files that name the feed and
+adjustment, beside any IEX files, which are never touched:
+
+  <data root>/alpaca/raw/SPY/<YYYY>/<MM>/SPY-<YYYY>-<MM>-d1-sip-split-dividend.csv
+
+Every month is rewritten, since a dividend revises the whole adjusted history;
+build the series afterwards with trader data build --source alpaca. The keys are
+read only from ` + envAlpacaKeyID + ` and ` + envAlpacaSecretKey + `. --base-url
+defaults to https://data.alpaca.markets (the config file's is OANDA's and is not
+used); --from, --to and --interval do not apply.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			switch f.source {
@@ -108,8 +128,10 @@ the config file's instruments and base_url, which describe OANDA, are not used.`
 				return a.runDownload(cmd, f)
 			case "stooq":
 				return a.runDownloadStooq(cmd, f)
+			case "alpaca":
+				return a.runDownloadAlpaca(cmd, f)
 			default:
-				return fmt.Errorf("--source %q is not oanda or stooq", f.source)
+				return fmt.Errorf("--source %q is not oanda, stooq or alpaca", f.source)
 			}
 		},
 	}
@@ -120,8 +142,8 @@ the config file's instruments and base_url, which describe OANDA, are not used.`
 	fl.StringVar(&f.interval, "interval", "", "m1, h1, h4 or d1 (default: marketdata.interval)")
 	fl.StringVar(&f.from, "from", "", "first instant, UTC: YYYY-MM-DD or RFC 3339 (required)")
 	fl.StringVar(&f.to, "to", "", "end of the range, exclusive, UTC: YYYY-MM-DD or RFC 3339 (required)")
-	fl.StringVar(&f.baseURL, "base-url", "", "OANDA REST host (default: marketdata.base_url, then the practice host); with --source stooq, Stooq's host")
-	fl.StringVar(&f.source, "source", "oanda", "where to download from: oanda or stooq")
+	fl.StringVar(&f.baseURL, "base-url", "", "OANDA REST host (default: marketdata.base_url, then the practice host); with --source stooq, Stooq's host; with --source alpaca, Alpaca's market data host")
+	fl.StringVar(&f.source, "source", "oanda", "where to download from: oanda, stooq or alpaca")
 	return cmd
 }
 

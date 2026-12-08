@@ -103,7 +103,7 @@ func TestMetaSameBuild_ComparesTradeMeta(t *testing.T) {
 		"unit": func(m *TradeMeta) { m.VolumeUnit = "x" }, "adjustment": func(m *TradeMeta) { m.Adjustment = AdjustmentSplit },
 		"evidence": func(m *TradeMeta) { m.AdjustmentEvidence = EvidenceDocumented },
 		"snapshot": func(m *TradeMeta) { m.SnapshotFingerprint = "x" }, "as of": func(m *TradeMeta) { m.SnapshotAsOf = "x" },
-		"calendar": func(m *TradeMeta) { m.Calendar = "x" },
+		"calendar": func(m *TradeMeta) { m.Calendar = "x" }, "feed": func(m *TradeMeta) { m.Feed = "sip" },
 	} {
 		o := tradeFile(t).Meta
 		change(o.Trade)
@@ -122,6 +122,23 @@ func TestTradeFile_RoundTripsEveryAdjustment(t *testing.T) {
 			assert.Equal(t, f.Meta.Trade, got.Meta.Trade)
 		}
 	}
+}
+
+// TestTradeFile_RecordsTheFeedOnlyWhenThereIsOne writes a source's feed as the last
+// meta field and reads it back, and leaves a file without one byte for byte as
+// before (the Stooq files on disk).
+func TestTradeFile_RecordsTheFeedOnlyWhenThereIsOne(t *testing.T) {
+	plain := tradeFile(t)
+	assert.NotContains(t, encode(t, plain), `"feed"`, "a source with one feed writes none")
+
+	f := tradeFile(t)
+	f.Key.Source, f.Meta.Trade.Feed = "alpaca", "sip"
+	text := encode(t, f)
+	assert.Contains(t, text, `"snapshot_as_of":"2026-09-10","feed":"sip"}`)
+	got, err := Decode(strings.NewReader(text))
+	require.NoError(t, err)
+	assert.Equal(t, "sip", got.Meta.Trade.Feed)
+	assert.Equal(t, *f.Meta.Trade, *got.Meta.Trade)
 }
 
 func TestTradeFile_RequiresCompleteMetadata(t *testing.T) {
@@ -143,6 +160,8 @@ func TestTradeFile_RequiresCompleteMetadata(t *testing.T) {
 		"no as-of date":      func(f *File) { f.Meta.Trade.SnapshotAsOf = "" },
 		"as-of not a date":   func(f *File) { f.Meta.Trade.SnapshotAsOf = "2026-02-30" },
 		"no raw fingerprint": func(f *File) { f.Meta.RawFingerprint = "" },
+		"upper-case feed":    func(f *File) { f.Meta.Trade.Feed = "SIP" },
+		"feed with a space":  func(f *File) { f.Meta.Trade.Feed = "s ip" },
 	} {
 		f := tradeFile(t)
 		change(&f)
@@ -231,4 +250,29 @@ func TestDecode_RejectsMalformedTradeFiles(t *testing.T) {
 		_, err := Decode(strings.NewReader(text))
 		assert.ErrorIs(t, err, ErrMalformedData, name)
 	}
+}
+
+// TestTradeFile_TheOvernightPolicyMakesABarAvailableAt0415TheNextDay checks a bar
+// against the policy its file names: under us-equity-overnight-v1 the stock close
+// and 20:00 New York are too early, on an early-close day too, and 04:15 New York
+// the next day is right.
+func TestTradeFile_TheOvernightPolicyMakesABarAvailableAt0415TheNextDay(t *testing.T) {
+	f := tradeFile(t)
+	f.Key.Month = time.November
+	f.Meta.AvailabilityPolicy = PolicyUSEquityOvernightV1
+	early := tradeBar(t, 2024, 11, 29) // an early close: v2 gives 13:00 New York
+	f.Bars = []marketdata.Bar{early}
+	assert.ErrorIs(t, f.Validate(), ErrMalformedData, "the stock close is too early under the overnight policy")
+	f.Bars[0].AvailableAt = minute(2024, 11, 30, 1, 0) // 20:00 EST, the cutoff before overnight trading
+	assert.ErrorIs(t, f.Validate(), ErrMalformedData, "20:00 New York is too early")
+
+	f.Bars[0].AvailableAt = minute(2024, 11, 30, 9, 15) // 04:15 EST on Saturday
+	require.NoError(t, f.Validate())
+	got, err := Decode(strings.NewReader(encode(t, f)))
+	require.NoError(t, err)
+	assert.Equal(t, PolicyUSEquityOvernightV1, got.Meta.AvailabilityPolicy)
+	assert.Equal(t, minute(2024, 11, 30, 9, 15), got.Bars[0].AvailableAt)
+
+	f.Meta.AvailabilityPolicy = PolicyScheduledCloseV1
+	assert.ErrorIs(t, f.Validate(), ErrMalformedData, "an FX policy is not a trade policy")
 }

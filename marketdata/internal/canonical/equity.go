@@ -26,6 +26,45 @@ import (
 // new policy name; changing the dates means a new calendar version.
 const PolicyUSEquityCloseV2 = "us-equity-close-v2"
 
+// PolicyUSEquityOvernightV1 names the availability rule of US equity daily bars
+// from a feed that carries overnight trading (ADR-098): a bar opens at 09:30
+// America/New_York on its exchange date, as under PolicyUSEquityCloseV2, and is
+// available at 04:15 New York on the next calendar day, on an early-close day
+// too. Alpaca's consolidated (SIP) feed has carried an overnight session, 21:00 to
+// 04:00 New York, since 2026-12-06, and its daily bar's volume counts trades
+// outside the regular session; which daily bar an overnight trade lands in is not
+// yet verified. 04:00 is when every trade that could belong to the bar of a date
+// has happened, under any assignment of the overnight session that follows it,
+// and the 15 minutes are the free plan's delay on SIP data. Late is safe; early is
+// not. The times are modeled, not observed.
+const PolicyUSEquityOvernightV1 = "us-equity-overnight-v1"
+
+// When a bar is available under PolicyUSEquityOvernightV1: the end of the
+// overnight session after its date, in New York, plus the delayed feed's lag.
+const (
+	overnightEndHour = 4
+	delayedFeedLag   = 15 * time.Minute
+)
+
+// TradeAvailable returns when the daily bar of session s is available under
+// policy, PolicyUSEquityCloseV2 or PolicyUSEquityOvernightV1, or
+// ErrMalformedData for another policy.
+func TradeAvailable(policy string, s Session) (time.Time, error) {
+	switch policy {
+	case PolicyUSEquityCloseV2:
+		return s.Available, nil
+	case PolicyUSEquityOvernightV1:
+		ny, err := newYork()
+		if err != nil {
+			return time.Time{}, fmt.Errorf("canonical: %w", err)
+		}
+		y, m, d := s.Open.In(ny).Date()
+		return time.Date(y, m, d+1, overnightEndHour, 0, 0, 0, ny).Add(delayedFeedLag).UTC(), nil
+	default:
+		return time.Time{}, fmt.Errorf("%w: availability policy %q is not a US equity policy", ErrMalformedData, policy)
+	}
+}
+
 // lateFundCloseDelay is how long after the stock close a session before
 // lateFundCloseEnd is available.
 const lateFundCloseDelay = 15 * time.Minute
@@ -210,10 +249,10 @@ func USEquitySessionAt(open time.Time) (Session, error) {
 }
 
 // LatestUSEquitySession returns the latest session of CalendarUSEquityV3 whose
-// daily bar is available at now under PolicyUSEquityCloseV2: a session still
+// daily bar is available at now under policy (TradeAvailable): a session still
 // trading, or closed and not yet available, is not, and weekends and closures have
 // none. It reports ErrOutsideCalendar when the calendar does not reach now's date.
-func LatestUSEquitySession(now time.Time) (Session, error) {
+func LatestUSEquitySession(policy string, now time.Time) (Session, error) {
 	ny, err := newYork()
 	if err != nil {
 		return Session{}, fmt.Errorf("canonical: %w", err)
@@ -227,18 +266,23 @@ func LatestUSEquitySession(now time.Time) (Session, error) {
 		if err != nil {
 			return Session{}, err
 		}
-		if !s.Available.After(now) {
+		available, err := TradeAvailable(policy, s)
+		if err != nil {
+			return Session{}, err
+		}
+		if !available.After(now) {
 			return s, nil
 		}
 	}
 }
 
 // FirstUSEquitySessionIn returns the first session of CalendarUSEquityV3 whose
-// daily bar opens in [from, to) and is available at now, and false when there is
+// daily bar opens in [from, to) and is available at now under policy
+// (TradeAvailable), and false when there is
 // none: weekends and full closures are not sessions, and a session still trading,
 // or closed and not yet available, is not expected yet. It reports
 // ErrOutsideCalendar when the range reaches a date the calendar does not cover.
-func FirstUSEquitySessionIn(from, to, now time.Time) (Session, bool, error) {
+func FirstUSEquitySessionIn(policy string, from, to, now time.Time) (Session, bool, error) {
 	ny, err := newYork()
 	if err != nil {
 		return Session{}, false, fmt.Errorf("canonical: %w", err)
@@ -255,7 +299,11 @@ func FirstUSEquitySessionIn(from, to, now time.Time) (Session, bool, error) {
 		if s.Open.Before(from) {
 			continue
 		}
-		if !s.Open.Before(to) || s.Available.After(now) {
+		available, err := TradeAvailable(policy, s)
+		if err != nil {
+			return Session{}, false, err
+		}
+		if !s.Open.Before(to) || available.After(now) {
 			return Session{}, false, nil
 		}
 		return s, true, nil

@@ -255,7 +255,7 @@ func TestInventory_TwoSnapshotsInOneSeriesNeedAttention(t *testing.T) {
 	require.NoError(t, err)
 	f := spyFile(t, time.February)
 	f.Meta.Trade.SnapshotFingerprint = canonical.Fingerprint([]byte("b"))
-	require.NoError(t, canonical.Write(context.Background(), f))
+	tamper(t, f)
 
 	got := stateOf(t, inventory(t, utc(2024, 2, 2, 12)), "stooq", "SPY", "d1")
 

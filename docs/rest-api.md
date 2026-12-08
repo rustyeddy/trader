@@ -83,15 +83,28 @@ shares. The response also carries:
   "price_basis": "trade", "currency": "USD", "volume_unit": "shares",
   "adjustment": "total-return", "adjustment_evidence": "observed",
   "availability_policy": "us-equity-close-v2", "calendar": "us-equity-calendar-v3",
-  "snapshot_fingerprint": "sha256:54b6...ee6b", "snapshot_as_of": "2026-09-10"
+  "snapshot_fingerprint": "sha256:54b6...ee6b", "snapshot_as_of": "2026-09-10",
+  "version": "20261207T170252.303206874Z-54b64bba890d"
 }
 ```
+
+`version` is the published version of the series the page was read from (ADR-098):
+every bar of one response comes from that one version. It is absent for a series read
+where it was before versions.
 
 The prices are dividend-adjusted: they are not what traded on the day and are rewritten
 by every later dividend. A series is one snapshot. Check that every page has the same
 `snapshot_fingerprint`; a rebuild between two requests changes it. Weekends and listed
 exchange closures are not gaps; any other missing session is an `unexplained` gap.
 `data` is absent for `oanda`.
+
+`source=alpaca` serves SPY daily trade bars from Alpaca's consolidated (SIP) feed
+(ADR-098; [how to download and build them](alpaca-daily.md)). They are like Stooq's, with
+two differences: `available_at` is 04:15 New York on the next day (`"availability_policy":
+"us-equity-overnight-v1"`), after the overnight session that follows the bar's date and the
+free feed's 15-minute delay, and
+`data` names the feed, `"feed": "sip"`. The adjustment is `total-return`, `documented`
+(Alpaca's `adjustment=split,dividend`).
 
 ## Pages never repeat or skip
 

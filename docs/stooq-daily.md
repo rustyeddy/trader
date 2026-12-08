@@ -73,21 +73,24 @@ published, as a new snapshot. It is not how Trader keeps equity data current (Al
   and it is not on the known-holes list until the evidence supports that (#789). On an
   empty root every missing session is new, so a refresh publishes only a history with
   no gaps; build the archived bundle first ([Build](#build)) to start from its gaps.
-- **Published as one change.** The months are validated and encoded before any is
-  written, then replaced one by one. If one fails, the months already written are put
-  back as they were (restored, or removed when they are new), so the previous series
-  stays readable. A reader that reads during those seconds may see months of both
-  snapshots and refuse them; it never sees a partial file. Only if putting a month back
-  fails too does the series stay mixed, which reads refuse, until the command is run
-  again; the command says so.
+- **Published as one version.** The whole series is written as a new version beside
+  the one readers use, read back, and switched in by one atomic rename of its pointer
+  (ADR-098, [Developer's Guide](DevelopersGuide.md#trade-series-versions)). A reader
+  sees the old version or the new one, never a mix and never no series; a load that
+  overlaps the switch reads the version it started with. A failure or an exit before
+  the switch leaves the previous version current, and the next build or refresh
+  removes what it left. The previous version is kept under
+  `stooq/versions/<SYM>/d1/`.
 - **Changes are counted** against the series on disk, by session: bars whose prices or
   volume changed (a re-adjustment), bars added and bars removed, months that could not
   be compared, and new and kept missing sessions.
 - **The previous snapshot stays retrievable** at
-  `stooq/snapshots/<SYM>/<previous sha256>.raw`. The canonical files hold one snapshot
-  at a time; to read an earlier one, link its `.raw` and `.json` into
-  `stooq/snapshots/<SYM>/` of a scratch root and build it there (see [Build](#build))
-  with `--input stooq/snapshots/<SYM>/<sha256>.raw`; its recorded date is reused.
+  `stooq/snapshots/<SYM>/<previous sha256>.raw`, and the version built from it stays
+  under `stooq/versions/<SYM>/d1/<id>/` (the refresh prints its id). Reads use the
+  current version only; to read an earlier snapshot through Trader, link its `.raw`
+  and `.json` into `stooq/snapshots/<SYM>/` of a scratch root and build it there (see
+  [Build](#build)) with `--input stooq/snapshots/<SYM>/<sha256>.raw`; its recorded
+  date is reused.
 
 Output, for each symbol:
 
@@ -134,8 +137,14 @@ bytes are built and reused afterwards, whatever is passed later.
 ```
 <root>/stooq/snapshots/<SYM>/<sha256>.raw        the input bytes, unchanged
 <root>/stooq/snapshots/<SYM>/<sha256>.json       date, file name, member, ZIP hash; URL and retrieval time for a download
-<root>/stooq/canonical/<SYM>/YYYY/MM/<SYM>-YYYY-MM-d1.csv   canonical-trade-v1
+<root>/stooq/versions/<SYM>/d1/current.json                         the version reads use
+<root>/stooq/versions/<SYM>/d1/<id>/YYYY/MM/<SYM>-YYYY-MM-d1.csv    canonical-trade-v1
 ```
+
+A series built before versions (ADR-098) is in
+`<root>/stooq/canonical/<SYM>/YYYY/MM/` and is read from there, unchanged, until it is
+next built or refreshed; that publishes its first version and leaves the old files
+where they are. No migration command is needed.
 
 For the bundle inventoried on 2026-11-24 (ZIP sha256 `962aec12...a52c`):
 
@@ -157,8 +166,8 @@ Running the command again leaves every month `unchanged`.
   written.
 - **A new download** replaces the whole series. Old snapshots stay archived. A snapshot
   that lacks a month already on disk is refused. The build prints the previous snapshot
-  and the bars that changed, were added or were removed. Its months are published as one
-  change: if one fails, those already written are put back (see [Refresh](#refresh)).
+  and the bars that changed, were added or were removed. It is published as one new
+  version (see [Refresh](#refresh)).
 - **A new calendar version** makes built files stale: run the build again.
 - **Rebuilding from the archive** is the same command with
   `--input stooq/snapshots/<SYM>/<sha256>.raw` and no `--member`.
@@ -166,11 +175,19 @@ Running the command again leaves every month `unchanged`.
 ## After upgrading
 
 A new calendar or availability policy makes files built earlier stale: they are reported,
-never served, until rebuilt. With the new binary:
+never served, until rebuilt, and a refresh refuses to compare with them. With the new
+binary:
 
-1. Run the build command for **SPY** and for **QQQ**. Each can also be built from its
-   archived snapshot (`--input stooq/snapshots/<SYM>/<sha256>.raw`, no `--member`) once it
-   has been archived. The input files and snapshots are only read.
+1. Rebuild **SPY** and **QQQ** from the archived snapshots they record (ADR-098 §7; the
+   `snapshot_fingerprint` in each month's `# meta` line, or the version's `manifest.json`):
+
+   ```sh
+   trader data rebuild --data-root /srv/data --source stooq --instrument SPY --snapshot sha256:54b64bba890d89495bc2108824ba378a3f7f92349d5021595499bbc47696ee6b
+   trader data rebuild --data-root /srv/data --source stooq --instrument QQQ --snapshot sha256:e5aa016e52bbf693368eafe6c900e7575644567fc14eb9e6017fdf1a4c0d8dc2
+   ```
+
+   Each publishes a new version and keeps the previous one (or, for a series built before
+   versions, leaves its old files in `stooq/canonical/`). The snapshots are only read.
 2. Restart `trader serve`: an older server cannot read the new files.
 
 ## What the data is
@@ -200,7 +217,7 @@ that session, and it is not on a known-holes list until it is confirmed (ADR-095
 `trader data status --source stooq` and `trader data audit --source stooq` check a
 range: every month, the bar count, missing sessions on the US equity calendar,
 bad records by reason (a duplicate date among them), and the snapshot and adjustment
-the series was built from; see the [User's Guide](UsersGuide.md#stooq-daily-bars).
+the series was built from; see the [User's Guide](UsersGuide.md#stooq-and-alpaca-daily-bars).
 `audit` has no raw cross-check for Stooq, and `trader data verify` covers OANDA only.
 
 ## Check against your own copy

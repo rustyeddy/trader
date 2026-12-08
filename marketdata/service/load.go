@@ -45,6 +45,12 @@ type DataInfo struct {
 	// built from and the date it was obtained.
 	SnapshotFingerprint string
 	SnapshotAsOf        string
+	// Feed is the provider's data feed, such as "sip", for a source that has more
+	// than one; empty otherwise.
+	Feed string
+	// Version is the published version of the series that was read (ADR-098);
+	// empty for a series read where it was before versions.
+	Version string
 }
 
 // MonthState is what one month's canonical file came to.
@@ -229,11 +235,20 @@ func Load(ctx context.Context, req LoadRequest) (LoadResult, error) {
 	var bars []marketdata.Bar
 	var stopped []MonthStatus
 	var first *canonical.File // the first file read: the series the others must be
+	// The series is resolved once: every month is read from the version current
+	// now, even if another is published while the months are read (ADR-098).
+	if err := (canonical.Key{Source: req.Source, Symbol: req.Instrument, Interval: interval, Year: from.Year(), Month: from.Month()}).Validate(); err != nil {
+		return LoadResult{}, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
+	}
+	series, err := canonical.Current(req.Source, req.Instrument, interval)
+	if err != nil {
+		return LoadResult{}, err
+	}
 	for ms := time.Date(from.Year(), from.Month(), 1, 0, 0, 0, 0, time.UTC); ms.Before(to); ms = ms.AddDate(0, 1, 0) {
 		if err := ctx.Err(); err != nil {
 			return LoadResult{}, err
 		}
-		st, f, err := loadMonth(ctx, req, interval, ms)
+		st, f, err := loadMonth(ctx, req, series, ms)
 		if err != nil {
 			return LoadResult{}, err
 		}
@@ -242,6 +257,9 @@ func Load(ctx context.Context, req LoadRequest) (LoadResult, error) {
 			if first == nil {
 				read := f
 				first, result.Data = &read, dataInfo(f.Meta)
+				if result.Data != nil {
+					result.Data.Version = series.Version
+				}
 			} else if diff := seriesDifference(first.Meta, f.Meta); diff != "" {
 				return LoadResult{}, fmt.Errorf("%w: %s %04d-%02d and %04d-%02d differ in %s", ErrMixedSeries, req.Instrument,
 					first.Key.Year, int(first.Key.Month), ms.Year(), int(ms.Month()), diff)
@@ -299,8 +317,28 @@ func Load(ctx context.Context, req LoadRequest) (LoadResult, error) {
 // yet available is not expected (canonical.FirstUSEquitySessionIn). A trade-price
 // series observed with no bar in a range that expects one has no coverage there,
 // which Load does not judge: it judges only the gaps between bars.
+//
+// Availability is us-equity-close-v2's, Stooq's: the signature and meaning are
+// those this function has always had. For a series of another policy, such as
+// Alpaca's, use SeriesFirstExpectedSession.
 func FirstExpectedSession(from, to, now time.Time) (time.Time, bool, error) {
-	s, ok, err := canonical.FirstUSEquitySessionIn(from.UTC(), to.UTC(), now)
+	return firstExpectedSession(canonical.PolicyUSEquityCloseV2, from, to, now)
+}
+
+// SeriesFirstExpectedSession is FirstExpectedSession for one trade-price series:
+// a session is expected once it is available under the availability policy of
+// the series' profile (us-equity-overnight-v1 for Alpaca SPY d1, ADR-098). A
+// series without a profile is ErrUnsupportedSeries.
+func SeriesFirstExpectedSession(source, instrument, interval string, from, to, now time.Time) (time.Time, bool, error) {
+	p, ok := profiles[seriesID{source, instrument, interval}]
+	if !ok {
+		return time.Time{}, false, fmt.Errorf("%w: %s %s %s", ErrUnsupportedSeries, source, instrument, interval)
+	}
+	return firstExpectedSession(p.policy, from, to, now)
+}
+
+func firstExpectedSession(policy string, from, to, now time.Time) (time.Time, bool, error) {
+	s, ok, err := canonical.FirstUSEquitySessionIn(policy, from.UTC(), to.UTC(), now)
 	return s.Open, ok, err
 }
 
@@ -327,7 +365,7 @@ func dataInfo(m canonical.Meta) *DataInfo {
 	return &DataInfo{
 		AvailabilityPolicy: m.AvailabilityPolicy, Calendar: t.Calendar, PriceBasis: t.PriceBasis, Currency: t.Currency,
 		VolumeUnit: t.VolumeUnit, Adjustment: string(t.Adjustment), AdjustmentEvidence: string(t.AdjustmentEvidence),
-		SnapshotFingerprint: t.SnapshotFingerprint, SnapshotAsOf: t.SnapshotAsOf,
+		SnapshotFingerprint: t.SnapshotFingerprint, SnapshotAsOf: t.SnapshotAsOf, Feed: t.Feed,
 	}
 }
 
@@ -350,31 +388,39 @@ func seriesDifference(a, b canonical.Meta) string {
 		return "adjustment"
 	case x.Calendar != y.Calendar:
 		return "calendar"
+	case x.Feed != y.Feed:
+		return "feed"
 	case x != y:
 		return "data description"
 	}
 	return ""
 }
 
+// readMonth reads one month of a resolved series; tests replace it to publish
+// between two months of a load.
+var readMonth = func(ctx context.Context, s canonical.Series, k canonical.Key) (canonical.File, error) {
+	return s.Read(ctx, k)
+}
+
 // loadMonth reads and classifies one month. The file is returned whenever one was
 // read, usable or not. Only a failure to read that is not about the file's content
 // (an I/O error, cancellation) is an error.
-func loadMonth(ctx context.Context, req LoadRequest, interval canonical.Interval, ms time.Time) (MonthStatus, canonical.File, error) {
-	key := canonical.Key{Source: req.Source, Symbol: req.Instrument, Interval: interval, Year: ms.Year(), Month: ms.Month()}
+func loadMonth(ctx context.Context, req LoadRequest, series canonical.Series, ms time.Time) (MonthStatus, canonical.File, error) {
+	key := canonical.Key{Source: req.Source, Symbol: req.Instrument, Interval: series.Interval, Year: ms.Year(), Month: ms.Month()}
 	st := MonthStatus{Year: ms.Year(), Month: ms.Month()}
-	path, err := key.Path()
+	path, err := series.Path(key)
 	if err != nil {
 		return st, canonical.File{}, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
 	}
 	st.Path = path
-	f, err := canonical.Read(ctx, key)
+	f, err := readMonth(ctx, series, key)
 	switch {
 	case errors.Is(err, canonical.ErrNotFound):
 		st.State = Missing
 		return st, canonical.File{}, nil
 	case errors.Is(err, canonical.ErrMalformedData):
 		schema := canonical.Schema
-		if req.Source == "stooq" {
+		if SupportsSeries(req.Source, req.Instrument, req.Interval) {
 			schema = canonical.SchemaTrade
 		}
 		st.State, st.Reason = Stale, "not readable as "+schema+": "+firstLine(err)
@@ -389,7 +435,7 @@ func loadMonth(ctx context.Context, req LoadRequest, interval canonical.Interval
 		}
 		st.BadReasons[string(b.Reason)]++
 	}
-	if reason := staleReason(f.Meta); reason != "" {
+	if reason := staleReason(key, f.Meta); reason != "" {
 		st.State, st.Reason = Stale, reason
 		return st, f, nil
 	}
@@ -403,10 +449,13 @@ func loadMonth(ctx context.Context, req LoadRequest, interval canonical.Interval
 
 // staleReason says why a file's build is not the one in force for its schema, or
 // "" when it is.
-func staleReason(m canonical.Meta) string {
+func staleReason(k canonical.Key, m canonical.Meta) string {
 	policy, builder, validator := canonical.PolicyScheduledCloseV1, BuilderVersion, ValidatorVersion
 	if m.Trade != nil {
 		policy, builder, validator = canonical.PolicyUSEquityCloseV2, TradeBuilderVersion, TradeValidatorVersion
+		if p, ok := profiles[seriesID{k.Source, k.Symbol, string(k.Interval)}]; ok {
+			policy = p.policy
+		}
 	}
 	switch {
 	case m.AvailabilityPolicy != policy:

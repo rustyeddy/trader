@@ -126,7 +126,7 @@ type AuditReport struct {
 	AllowMissing bool      `json:"allow_missing"`
 	Sample       int       `json:"sample"`
 	// RawSkipped says why the raw cross-check was not run, when it was not: a
-	// Stooq series has no raw partitions, only the snapshot it was built from.
+	// Stooq or Alpaca series is built from one snapshot, not per raw partition.
 	RawSkipped  string            `json:"raw_skipped,omitempty"`
 	Instruments []InstrumentAudit `json:"instruments"`
 	Summary     AuditSummary      `json:"summary"`
@@ -175,8 +175,8 @@ func Audit(ctx context.Context, log *slog.Logger, req AuditRequest) (AuditReport
 	}
 	report := AuditReport{Source: source, Interval: req.Interval, From: req.From.UTC(), To: req.To.UTC(),
 		AllowBad: req.AllowBad, AllowMissing: req.AllowMissing, Sample: req.Sample, OK: true}
-	if source == SourceStooq {
-		report.RawSkipped = "a stooq series has no raw partitions to cross-check; its snapshot is named in each instrument's data"
+	if tradeSource(source) {
+		report.RawSkipped = "the " + source + " series is built from one snapshot, not raw partition by partition; its snapshot is named in each instrument's data"
 	}
 
 	for _, symbol := range req.Instruments {
@@ -193,8 +193,8 @@ func Audit(ctx context.Context, log *slog.Logger, req AuditRequest) (AuditReport
 		}
 		r := loaded[0]
 		ia := InstrumentAudit{SeriesStatus: report.Summary.add(r), Raw: []AuditPartition{}, OK: r.Err == nil}
-		if r.Err == nil && source == SourceStooq && !req.AllowMissing && r.FirstBar.IsZero() {
-			if reason := noCoverage(req.From, req.To, clock.Clock()); reason != "" {
+		if r.Err == nil && tradeSource(source) && !req.AllowMissing && r.FirstBar.IsZero() {
+			if reason := noCoverage(source, symbol, req.Interval, req.From, req.To, clock.Clock()); reason != "" {
 				ia.LoadError, ia.OK = reason, false
 			}
 		}
@@ -220,8 +220,8 @@ func Audit(ctx context.Context, log *slog.Logger, req AuditRequest) (AuditReport
 // weekends, exchange closures, or sessions not yet available): Load judges only
 // the gaps between bars, so an empty range would otherwise pass. A range the US
 // equity calendar does not cover cannot be judged and fails too.
-func noCoverage(from, to, now time.Time) string {
-	open, ok, err := mdservice.FirstExpectedSession(from, to, now)
+func noCoverage(source, instrument, interval string, from, to, now time.Time) string {
+	open, ok, err := mdservice.SeriesFirstExpectedSession(source, instrument, interval, from, to, now)
 	switch {
 	case err != nil:
 		return fmt.Sprintf("no bars, and the sessions expected cannot be judged: %v", err)

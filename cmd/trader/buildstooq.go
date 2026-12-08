@@ -74,6 +74,7 @@ func (a *app) runBuildStooq(cmd *cobra.Command, f buildFlags, s stooqFlags) erro
 			say("previous snapshot: %s, still archived\n", built.Previous)
 		}
 		say("against the series on disk: %s\n", built.Changes)
+		sayVersion(say, "", built.Version, built.PreviousVersion)
 		say("total: built %d, unchanged %d, replaced %d; good bars %d, bad records %d\n",
 			counts[service.Built], counts[service.Unchanged], counts[service.Replaced], good, bad)
 	}
