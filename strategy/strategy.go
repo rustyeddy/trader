@@ -45,7 +45,12 @@
 // way; "stooq" stays selectable alone:
 //
 //	{"run":{"source":"composite","research_only":true,"instruments":["SPY"],
-//	        "interval":"d1","from":"2005-03-01T00:00:00Z","to":"2026-09-01T00:00:00Z"}}
+//	        "interval":"d1","from":"2011-03-01T00:00:00Z","to":"2026-09-01T00:00:00Z"}}
+//
+// A run loads its bars strictly, and a request has no way to allow missing data:
+// a range that spans a session the data lacks is refused before a run is made.
+// The composed SPY series keeps Stooq's missing 2011-02-17 session as a gap, so
+// a run that should complete starts after it, as above.
 //
 // Without it Trader refuses such a run before it makes one. With it the run's
 // run.json, and the result's summary, carry
