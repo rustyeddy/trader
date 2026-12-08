@@ -198,11 +198,13 @@ Composes SPY's daily series from the current published Stooq and Alpaca SIP seri
   Stooq's on the cutover session (0.98363647 for the inputs of 2026-12-08), so the return
   into the cutover is Stooq's own and a buy-and-hold curve has no step there. Volume is
   not changed (Alpaca's counts run about 2.4% below Stooq's).
-- **Verified, or nothing is published.** Both inputs must load whole. Over the 20
-  overlapping sessions either side of the cutover the ratio of the closes must stay
-  within 1 bp of the factor (the adjustment-basis check), and every overlapping daily
-  return from the cutover on must agree within 1 bp or be on the reviewed list (today
-  Stooq's five unadjusted dividends of 2025-2026, which Alpaca supplies). No provider's
+- **Verified, or nothing is published.** Each input must load whole from the version it
+  resolves to: every month its manifest lists. There must be 20 overlapping sessions
+  before the cutover and 20 after it, and on each the ratio of the closes must stay
+  within 1 bp of the factor (the adjustment-basis check). Every overlapping daily return
+  from the cutover on must agree within 1 bp, or be on the reviewed list with the
+  difference that was reviewed, within 1 bp (today Stooq's five unadjusted dividends of
+  2025-2026, which Alpaca supplies). No provider's
   data is corrected: Alpaca's two missing dividends (2016, 2018) and its wrong March 2020
   closes are before the cutover, where Stooq supplies the sessions.
 - **One version, or none.** The bars are archived as one snapshot under
