@@ -42,7 +42,7 @@ const (
 )
 
 // Record is run.json: what a run was and how it ended. It holds no result of its
-// own: Result is the engine's summary, copied as it came, and the orders and fills
+// own: Result is the run's summary, copied as it came, and the orders and fills
 // are events.jsonl, the engine's own record, and the account's equity over time is
 // account.jsonl. A reader needs only these files.
 type Record struct {
@@ -80,7 +80,8 @@ type Record struct {
 	Status string `json:"status"`
 	Error  string `json:"error,omitempty"`
 
-	// Result is the engine's summary of a completed run, set by Finish.
+	// Result is the summary of a completed run, set by Finish: the engine's,
+	// with what the run's bars were for a trade-price run (service.BacktestSummary).
 	Result any `json:"result,omitempty"`
 }
 

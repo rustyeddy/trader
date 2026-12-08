@@ -363,6 +363,75 @@ func TestServe_AClientAcceptsAResearchOnlyRunAndOnlyThenIsAStooqRunMade(t *testi
 	require.NoError(t, stop())
 }
 
+// A client selects the composed SPY series (ADR-100) by its source and accepts it
+// as research-only, as for Stooq. The dataset it traded, down to the composition
+// (cutover, each input's source, feed, snapshot and version, the rebase rule and
+// factor) and the composed series' own snapshot and version, is in run.json's data
+// and in the summary the client receives, so the client can replay the run from
+// the summary alone. Stooq alone stays selectable and has no composition.
+func TestServe_AClientSelectsTheComposedSeriesAndItsSummaryNamesTheDataset(t *testing.T) {
+	root := storetest.Root(t)
+	buildStooq2022(t, root)
+	_, _, err := runApp(t, alpacaApp(time.Date(2022, 9, 1, 10, 0, 0, 0, time.UTC)), "data", "download", "--data-root", root,
+		"--source", "composite", "--instrument", "SPY", "--base-url", alpaca2022Server(t).URL)
+	require.NoError(t, err)
+	results := t.TempDir()
+	_, out, stop := startServerOutput(t, nil, "--config", writeConfig(t, ""), "--data-root", root, "--listen", "127.0.0.1:0", "--results-root", results)
+	addr := strategyAddr(t, out)
+	idle := func([]marketdata.Bar, []strategy.Event) ([]strategy.Order, error) { return nil, nil }
+	composite := strategy.RunRequest{Source: "composite", Instruments: []string{"SPY"}, Interval: "d1",
+		From: utc(2022, 7, 1, 0), To: utc(2022, 9, 1, 0)}
+
+	res, err := strategy.Run(context.Background(), addr, composite, idle)
+	require.Error(t, err)
+	assert.Nil(t, res)
+	assert.ErrorContains(t, err, "the trader refused the run: backtest: a research-only run was not accepted: a composite run is research-only (adjusted-prices, no-bid-or-ask, costs-none, composed-sources)")
+	assert.Empty(t, runDirs(t, results), "a refused request makes no run")
+
+	composite.ResearchOnly = true
+	res, err = strategy.Run(context.Background(), addr, composite, idle)
+	require.NoError(t, err)
+	require.Equal(t, strategy.StatusCompleted, res.Status)
+	rec, _ := runRecord(t, results, res.RunID)
+	assert.Equal(t, "composite", rec["source"])
+	require.Len(t, rec["data"], 1)
+	spy := rec["data"].([]any)[0].(map[string]any)
+	assert.Equal(t, "SPY", spy["instrument"])
+	assert.Regexp(t, `^sha256:[0-9a-f]{64}$`, spy["snapshot_fingerprint"], "the composed series' snapshot")
+	assert.Regexp(t, `^\d{8}T\d{6}\.\d{9}Z-[0-9a-f]{12}$`, spy["version"], "and its published version")
+	assert.Positive(t, spy["warmup_bars"], "the warm-up is of the same dataset")
+	composition := spy["composition"].(map[string]any)
+	assert.Equal(t, "2022-07-05", composition["cutover"])
+	assert.Equal(t, "before-ohlc-times-close-ratio-at-cutover-v1", composition["rebase"])
+	assert.Equal(t, "2", composition["factor"])
+	for side, want := range map[string]map[string]any{"before": {"source": "stooq"}, "from": {"source": "alpaca", "feed": "sip"}} {
+		in := composition[side].(map[string]any)
+		for k, v := range want {
+			assert.Equal(t, v, in[k], "%s %s", side, k)
+		}
+		assert.Regexp(t, `^sha256:[0-9a-f]{64}$`, in["snapshot"], side)
+		assert.Regexp(t, `^\d{8}T\d{6}\.\d{9}Z-[0-9a-f]{12}$`, in["version"], side)
+	}
+
+	var summary map[string]any
+	require.NoError(t, json.Unmarshal(res.Summary, &summary))
+	assert.Equal(t, "composite", summary["settings"].(map[string]any)["source"])
+	assert.Equal(t, rec["data"], summary["data"], "the client's summary names the dataset run.json does")
+	assert.Equal(t, rec["result"], summary, "and is run.json's result")
+
+	stooq := composite
+	stooq.Source = "stooq"
+	res, err = strategy.Run(context.Background(), addr, stooq, idle)
+	require.NoError(t, err, "a single provider stays selectable")
+	require.Equal(t, strategy.StatusCompleted, res.Status)
+	require.NoError(t, json.Unmarshal(res.Summary, &summary))
+	assert.Equal(t, "stooq", summary["settings"].(map[string]any)["source"])
+	stooqData := summary["data"].([]any)[0].(map[string]any)
+	assert.NotContains(t, stooqData, "composition")
+	assert.NotEqual(t, spy["snapshot_fingerprint"], stooqData["snapshot_fingerprint"])
+	require.NoError(t, stop())
+}
+
 // Stopping the server mid-run cancels that run, which is journaled as cancelled.
 func TestServe_StoppingTheServerCancelsTheRunInProgressAndJournalsItAsCancelled(t *testing.T) {
 	root := storetest.Root(t)

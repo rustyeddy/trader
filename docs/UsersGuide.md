@@ -511,9 +511,9 @@ trader backtest --instrument EURUSD,GBPUSD --interval h1 --from 2024-01-01 --to 
 ```
 
 Backtests the canonical bars of one or more instruments over a UTC range on one
-shared account. A run has one source (`--source`, `oanda` or `stooq`; another is
-refused before a run exists) and one interval. A strategy client names it as the run
-request's `source` (package `strategy`), and accepts a research-only run with
+shared account. A run has one source (`--source`, `oanda`, `stooq` or `composite`;
+another is refused before a run exists) and one interval. A strategy client names it
+as the run request's `source` (package `strategy`), and accepts a research-only run with
 `"research_only": true`, as `--research-only` does.
 Bars are loaded as `trader data status` describes, with the same options and the same
 `--allow-bad` and `--allow-missing`; by default a stale, missing or bad month, or an
@@ -608,16 +608,21 @@ start after it. QQQ has no market yet.
 `--source composite` backtests the composed SPY series ([The composed SPY
 series](#the-composed-spy-series), ADR-100) the same way, on the same SPY
 market. Its `evidence` adds the reason `composed-sources`, and its `data` adds the
-`composition`. Every bar is available at 04:15 New York the next day, so the strategy
+`composition`: the cutover, each input's source, feed, snapshot and version, and the
+rebase rule and factor, beside the composed series' own snapshot and `version`. Every bar is available at 04:15 New York the next day, so the strategy
 decides then, before the next session opens, and a market order fills at the next
 session's open, as on Stooq. `--source stooq` stays available and unchanged.
+
+A completed trade-price run's summary, `run.json`'s `result` and what a strategy
+client receives, carries the same `data`, so the summary alone names the dataset to
+replay the run on.
 
 Indicators are prefilled: the bars of the UTC month before `--from`, when they can be
 loaded, only warm the strategy up (they are not traded and not counted). A missing
 month is simply not there; if the earlier months are stale, or bad and `--allow-bad`
 is not given, the run goes without a warm-up (the log says so). A warm-up of trade data
-must be of the same snapshot as the range: if the data were published again between the
-two reads, the run fails ("the data changed while the run loaded them") and can simply
+must be of the same data as the range (the same snapshot, version and, for the composed
+series, composition): if the data were published again between the two reads, the run fails ("the data changed while the run loaded them") and can simply
 be run again. Bars reach the engine
 and the strategy as stored, bid, ask and mid included; a mid can sit between two ticks.
 Only the prices orders are sized and filled at are rounded to a whole tick (see
