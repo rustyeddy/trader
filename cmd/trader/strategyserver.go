@@ -40,9 +40,9 @@ func listenStrategy(addr string) (net.Listener, error) {
 // strategy. Transport only: the service makes the run, loads the bars and journals.
 func strategyRuns(log *slog.Logger, resultsRoot string) strategy.RunHandler {
 	return func(ctx context.Context, req strategy.RunRequest, s *strategy.Session) (strategy.Result, error) {
-		log.Info("strategy run requested", "client", s.Remote, "source", req.Source, "instruments", req.Instruments, "interval", req.Interval, "from", req.From, "to", req.To)
+		log.Info("strategy run requested", "client", s.Remote, "source", req.Source, "research_only", req.ResearchOnly, "instruments", req.Instruments, "interval", req.Interval, "from", req.From, "to", req.To)
 		run, err := service.RunBacktest(ctx, log, service.BacktestRequest{
-			Source:      req.Source,
+			Source: req.Source, ResearchOnly: req.ResearchOnly,
 			Instruments: req.Instruments, Interval: req.Interval, From: req.From, To: req.To,
 			Remote: s.Client, RemoteAddr: s.Remote,
 			ResultsRoot: resultsRoot,

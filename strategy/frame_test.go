@@ -130,3 +130,43 @@ func TestReadMessage_AServerWithoutSourceRefusesARequestThatNamesOne(t *testing.
 
 	assert.ErrorContains(t, err, `"source"`)
 }
+
+// A server that defines "source" but not "research_only" (one between #798 and
+// the field) refuses a request that accepts a research-only run, as it refuses
+// any field it does not define.
+func TestReadMessage_AServerWithoutResearchOnlyRefusesARequestThatAcceptsOne(t *testing.T) {
+	type oldRunRequest struct {
+		Source      string    `json:"source,omitempty"`
+		Instruments []string  `json:"instruments"`
+		Interval    string    `json:"interval"`
+		From        time.Time `json:"from"`
+		To          time.Time `json:"to"`
+	}
+	type oldRunMessage struct {
+		Run oldRunRequest `json:"run"`
+	}
+	req := goodRequest
+	req.Source, req.ResearchOnly = "stooq", true
+	var buf bytes.Buffer
+	require.NoError(t, writeMessage(&buf, runMessage{Run: req}))
+
+	var in oldRunMessage
+	err := readMessage(&buf, &in)
+
+	assert.ErrorContains(t, err, `"research_only"`)
+}
+
+// A research_only that is not a JSON boolean is refused: a request either accepts
+// a research-only run or does not.
+func TestReadMessage_ResearchOnlyMustBeABoolean(t *testing.T) {
+	for _, v := range []string{`"true"`, `1`, `"yes"`} {
+		body := `{"run":{"source":"stooq","research_only":` + v + `,"instruments":["SPY"],"interval":"d1","from":"2024-01-01T00:00:00Z","to":"2024-04-01T00:00:00Z"}}`
+		frame := append(binary.BigEndian.AppendUint32(nil, uint32(len(body))), body...)
+
+		var in runMessage
+		err := readMessage(bytes.NewReader(frame), &in)
+
+		assert.Error(t, err, v)
+		assert.False(t, in.Run.ResearchOnly, v)
+	}
+}

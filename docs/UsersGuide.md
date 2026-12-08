@@ -462,7 +462,8 @@ trader backtest --instrument EURUSD,GBPUSD --interval h1 --from 2024-01-01 --to 
 Backtests the canonical bars of one or more instruments over a UTC range on one
 shared account. A run has one source (`--source`, `oanda` or `stooq`; another is
 refused before a run exists) and one interval. A strategy client names it as the run
-request's `source` (package `strategy`).
+request's `source` (package `strategy`), and accepts a research-only run with
+`"research_only": true`, as `--research-only` does.
 Bars are loaded as `trader data status` describes, with the same options and the same
 `--allow-bad` and `--allow-missing`; by default a stale, missing or bad month, or an
 unexplained gap inside the series, fails the run, and nothing is replayed unless every instrument loaded. Every bar available
@@ -533,7 +534,7 @@ trader backtest --data-root /srv/data --source stooq --instrument SPY \
 `--source stooq` backtests Stooq's SPY daily trade bars (ADR-095, ADR-099 *Proposed*).
 `--instrument` is required, `--interval` defaults to `d1` and the config file's
 instruments and interval are not used. The run is **research-only**, and is refused
-unless `--research-only` accepts it:
+unless `--research-only` (or a strategy client's `"research_only": true`) accepts it:
 
 - the prices are dividend-adjusted trade prices: share counts, notionals and price
   levels are not historical, and an adjusted price is not one that traded;

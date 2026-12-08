@@ -61,6 +61,10 @@ func TestMessages_WireShape(t *testing.T) {
 		`{"run":{"instruments":["EURUSD"],"interval":"h1","from":"2024-01-01T00:00:00Z","to":"2024-04-01T00:00:00Z"}}`: runMessage{Run: req},
 		`{"run":{"source":"stooq","instruments":["SPY"],"interval":"d1","from":"2024-01-01T00:00:00Z","to":"2024-04-01T00:00:00Z"}}`: runMessage{Run: RunRequest{
 			Source: "stooq", Instruments: []string{"SPY"}, Interval: "d1", From: utc(2024, 1), To: utc(2024, 4)}},
+		// A request that does not accept a research-only run is written as before: no
+		// "research_only" key.
+		`{"run":{"source":"stooq","research_only":true,"instruments":["SPY"],"interval":"d1","from":"2024-01-01T00:00:00Z","to":"2024-04-01T00:00:00Z"}}`: runMessage{Run: RunRequest{
+			Source: "stooq", ResearchOnly: true, Instruments: []string{"SPY"}, Interval: "d1", From: utc(2024, 1), To: utc(2024, 4)}},
 		`{"accepted":{"run_id":"run_X"}}`: startMessage{Accepted: &acceptedRun{RunID: "run_X"}},
 		`{"error":"no"}`:                  startMessage{Error: "no"},
 		`{"result":{"run_id":"run_X","status":"completed","summary":{"bars":3}}}`: resultMessage{Result: Result{RunID: "run_X", Status: StatusCompleted, Summary: []byte(`{"bars":3}`)}},

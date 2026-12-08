@@ -109,6 +109,27 @@ func TestServeRuns_HandsTheHandlerTheSourceAsTheClientSentIt(t *testing.T) {
 	}
 }
 
+// Whether a client accepts a research-only run reaches the handler as sent, and
+// an omitted acceptance as false: which runs are research-only is Trader's to say.
+func TestServeRuns_HandsTheHandlerTheResearchOnlyAcceptanceAsTheClientSentIt(t *testing.T) {
+	for name, accept := range map[string]bool{"accepted": true, "omitted": false} {
+		t.Run(name, func(t *testing.T) {
+			var got RunRequest
+			addr, _ := startServer(t, func(_ context.Context, req RunRequest, _ *Session) (Result, error) {
+				got = req
+				return Result{}, errors.New("not today")
+			})
+			req := goodRequest
+			req.Source, req.ResearchOnly = "stooq", accept
+
+			_, err := Run(context.Background(), addr, req, askForOneOrder)
+
+			require.Error(t, err)
+			assert.Equal(t, req, got)
+		})
+	}
+}
+
 func TestServeRuns_ServesClientsBackToBackOnOneServer(t *testing.T) {
 	var n int
 	addr, _ := startServer(t, func(ctx context.Context, req RunRequest, s *Session) (Result, error) {

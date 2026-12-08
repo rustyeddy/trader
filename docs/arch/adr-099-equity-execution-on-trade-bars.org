@@ -174,6 +174,9 @@ is the opening time of the bar it was decided or filled on, as for FX.
   and the summary (=result.evidence=, and the text summary's =evidence:= line)
   repeats it. No caller sets or clears it. Accepting it on an FX run changes
   nothing.
+- A strategy client accepts it in its run request, =research_only: true=
+  (=strategy.RunRequest.ResearchOnly=, #790), which =cmd/trader= passes to
+  =BacktestRequest.ResearchOnly= unchanged. That is section 8a.
 - =run.json= also holds =data=: per instrument, the price basis, currency,
   volume unit, adjustment, availability policy, calendar, snapshot fingerprint
   and date, and the bar count and coverage, once the bars loaded, with the
@@ -183,6 +186,48 @@ is the opening time of the bar it was decided or filled on, as for FX.
   reads fails the run (=service.ErrDataChanged=), so a run never trades on one
   snapshot after warming up on another.
 
+** 8a. A strategy client accepts a research-only run in its request (#790)
+
+Proposed with the rest of this ADR, for the owner's approval.
+
+- *The field.* =strategy.RunRequest= has =research_only= (=omitempty=): =true=
+  accepts that the run's result may be research-only. It is the CLI's
+  =--research-only= over the protocol, and it reaches the same
+  =service.RunBacktest= check, so there is one rule: a run whose source's markets
+  are research-only (=trader.RunEvidence=) and whose request does not accept that
+  is refused before a run exists, with =trader.ErrResearchOnly= (no RunID, no
+  directory). A non-boolean value is refused by the protocol's decoder.
+- *Only an acknowledgment.* Which runs are research-only is Trader's to say, from
+  the source, never from the request. Accepting changes no market, sizing, risk
+  limit, fill or cost: the engine's =RunOptions.ResearchOnly= only lets the run
+  start. The run's =evidence= in =run.json= (from creation) and in the summary
+  the client receives is =trader.RunEvidence(source)=, as for a CLI run; the
+  acceptance shows as that =evidence= being there, and =strategy.transport=
+  ="tcp"= says a client asked. ADR-093 is unchanged: the client still only
+  requests orders, and Trader sizes and admits them.
+- *Who may accept.* Any strategy client that may request a run, which is any
+  process on this machine (the listener is loopback-only and unauthenticated).
+  The acceptance grants nothing: it is the client's statement that it will read
+  the result as research, and the record makes it so for every later reader.
+- *A source that is not research-only.* =research_only: true= on an OANDA run is
+  accepted and changes nothing: the run trades and records exactly what it would
+  without it, with no =evidence=. A request can neither mark an evidence-grade
+  run research-only nor make a research-only run anything else. This keeps the
+  CLI's behaviour ("accepting it on an FX run changes nothing", section 8), keeps
+  the rule in one place, and lets a client that runs several sources (a
+  buy-and-hold baseline on Stooq, on #789's combined series and on OANDA) send one
+  request shape; and if a source later stops being research-only, its clients'
+  requests keep working. Refusing it was considered (see Alternatives).
+- *Compatibility.* An omitted or =false= =research_only= is left off the wire,
+  so such a request is the one it always was. A server without the field
+  refuses it as undefined, which is safe: nothing runs on a misunderstood
+  request, and such a server refuses a Stooq run in any case.
+- *Later sources.* The field is not tied to Stooq. #789's combined Stooq + Alpaca
+  SPY series will be research-only by its own catalog entry and evidence reasons
+  (see Consequences), so a client selects it by source and accepts it with the
+  same field; recording that series' dataset identity in =run.json= is #790's
+  remaining work.
+
 ** 9. The first run's strategy
 
 The built-in EMAX, unchanged and with its fixed settings (EMAs of 2 and 4 bars,
@@ -190,8 +235,8 @@ a stop 1% from the decision close, market entries, a 10,000 USD account): no
 parameter was chosen for SPY. Its stops are a percentage distance, as ADR-095
 asks. Its shorts are refused (section 6), so it trades long only. It is a
 capability check of the pipeline, not a strategy proposal. A buy-and-hold
-baseline needs a strategy client to run on Stooq, which waits for the protocol to
-accept a research-only run (#790).
+baseline needs a strategy client to run on Stooq, which accepts the run as
+research-only in its request (section 8a, #790).
 
 ** Where no convention is defensible, the engine refuses
 
@@ -206,9 +251,9 @@ accept a research-only run (#790).
 
 - SPY can be backtested on Stooq d1 through =trader backtest --source stooq
   --research-only= and the service (=stooq= is in =backtestSources=, #798). A
-  strategy client can name =stooq= as its run's source (#798), but the protocol
-  has no way yet to accept a research-only run, so such a request is refused with
-  =trader.ErrResearchOnly= before a run exists; how a client accepts it is #790's.
+  strategy client names =stooq= as its run's source (#798) and accepts it with
+  =research_only: true= (section 8a, #790); without that the request is refused
+  with =trader.ErrResearchOnly= before a run exists.
 - Results are optimistic: no costs, no spread, entries and stops at adjusted
   opens. Investor must not rank them with quote-data runs (ADR-095).
 - A third of equity per EMAX position, from the 2% buffer, so returns and
@@ -242,6 +287,17 @@ accept a research-only run (#790).
   a second, separately set name for the same fact, which could disagree with the
   bars.
 
+- *Refuse =research_only: true= on a run that is not research-only* (section
+  8a). Rejected for now: it would make the protocol disagree with
+  =--research-only=, which an FX run accepts, or change the CLI; it would break a
+  client's requests when a source stops being research-only; and it guards
+  against nothing, since the acceptance cannot change what a run is or records.
+  The client sees the result has no =evidence=. The owner may prefer it; it is a
+  one-line check in =service.RunBacktest=.
+- *Infer acceptance from the source (a Stooq request is accepted by asking for
+  it).* Rejected: ADR-095 asks for an explicit acceptance, and a client could
+  then run research-only evidence without saying so.
+
 * Owner decisions (requested)
 
 1. Equities and ETFs are valued in their settlement currency with a multiplier
@@ -255,3 +311,6 @@ accept a research-only run (#790).
 6. A short of a share is a recorded rejection (section 6).
 7. The research-only acceptance and records (section 8).
 8. The built-in EMAX, unchanged, for the first SPY run (section 9).
+9. A strategy client accepts a research-only run with =research_only: true=, an
+   acknowledgment that changes nothing else, accepted and without effect on a
+   run that is not research-only (section 8a, #790).
