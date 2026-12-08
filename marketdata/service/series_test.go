@@ -767,8 +767,11 @@ func TestBuildSeries_ARefusedRebuildLeavesThePointer(t *testing.T) {
 		want  string
 	}{
 		"bytes never archived": {
-			setup: func(t *testing.T) { _, err := BuildSeries(context.Background(), days("one", dates...), builtAt); require.NoError(t, err) },
-			next:  rebuild("stooq", "other", dates...), want: "not an archived snapshot",
+			setup: func(t *testing.T) {
+				_, err := BuildSeries(context.Background(), days("one", dates...), builtAt)
+				require.NoError(t, err)
+			},
+			next: rebuild("stooq", "other", dates...), want: "not an archived snapshot",
 		},
 		"another archived snapshot than the series was built from": {
 			setup: func(t *testing.T) {
