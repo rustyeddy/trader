@@ -123,7 +123,8 @@ func sayCompositeBuild(say func(string, ...any), symbol string, b service.Compos
 		}
 		say("%sdiscrepancies after the cutover, on the reviewed list: %d\n", name, len(v.Reviewed))
 		for _, d := range v.Reviewed {
-			say("%s  %s: %s return %s, %s return %s: %s\n", name, d.Session, c.Before.Source, d.Before, c.From.Source, d.From, d.Reason)
+			say("%s  %s: %s return %s, %s return %s, the reviewed difference %s: %s\n", name, d.Session, c.Before.Source, d.Before,
+				c.From.Source, d.From, d.Expected, d.Reason)
 		}
 		for _, g := range v.Gaps {
 			say("%smissing sessions kept as a gap: %d from %s (%s)\n", name, g.Sessions, g.First, g.Source)

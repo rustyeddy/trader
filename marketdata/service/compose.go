@@ -58,8 +58,23 @@ type compositionRule struct {
 	window    int
 	// reviewed lists sessions, by date, on which the two inputs' daily returns
 	// differ by more than tolerance because before is wrong there (after the
-	// cutover from supplies them, so nothing is corrected), with the reason.
-	reviewed map[string]string
+	// cutover from supplies them, so nothing is corrected): each waives only the
+	// discrepancy that was reviewed.
+	reviewed map[string]reviewedDiscrepancy
+}
+
+// reviewedDiscrepancy is one reviewed discrepancy: From's daily return minus
+// Before's, as measured when it was reviewed, and how far a later measurement may
+// differ from it (rounding of a re-adjusted history) and still be that one.
+type reviewedDiscrepancy struct {
+	difference, tolerance num.Rate
+	reason                string
+}
+
+// stooqDividend is a reviewed Stooq dividend that Stooq does not apply: From
+// (Alpaca) returns more than Before (Stooq) by the dividend's share of the price.
+func stooqDividend(difference string) reviewedDiscrepancy {
+	return reviewedDiscrepancy{difference: num.MustParseRate(difference), tolerance: num.MustParseRate("0.0001"), reason: stooqUnadjusted}
 }
 
 // stooqUnadjusted is why Stooq's return on a dividend's ex-date after March 2025
@@ -73,9 +88,12 @@ var compositions = map[seriesID]compositionRule{
 		before: "stooq", from: "alpaca",
 		cutover:   time.Date(2022, time.July, 5, 0, 0, 0, 0, time.UTC),
 		tolerance: num.MustParseRate("0.0001"), window: 20,
-		reviewed: map[string]string{
-			"2025-06-20": stooqUnadjusted, "2025-09-19": stooqUnadjusted, "2025-12-19": stooqUnadjusted,
-			"2026-03-20": stooqUnadjusted, "2026-06-18": stooqUnadjusted,
+		// The differences measured on Stooq sha256:54b64bba… and Alpaca
+		// sha256:d6472a92… (ADR-100), each about a quarterly dividend over the price.
+		reviewed: map[string]reviewedDiscrepancy{
+			"2025-06-20": stooqDividend("0.00294093"), "2025-09-19": stooqDividend("0.00278469"),
+			"2025-12-19": stooqDividend("0.00296488"), "2026-03-20": stooqDividend("0.00272281"),
+			"2026-06-18": stooqDividend("0.00258955"),
 		},
 	},
 }
@@ -87,8 +105,12 @@ type Discrepancy struct {
 	// Before and From are each input's return, as a decimal (0.01 is 1%).
 	Before string `json:"before_return"`
 	From   string `json:"from_return"`
-	// Reason is the reviewed reason of a discrepancy after the cutover.
-	Reason string `json:"reason,omitempty"`
+	// Expected is the reviewed difference, From's return minus Before's, and
+	// Reason its reason, for a reviewed discrepancy after the cutover.
+	Expected string `json:"expected_difference,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+	// difference is From's return minus Before's.
+	difference num.Rate
 }
 
 // CarriedGap is a run of sessions missing from a composed series: an input's own
@@ -145,14 +167,16 @@ func Composes(source, instrument, interval string) bool {
 // for BuildSeries, Strict when the composed series is already published. It
 // writes nothing.
 //
-// Each input must load whole (Load: no bad, stale or mixed month; gaps allowed)
-// from a published version. Both must have the cutover session, and at least
-// window overlapping sessions before it. The factor is From's close over Before's
-// on the cutover session (RebaseCloseRatioV1); on every overlapping session of
-// the window either side of the cutover the ratio of the closes must be within
-// tolerance of it (no level step at the handoff); and on every overlapping
-// session from the cutover on the two daily returns must agree within tolerance,
-// unless the session is on the reviewed list. Otherwise it is ErrComposition.
+// Each input must load whole from the published version it resolves to: every
+// month its manifest lists, none missing, bad, stale or mixed; the sessions
+// missing inside them are gaps. Both must have the cutover session, and window
+// overlapping sessions before it and window after it. The factor is From's close
+// over Before's on the cutover session (RebaseCloseRatioV1); on each of those
+// overlapping sessions the ratio of the closes must be within tolerance of it (no
+// level step at the handoff); and on every overlapping session from the cutover
+// on the two daily returns must agree within tolerance, unless the session is on
+// the reviewed list with the same difference, within that entry's tolerance.
+// Otherwise it is ErrComposition.
 //
 // The composed series is Before's bars before the cutover, rebased, and From's
 // from it on, unchanged: the cutover session comes from From, once, and a session
@@ -233,8 +257,9 @@ func Compose(ctx context.Context, instrument, interval string) (Composed, error)
 	return out, nil
 }
 
-// loadPublished loads the whole of one input from its current published version:
-// every month it lists, gaps allowed, nothing bad or stale.
+// loadPublished loads the whole of one input from its current published version,
+// resolved once: every month its manifest lists must load (none missing, bad or
+// stale), and the sessions missing inside them are kept as gaps.
 func loadPublished(ctx context.Context, source, instrument, interval string) (LoadResult, error) {
 	s, err := canonical.Current(source, instrument, canonical.Interval(interval))
 	if err != nil {
@@ -248,13 +273,25 @@ func loadPublished(ctx context.Context, source, instrument, interval string) (Lo
 		return LoadResult{}, fmt.Errorf("%w: %s %s %s has no published version: build it", ErrComposition, source, instrument, interval)
 	}
 	first, last := keys[0], keys[len(keys)-1]
-	got, err := Load(ctx, LoadRequest{Source: source, Instrument: instrument, Interval: interval,
+	// AllowMissing keeps the gaps between bars; a listed month that does not
+	// load is refused below, so it cannot pass as one.
+	got, err := loadFrom(ctx, LoadRequest{Source: source, Instrument: instrument, Interval: interval,
 		From: time.Date(first.Year, first.Month, 1, 0, 0, 0, 0, time.UTC), To: time.Date(last.Year, last.Month+1, 1, 0, 0, 0, 0, time.UTC),
-		AllowMissing: true})
+		AllowMissing: true}, s)
 	if err != nil {
 		return LoadResult{}, fmt.Errorf("%w: %s %s %s: %w", ErrComposition, source, instrument, interval, err)
 	}
-	if got.Data == nil || got.Data.Version == "" || len(got.Series.Bars) == 0 {
+	listed := make(map[[2]int]bool, len(keys))
+	for _, k := range keys {
+		listed[[2]int{k.Year, int(k.Month)}] = true
+	}
+	for _, m := range got.Months {
+		if listed[[2]int{m.Year, int(m.Month)}] && m.State != Loaded {
+			return LoadResult{}, fmt.Errorf("%w: %s %s %s version %s lists %04d-%02d, which is %s", ErrComposition,
+				source, instrument, interval, s.Version, m.Year, int(m.Month), m.State)
+		}
+	}
+	if got.Data == nil || got.Data.Version != s.Version || len(got.Series.Bars) == 0 {
 		return LoadResult{}, fmt.Errorf("%w: %s %s %s is not a published trade-price series", ErrComposition, source, instrument, interval)
 	}
 	return got, nil
@@ -312,7 +349,8 @@ func (ov overlap) verify(rule compositionRule, cutover time.Time, out *Composed)
 	lastUnexplained := 0 // the index in times of the latest discrepancy not on the list; 0 for none
 	for _, i := range discrepancies {
 		d := ov.discrepancy(i)
-		reason, listed := rule.reviewed[d.Session]
+		r, onList := rule.reviewed[d.Session]
+		listed := onList && !beyond(d.difference, r.difference, r.tolerance)
 		if !listed {
 			lastUnexplained = i
 		}
@@ -321,8 +359,11 @@ func (ov overlap) verify(rule compositionRule, cutover time.Time, out *Composed)
 			v.BeforeCutover++
 			out.Discrepancies = append(out.Discrepancies, d)
 		case listed:
-			d.Reason = reason
+			d.Expected, d.Reason = r.difference.String(), r.reason
 			v.Reviewed = append(v.Reviewed, d)
+		case onList:
+			unexplained = append(unexplained, fmt.Sprintf("%s (%s %s, %s %s: a difference of %s, not the reviewed %s)", d.Session,
+				rule.before, d.Before, rule.from, d.From, d.difference, r.difference))
 		default:
 			unexplained = append(unexplained, fmt.Sprintf("%s (%s %s, %s %s)", d.Session, rule.before, d.Before, rule.from, d.From))
 		}
@@ -372,21 +413,27 @@ func (ov overlap) discrepancies(tolerance num.Rate) ([]int, error) {
 // discrepancy describes the returns of the overlapping session at index i.
 func (ov overlap) discrepancy(i int) Discrepancy {
 	p, t := ov.times[i-1].Unix(), ov.times[i].Unix()
-	ret := func(bars map[int64]marketdata.Bar) string {
+	ret := func(bars map[int64]marketdata.Bar) num.Rate {
 		r, _ := bars[t].Trade.Close.Div(bars[p].Trade.Close) // discrepancies divided these already
 		r, _ = r.Sub(rateOne)
-		return r.String()
+		return r
 	}
-	return Discrepancy{Session: sessionDate(ov.times[i]), Before: ret(ov.before), From: ret(ov.from)}
+	b, f := ret(ov.before), ret(ov.from)
+	diff, _ := f.Sub(b)
+	return Discrepancy{Session: sessionDate(ov.times[i]), Before: b.String(), From: f.String(), difference: diff}
 }
 
-// levelCheck is the factor at the overlapping session at index at, if the ratio
-// of the closes is within tolerance of it on every overlapping session of the
-// window either side (at least window before it), and ErrComposition otherwise.
+// levelCheck is the factor at the overlapping session at index at, if there are
+// window overlapping sessions before it and window after it, and the ratio of
+// the closes is within tolerance of it on each of them; ErrComposition otherwise.
 func (ov overlap) levelCheck(rule compositionRule, at int) (num.Rate, error) {
 	if at < rule.window {
 		return num.Rate{}, fmt.Errorf("%w: %d overlapping sessions before the cutover %s, fewer than the %d the level check needs",
 			ErrComposition, at, sessionDate(ov.times[at]), rule.window)
+	}
+	if after := len(ov.times) - 1 - at; after < rule.window {
+		return num.Rate{}, fmt.Errorf("%w: %d overlapping sessions after the cutover %s, fewer than the %d the level check needs",
+			ErrComposition, after, sessionDate(ov.times[at]), rule.window)
 	}
 	factor, err := ov.ratio(ov.times[at])
 	if err != nil {
@@ -396,7 +443,7 @@ func (ov overlap) levelCheck(rule compositionRule, at int) (num.Rate, error) {
 	if err != nil {
 		return num.Rate{}, err
 	}
-	for i := at - rule.window; i < min(at+rule.window, len(ov.times)); i++ {
+	for i := at - rule.window; i <= at+rule.window; i++ {
 		r, err := ov.ratio(ov.times[i])
 		if err != nil {
 			return num.Rate{}, err
@@ -425,10 +472,7 @@ func beyond(a, b, tolerance num.Rate) bool {
 // largest orders discrepancies by the size of the difference, largest first.
 func largest(a, b Discrepancy) int {
 	size := func(d Discrepancy) num.Rate {
-		x, _ := num.ParseRate(d.Before)
-		y, _ := num.ParseRate(d.From)
-		z, _ := x.Sub(y)
-		z, _ = z.Abs()
+		z, _ := d.difference.Abs()
 		return z
 	}
 	return size(b).Cmp(size(a))

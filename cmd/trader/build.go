@@ -94,10 +94,11 @@ Stooq supplies the sessions before the cutover (2022-07-05, the first verified
 Alpaca SIP session), its prices multiplied by Alpaca's close over Stooq's on the
 cutover session, and Alpaca every session from it on, unchanged; a session
 either lacks stays missing, a gap that status and audit report. It refuses,
-publishing nothing, unless both inputs load whole, the price ratio stays within
-the tolerance of the factor over the 20 overlapping sessions either side of the
-cutover, and every overlapping daily return from the cutover on agrees within
-the tolerance or is on the reviewed list. The composed bars are archived as one
+publishing nothing, unless both inputs load whole (every month their published
+versions list), the price ratio stays within the tolerance of the factor over 20
+overlapping sessions before the cutover and 20 after it, and every overlapping
+daily return from the cutover on agrees within the tolerance or is on the
+reviewed list with its reviewed difference. The composed bars are archived as one
 snapshot under composite/snapshots/SPY/ and published as a new version under
 composite/versions/SPY/d1/; once the series is published, a build that would
 drop a bar or add a gap publishes nothing. Every bar is available at 04:15 New

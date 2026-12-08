@@ -232,12 +232,7 @@ func Load(ctx context.Context, req LoadRequest) (LoadResult, error) {
 	case !req.To.After(req.From):
 		return LoadResult{}, fmt.Errorf("%w: the end must be after the start", ErrInvalidRequest)
 	}
-	from, to := req.From.UTC(), req.To.UTC()
-
-	result := LoadResult{Series: marketdata.Series{Source: req.Source, Instrument: req.Instrument, Interval: req.Interval}}
-	var bars []marketdata.Bar
-	var stopped []MonthStatus
-	var first *canonical.File // the first file read: the series the others must be
+	from := req.From.UTC()
 	// The series is resolved once: every month is read from the version current
 	// now, even if another is published while the months are read (ADR-098).
 	if err := (canonical.Key{Source: req.Source, Symbol: req.Instrument, Interval: interval, Year: from.Year(), Month: from.Month()}).Validate(); err != nil {
@@ -247,6 +242,18 @@ func Load(ctx context.Context, req LoadRequest) (LoadResult, error) {
 	if err != nil {
 		return LoadResult{}, err
 	}
+	return loadFrom(ctx, req, series)
+}
+
+// loadFrom is Load from a series already resolved (canonical.Current), so a
+// caller that resolved it reads exactly that version. req has been checked.
+func loadFrom(ctx context.Context, req LoadRequest, series canonical.Series) (LoadResult, error) {
+	from, to := req.From.UTC(), req.To.UTC()
+	interval := series.Interval
+	result := LoadResult{Series: marketdata.Series{Source: req.Source, Instrument: req.Instrument, Interval: req.Interval}}
+	var bars []marketdata.Bar
+	var stopped []MonthStatus
+	var first *canonical.File // the first file read: the series the others must be
 	for ms := time.Date(from.Year(), from.Month(), 1, 0, 0, 0, 0, time.UTC); ms.Before(to); ms = ms.AddDate(0, 1, 0) {
 		if err := ctx.Err(); err != nil {
 			return LoadResult{}, err

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -27,7 +29,7 @@ var cutover2024 = day(time.March, 1)
 // withRule replaces the SPY composition with a small one for the test: Stooq
 // before 2024-03-01 and Alpaca from it, a tolerance of 1 bp and a window of five
 // overlapping sessions, and reviewed as given.
-func withRule(t *testing.T, reviewed map[string]string) {
+func withRule(t *testing.T, reviewed map[string]reviewedDiscrepancy) {
 	t.Helper()
 	saved := compositions[spyComposite]
 	compositions[spyComposite] = compositionRule{before: "stooq", from: "alpaca", cutover: cutover2024,
@@ -286,9 +288,13 @@ func TestCompose_ADiscrepancyAfterTheCutoverIsRefusedUnlessReviewed(t *testing.T
 		require.ErrorIs(t, err, ErrComposition)
 		assert.ErrorContains(t, err, "the reviewed list does not explain it: 2024-03-20 (stooq ")
 	})
+	// Stooq falls by 0.3% more than Alpaca: Alpaca's return minus Stooq's is
+	// 0.003 times the day's ratio, 0.003 within 0.00003 at the fixture's prices.
+	reviewed := map[string]reviewedDiscrepancy{"2024-03-20": {difference: num.MustParseRate("0.003"),
+		tolerance: num.MustParseRate("0.0001"), reason: "stooq lacks the dividend"}}
 	t.Run("reviewed", func(t *testing.T) {
 		storetest.Root(t)
-		withRule(t, map[string]string{"2024-03-20": "stooq lacks the dividend"})
+		withRule(t, reviewed)
 		_, alpaca := fixture(t, stooqUnadjustedFromMarch20)
 
 		composed, _ := composeAndBuild(t, builtAt.Add(time.Hour))
@@ -296,12 +302,112 @@ func TestCompose_ADiscrepancyAfterTheCutoverIsRefusedUnlessReviewed(t *testing.T
 		require.Len(t, composed.Check.Reviewed, 1)
 		assert.Equal(t, "2024-03-20", composed.Check.Reviewed[0].Session)
 		assert.Equal(t, "stooq lacks the dividend", composed.Check.Reviewed[0].Reason)
+		assert.Equal(t, "0.003", composed.Check.Reviewed[0].Expected)
 		got, err := loadComposite(t, false)
 		require.NoError(t, err)
 		want, err := Load(context.Background(), LoadRequest{Source: "alpaca", Instrument: "SPY", Interval: "d1", From: day(time.March, 20), To: day(time.March, 21)})
 		require.NoError(t, err)
 		assert.Equal(t, want.Series.Bars[0].Trade, barOn(t, got.Series.Bars, day(time.March, 20)).Trade, "Alpaca's bar, not corrected")
 		assert.Equal(t, alpaca.Version, composed.Composition.From.Version)
+	})
+	// The same date with another discrepancy (#801 review): Alpaca also falls by
+	// 3% from 2024-03-20. A reviewed date waives only the reviewed difference.
+	t.Run("another discrepancy on a reviewed date", func(t *testing.T) {
+		storetest.Root(t)
+		withRule(t, reviewed)
+		fixture(t, func(source string, d time.Time, c num.Price) num.Price {
+			c = stooqUnadjustedFromMarch20(source, d, c)
+			if source == "alpaca" && !d.Before(day(time.March, 20)) {
+				v, err := c.MulRate(num.MustParseRate("0.97"))
+				require.NoError(t, err)
+				return v
+			}
+			return c
+		})
+
+		_, err := Compose(context.Background(), "SPY", "d1")
+
+		require.ErrorIs(t, err, ErrComposition)
+		assert.ErrorContains(t, err, "2024-03-20 (stooq ")
+		assert.ErrorContains(t, err, "not the reviewed 0.003)")
+	})
+}
+
+// TestCompose_RefusesAnInputMissingAMonthItsManifestLists (#801 review): the
+// first Stooq month's file is gone while the version's manifest still lists it.
+// The composition reads that version and refuses, rather than composing without
+// January under a version that names the whole input.
+func TestCompose_RefusesAnInputMissingAMonthItsManifestLists(t *testing.T) {
+	root := storetest.Root(t)
+	withRule(t, nil)
+	fixture(t, unchanged)
+	s, err := canonical.Current("stooq", "SPY", canonical.D1)
+	require.NoError(t, err)
+	path, err := s.Path(spyKey(time.January))
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(filepath.Join(root, path)))
+
+	_, err = Compose(context.Background(), "SPY", "d1")
+
+	require.ErrorIs(t, err, ErrComposition)
+	assert.ErrorContains(t, err, "stooq SPY d1 version "+s.Version+" lists 2024-01, which is missing")
+}
+
+// TestCompose_TheLevelWindowIsFullOnBothSides (#801 review): the window needs
+// five overlapping sessions after the cutover as well as before, and the fifth
+// is checked.
+func TestCompose_TheLevelWindowIsFullOnBothSides(t *testing.T) {
+	stooqThrough := func(last time.Time) func(string, time.Time, num.Price) num.Price {
+		return func(source string, d time.Time, c num.Price) num.Price {
+			if source == "stooq" && d.After(last) {
+				return num.Price{}
+			}
+			return c
+		}
+	}
+	t.Run("five sessions after the cutover", func(t *testing.T) {
+		storetest.Root(t)
+		withRule(t, nil)
+		fixture(t, stooqThrough(day(time.March, 8)))
+		_, err := Compose(context.Background(), "SPY", "d1")
+		require.NoError(t, err)
+	})
+	for name, last := range map[string]time.Time{"four": day(time.March, 7), "none": cutover2024} {
+		t.Run(name+" after the cutover", func(t *testing.T) {
+			storetest.Root(t)
+			withRule(t, nil)
+			fixture(t, stooqThrough(last))
+
+			_, err := Compose(context.Background(), "SPY", "d1")
+
+			require.ErrorIs(t, err, ErrComposition)
+			assert.ErrorContains(t, err, "overlapping sessions after the cutover 2024-03-01, fewer than the 5 the level check needs")
+		})
+	}
+	// Alpaca drifts by 0.6 bp on 03-07 and again on 03-08, the fifth session
+	// after the cutover: each return agrees within 1 bp, the level on 03-08 does not.
+	t.Run("a level step on the last session of the window", func(t *testing.T) {
+		storetest.Root(t)
+		withRule(t, nil)
+		fixture(t, func(source string, d time.Time, c num.Price) num.Price {
+			factor := ""
+			switch {
+			case source != "alpaca" || d.Before(day(time.March, 7)):
+				return c
+			case d.Equal(day(time.March, 7)):
+				factor = "1.00006"
+			default:
+				factor = "1.00012"
+			}
+			v, err := c.MulRate(num.MustParseRate(factor))
+			require.NoError(t, err)
+			return v
+		})
+
+		_, err := Compose(context.Background(), "SPY", "d1")
+
+		require.ErrorIs(t, err, ErrComposition)
+		assert.ErrorContains(t, err, "a level step at the handoff: on 2024-03-08")
 	})
 }
 
