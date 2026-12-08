@@ -99,6 +99,7 @@ func TestRefresh_FetchesFromTheWatermarkAndLeavesACurrentSeriesAlone(t *testing.
 	assert.Equal(t, RefreshIncomplete, rec.Result)
 	assert.Equal(t, "bars through 2024-01-03T05:00:00Z; expected 2024-01-03T11:00:00Z", rec.Error)
 	assert.Equal(t, mdservice.Behind, rec.State)
+	assert.Equal(t, utc(2024, 1, 3, 11), rec.Cutoff, "the attempt records the bar it aimed for")
 
 	plan, err := PlanRefresh(context.Background(), refreshNow)
 	require.NoError(t, err)
@@ -215,4 +216,47 @@ func TestRefresh_ABadLaterMonthPublishesNothing(t *testing.T) {
 	assert.Equal(t, before, after, "the published series is unchanged")
 	_, err = os.Stat(filepath.Join(root, "oanda", "canonical", "EURUSD", "2024", "02"))
 	assert.ErrorIs(t, err, os.ErrNotExist, "February is not published")
+}
+
+func TestRefresh_APublishFailureRestoresTheSeries(t *testing.T) {
+	root := storetest.Root(t)
+	enroll(t, refreshEURUSD, "2024-01-30")
+	f := &dlFetcher{series: dlHourly(utc(2024, 1, 30, 0), 36)} // through 2024-01-31 11:00
+	_, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", utc(2024, 1, 31, 12).Add(5*time.Minute), nil, nil)
+	require.NoError(t, err)
+	janFile := filepath.Join(root, "oanda", "canonical", "EURUSD", "2024", "01", "EURUSD-2024-01-h1.csv")
+	before, err := os.ReadFile(janFile)
+	require.NoError(t, err)
+
+	// The rest of January and February are clean, but February's canonical file
+	// cannot be written: its directory is read-only.
+	f.series = dlHourly(utc(2024, 1, 30, 0), 60) // through 2024-02-01 11:00
+	feb := filepath.Join(root, "oanda", "canonical", "EURUSD", "2024", "02")
+	require.NoError(t, os.MkdirAll(feb, 0o755))
+	require.NoError(t, os.Chmod(feb, 0o555))
+	t.Cleanup(func() { _ = os.Chmod(feb, 0o755) })
+	if os.Geteuid() == 0 {
+		t.Skip("root writes through a read-only directory")
+	}
+	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", utc(2024, 2, 1, 12).Add(5*time.Minute), nil, nil)
+	require.ErrorIs(t, err, ErrSeriesRefreshFailed)
+	rec := report.Results[0].Record
+	assert.Equal(t, RefreshFailed, rec.Result)
+	assert.Contains(t, rec.Error, "publish oanda/canonical/EURUSD/2024/02/EURUSD-2024-02-h1.csv")
+
+	after, err := os.ReadFile(janFile)
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "January, published before February failed, is restored")
+	assert.Equal(t, utc(2024, 1, 31, 11), rec.LastBar)
+}
+
+func TestRefresh_AnEmptyFirstResponseIsIncomplete(t *testing.T) {
+	storetest.Root(t)
+	enroll(t, refreshEURUSD, "2024-01-02")
+	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(&dlFetcher{}), "test", refreshNow, nil, nil)
+	require.ErrorIs(t, err, ErrSeriesRefreshFailed)
+	rec := report.Results[0].Record
+	assert.Equal(t, RefreshIncomplete, rec.Result, "no published coverage after a due backfill is not ok")
+	assert.Equal(t, "no bars published: the provider served none from 2024-01-02T00:00:00Z", rec.Error)
+	assert.True(t, rec.LastBar.IsZero())
 }

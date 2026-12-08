@@ -301,10 +301,17 @@ func refreshEnrolled(ctx context.Context, log *slog.Logger, f refreshers, owner 
 		if cutoff.IsZero() {
 			cutoff = after.Expected
 		}
-		if rec.Result == RefreshOK && it.Action == ActionDownload && !cutoff.IsZero() && after.LastBar.Before(cutoff) {
+		rec.Cutoff = cutoff
+		short := !cutoff.IsZero() && after.LastBar.Before(cutoff)
+		empty := after.LastBar.IsZero() // a download that left no bar at all
+		if rec.Result == RefreshOK && it.Action == ActionDownload && (short || empty) {
 			// Every step ran, but the series still ends short of the cutoff.
 			rec.Result = RefreshIncomplete
-			rec.Error = fmt.Sprintf("bars through %s; expected %s", stampOrNone(after.LastBar), cutoff.Format(time.RFC3339))
+			if empty {
+				rec.Error = "no bars published: the provider served none from " + it.From.Format(time.RFC3339)
+			} else {
+				rec.Error = fmt.Sprintf("bars through %s; expected %s", stampOrNone(after.LastBar), cutoff.Format(time.RFC3339))
+			}
 			failed++
 			log.Warn("refresh incomplete", "series", it.String(), "last_bar", after.LastBar, "expected", cutoff)
 		}

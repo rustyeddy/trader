@@ -69,6 +69,10 @@ type RefreshRecord struct {
 	LastBar time.Time `yaml:"last_bar,omitempty" json:"last_bar,omitzero"`
 	// State is the series' inventory state after the attempt.
 	State SeriesState `yaml:"state,omitempty" json:"state,omitempty"`
+	// Cutoff is the latest bar the attempt aimed for: the plan's expected bar,
+	// or for a series with no bar yet, the one expected once it has bars. A check
+	// judges the attempt against it, not against a later clock. Zero when unknown.
+	Cutoff time.Time `yaml:"cutoff,omitempty" json:"cutoff,omitzero"`
 }
 
 // Enrollment is one series Trader has been asked to keep current.

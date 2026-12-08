@@ -257,8 +257,8 @@ endpoints change the data root; without the flag they are not served (`404`).
 Bodies are JSON and strict: an unknown field is `400`. A plan item is a series with its
 `action` (`download`, `none`, `skip`), `state`, `last_bar`, `expected`, the window
 `from` and `to`, and a `reason` when skipped. A result is a series with its `record`:
-`started`, `ended`, `result` (`ok`, `failed`, `skipped`, `incomplete`), `error`, `last_bar` and
-`state`. Only one refresh runs at a time: a second `POST` while one runs, here or in
+`started`, `ended`, `result` (`ok`, `failed`, `skipped`, `incomplete`), `error`, `last_bar`,
+`state` and `cutoff`, the latest bar the attempt aimed for. Only one refresh runs at a time: a second `POST` while one runs, here or in
 another process (the nightly timer), is `409` with the running job's id when it is this
 server's. The server remembers its last twenty jobs; each series' last attempt is also
 recorded in the store.

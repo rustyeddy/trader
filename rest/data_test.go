@@ -151,5 +151,5 @@ func TestDataEndpoints_AreServedOnlyWhenConfigured(t *testing.T) {
 	h := NewHandler(Config{})
 	code, out := do(t, h, http.MethodPost, RefreshPath, "")
 	assert.Equal(t, http.StatusNotFound, code)
-	assert.Equal(t, "no such endpoint; the API has "+BarsPath, out["error"].(map[string]any)["message"])
+	assert.Equal(t, "no such endpoint; the API has "+BarsPath+", "+ManifestPath, out["error"].(map[string]any)["message"])
 }

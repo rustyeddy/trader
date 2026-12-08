@@ -20,8 +20,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"time"
 
+	"github.com/rustyeddy/trader/internal/store"
 	"github.com/rustyeddy/trader/marketdata"
 	"github.com/rustyeddy/trader/marketdata/internal/canonical"
 )
@@ -93,9 +95,11 @@ var ErrBadRecords = errors.New("service: bad records; nothing published")
 // convert and none has a bad record; otherwise it publishes nothing and the
 // series on disk is unchanged (ErrBadRecords, or the conversion's error). It is
 // the refresh's build (ADR-101): an update either extends the published series
-// cleanly or leaves it as it was. Each month is then published atomically, in
-// order; a write that fails part-way leaves earlier months published, each whole
-// and clean. The results come in the partitions' order.
+// cleanly or leaves it as it was. The months are then published in order, each
+// atomically; if a write fails, every month already published is restored to the
+// bytes it had (or removed if it was new), so an error leaves the series exactly
+// as it was. Only a crash during publication can leave some months new and some
+// old, each whole and clean. The results come in the partitions' order.
 func BuildStaged(ctx context.Context, parts []marketdata.SourcePartition, builtAt time.Time) ([]Result, error) {
 	files := make([]canonical.File, len(parts))
 	results := make([]Result, len(parts))
@@ -109,14 +113,49 @@ func BuildStaged(ctx context.Context, parts []marketdata.SourcePartition, builtA
 		}
 		files[i], results[i] = f, res
 	}
+	// What each target holds now, to restore if a later write fails.
+	prev := make([][]byte, len(files))
+	for i := range files {
+		data, err := store.Read(results[i].Path)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return nil, err
+		default:
+			prev[i] = data
+		}
+	}
 	for i := range files {
 		res, err := publish(ctx, files[i], results[i])
 		if err != nil {
-			return results[:i], err
+			err = fmt.Errorf("publish %s: %w", results[i].Path, err)
+			return nil, errors.Join(err, restore(ctx, results[:i+1], prev))
 		}
 		results[i] = res
 	}
 	return results, nil
+}
+
+// restore puts each published month back as it was before BuildStaged: its old
+// bytes, or no file when it was new.
+func restore(ctx context.Context, done []Result, prev [][]byte) error {
+	ctx = context.WithoutCancel(ctx)
+	var errs []error
+	for i, r := range done {
+		var err error
+		if prev[i] == nil {
+			err = store.Remove(ctx, r.Path)
+			if errors.Is(err, fs.ErrNotExist) {
+				err = nil
+			}
+		} else {
+			err = store.Write(ctx, r.Path, prev[i])
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("restore %s: %w", r.Path, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // prepare converts one partition into the canonical file to publish, without
