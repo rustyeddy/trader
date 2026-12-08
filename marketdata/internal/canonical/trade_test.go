@@ -104,6 +104,11 @@ func TestMetaSameBuild_ComparesTradeMeta(t *testing.T) {
 		"evidence": func(m *TradeMeta) { m.AdjustmentEvidence = EvidenceDocumented },
 		"snapshot": func(m *TradeMeta) { m.SnapshotFingerprint = "x" }, "as of": func(m *TradeMeta) { m.SnapshotAsOf = "x" },
 		"calendar": func(m *TradeMeta) { m.Calendar = "x" }, "feed": func(m *TradeMeta) { m.Feed = "sip" },
+		"composition": func(m *TradeMeta) { m.Composition = testComposition() },
+		"composition factor": func(m *TradeMeta) {
+			m.Composition = testComposition()
+			m.Composition.Factor = "1.5"
+		},
 	} {
 		o := tradeFile(t).Meta
 		change(o.Trade)
@@ -139,6 +144,57 @@ func TestTradeFile_RecordsTheFeedOnlyWhenThereIsOne(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "sip", got.Meta.Trade.Feed)
 	assert.Equal(t, *f.Meta.Trade, *got.Meta.Trade)
+}
+
+// testComposition is a composed series' identity (ADR-100).
+func testComposition() Composition {
+	return Composition{Cutover: "2022-07-05",
+		Before: CompositionInput{Source: "stooq", Snapshot: testSnapshot, Version: "20261208T032121.335425356Z-54b64bba890d"},
+		From: CompositionInput{Source: "alpaca", Feed: "sip", Snapshot: "sha256:" + strings.Repeat("d", 64),
+			Version: "20261207T171023.434073024Z-d6472a92a46c"},
+		Rebase: "before-ohlc-times-close-ratio-at-cutover-v1", Factor: "0.98363647"}
+}
+
+// TestTradeFile_RecordsACompositionOnlyForAComposedSeries writes a composed
+// series' identity as the last meta field and reads it back whole; a file from
+// one provider writes none, byte for byte as before.
+func TestTradeFile_RecordsACompositionOnlyForAComposedSeries(t *testing.T) {
+	assert.NotContains(t, encode(t, tradeFile(t)), `"composition"`)
+
+	f := tradeFile(t)
+	f.Key.Source, f.Meta.Trade.Composition = "composite", testComposition()
+	text := encode(t, f)
+	assert.Contains(t, text, `"snapshot_as_of":"2026-09-10","composition":{"cutover":"2022-07-05","before":{"source":"stooq","snapshot":"`+testSnapshot+`",`)
+	got, err := Decode(strings.NewReader(text))
+	require.NoError(t, err)
+	assert.Equal(t, *f.Meta.Trade, *got.Meta.Trade)
+}
+
+func TestComposition_Check(t *testing.T) {
+	require.NoError(t, testComposition().Check())
+	for name, change := range map[string]func(*Composition){
+		"no cutover":           func(c *Composition) { c.Cutover = "" },
+		"cutover not a date":   func(c *Composition) { c.Cutover = "2022-02-30" },
+		"no before source":     func(c *Composition) { c.Before.Source = "" },
+		"upper-case source":    func(c *Composition) { c.From.Source = "Alpaca" },
+		"upper-case feed":      func(c *Composition) { c.From.Feed = "SIP" },
+		"bad snapshot":         func(c *Composition) { c.Before.Snapshot = "sha256:abc" },
+		"no version":           func(c *Composition) { c.From.Version = "" },
+		"a version with a /":   func(c *Composition) { c.From.Version = "a/b" },
+		"one source twice":     func(c *Composition) { c.From.Source = "stooq" },
+		"no rule":              func(c *Composition) { c.Rebase = "" },
+		"no factor":            func(c *Composition) { c.Factor = "" },
+		"zero factor":          func(c *Composition) { c.Factor = "0" },
+		"too precise a factor": func(c *Composition) { c.Factor = "0.983636471" },
+	} {
+		c := testComposition()
+		change(&c)
+		err := c.Check()
+		assert.ErrorIs(t, err, ErrMalformedData, name)
+		f := tradeFile(t)
+		f.Meta.Trade.Composition = c
+		assert.Error(t, f.Validate(), name)
+	}
 }
 
 func TestTradeFile_RequiresCompleteMetadata(t *testing.T) {

@@ -68,7 +68,82 @@ type TradeMeta struct {
 	// (Alpaca's consolidated feed), for a source that offers more than one. It is
 	// empty for a source with a single feed (stooq), and then not written.
 	Feed string
+	// Composition says how a series composed from two published series was
+	// joined (ADR-100): the zero value for a series from one provider, and then
+	// not written.
+	Composition Composition
 }
+
+// Composition is the identity of a series composed from two published trade-price
+// series of one instrument and interval (ADR-100): the sessions before Cutover
+// come from Before, rebased, and those from Cutover on from From, unchanged.
+// Every field but the inputs' Feed is required in a composed series. It is
+// comparable, so it is part of TradeMeta's equality and of Meta.SameBuild.
+type Composition struct {
+	// Cutover is the first session From supplies, YYYY-MM-DD (New York).
+	Cutover string `json:"cutover"`
+	// Before and From are the two inputs, each as its published version.
+	Before CompositionInput `json:"before"`
+	From   CompositionInput `json:"from"`
+	// Rebase names the rule that put Before's prices on From's basis, and Factor
+	// is the factor it gave, an exact decimal: Before's open, high, low and close
+	// were each multiplied by it.
+	Rebase string `json:"rebase"`
+	Factor string `json:"factor"`
+}
+
+// CompositionInput is one published input of a Composition.
+type CompositionInput struct {
+	// Source is the input's source, such as "stooq", and Feed its feed when the
+	// source has more than one ("sip" for alpaca).
+	Source string `json:"source"`
+	Feed   string `json:"feed,omitempty"`
+	// Snapshot is the fingerprint of the input's snapshot and Version the
+	// published version that was read (ADR-098).
+	Snapshot string `json:"snapshot"`
+	Version  string `json:"version"`
+}
+
+// IsZero reports whether c is the zero Composition: a series from one provider.
+func (c Composition) IsZero() bool { return c == Composition{} }
+
+// Check reports what makes a Composition unusable in a composed series, or nil.
+func (c Composition) Check() error {
+	bad := func(format string, args ...any) error {
+		return fmt.Errorf("%w: composition: %s", ErrMalformedData, fmt.Sprintf(format, args...))
+	}
+	if _, err := time.Parse(time.DateOnly, c.Cutover); err != nil {
+		return bad("cutover %q is not a YYYY-MM-DD date", c.Cutover)
+	}
+	for _, in := range []struct {
+		name string
+		CompositionInput
+	}{{"before", c.Before}, {"from", c.From}} {
+		switch {
+		case in.Source == "" || strings.Trim(in.Source, lowerDigits) != "":
+			return bad("%s source %q is not lower-case letters and digits", in.name, in.Source)
+		case strings.Trim(in.Feed, lowerDigits) != "":
+			return bad("%s feed %q is not lower-case letters and digits", in.name, in.Feed)
+		case !validFingerprint(in.Snapshot):
+			return bad("%s snapshot %q is not sha256:<64 hex digits>", in.name, in.Snapshot)
+		case validVersion(in.Version) != nil:
+			return bad("%s version %q is not a version", in.name, in.Version)
+		}
+	}
+	if c.Before.Source == c.From.Source {
+		return bad("both inputs are %s", c.Before.Source)
+	}
+	if c.Rebase == "" {
+		return bad("no rebase rule")
+	}
+	if f, err := num.ParseRate(c.Factor); err != nil || f.Sign() <= 0 {
+		return bad("factor %q is not a positive decimal", c.Factor)
+	}
+	return nil
+}
+
+// lowerDigits are the characters of a source or feed name.
+const lowerDigits = "abcdefghijklmnopqrstuvwxyz0123456789"
 
 // validFingerprint reports whether s is "sha256:" and 64 lower-case hex digits.
 func validFingerprint(s string) bool {
@@ -116,8 +191,11 @@ func (f File) checkTradeMeta() error {
 	if _, err := time.Parse(time.DateOnly, m.SnapshotAsOf); err != nil {
 		return bad("snapshot as-of %q is not a YYYY-MM-DD date", m.SnapshotAsOf)
 	}
-	if strings.Trim(m.Feed, "abcdefghijklmnopqrstuvwxyz0123456789") != "" {
+	if strings.Trim(m.Feed, lowerDigits) != "" {
 		return bad("feed %q is not lower-case letters and digits", m.Feed)
+	}
+	if !m.Composition.IsZero() {
+		return m.Composition.Check()
 	}
 	return nil
 }
