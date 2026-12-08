@@ -461,7 +461,7 @@ func catalogFor(source string) (*catalog, error) {
 }
 
 // spyEntryBufferRate is SPY's entry buffer as a fraction of its sizing price
-// (ADR-099, Proposed): 2%, the smallest whole percent that covers 99% of the
+// (ADR-099): 2%, the smallest whole percent that covers 99% of the
 // next-session opens of the Stooq SPY series, 2005-02-25 to 2026-09-10, on the
 // side a long buys (99.06%; 1%: 95.40%). A rate, not a price, because the
 // dividend adjustment scales every earlier price: a rate admits the same
