@@ -186,7 +186,7 @@ compare with them and stays refused.
 `--snapshot` pins the input: an archived snapshot under `<source>/snapshots/<SYM>/` that
 every month of the published series records: the version's `manifest.json`, or the
 `snapshot_fingerprint` in the `# meta` line of any month's file (a stale month no longer
-loads, so `data status` cannot print it; a rebuild that names another snapshot says which
+loads, so `data status` cannot print it; a rebuild that names another archived snapshot says which
 one the series records). Its bytes are verified against the fingerprint. Nothing is
 published, and the series is left as it was, when the snapshot was never archived, the
 series was built from another snapshot or there is none, or the rebuilt series has a bad
