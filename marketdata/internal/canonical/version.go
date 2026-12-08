@@ -217,36 +217,53 @@ func (s Series) ReadHeader(ctx context.Context, k Key) (Header, error) {
 	return Header{Key: k, Meta: d.build, Bars: *d.meta.BarCount, Bad: *d.meta.BadCount, FirstBar: d.first, LastBar: d.last}, nil
 }
 
-// Months returns the keys of the months this series has, in time order: the
-// files of its version, or those under Key.Path without one. A series with no
-// files has no months.
+// Months returns the keys of the months this series has, in time order. A
+// version's months are those its manifest lists, whether or not each file is
+// still there: a month the manifest names and the disk lacks reads as
+// ErrNotFound, never as a month the series does not have. Without a version they
+// are the files under Key.Path. A series with no files has no months.
 func (s Series) Months() ([]Key, error) {
-	dir, err := s.Dir()
-	if err != nil {
-		return nil, err
-	}
-	files, err := store.List(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("canonical: %w", err)
+	var rels []string
+	if s.Version != "" {
+		m, err := s.manifest()
+		if err != nil {
+			return nil, err
+		}
+		for rel := range m.Files {
+			rels = append(rels, rel)
+		}
+	} else {
+		dir, err := s.Dir()
+		if err != nil {
+			return nil, err
+		}
+		files, err := store.List(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("canonical: %w", err)
+		}
+		for _, file := range files {
+			if !store.IsTemp(file) {
+				rels = append(rels, strings.TrimPrefix(file, dir+string(filepath.Separator)))
+			}
+		}
 	}
 	base, err := layout.StageDir(s.Source, layout.Canonical)
 	if err != nil {
 		return nil, fmt.Errorf("canonical: %w", err)
 	}
 	var keys []Key
-	for _, file := range files {
-		if store.IsTemp(file) {
-			continue
-		}
+	for _, rel := range rels {
 		// A version mirrors the instrument's canonical directory, so a file in
 		// one parses as the same partition would.
-		rel := strings.TrimPrefix(file, dir+string(filepath.Separator))
 		p, err := layout.Parse(filepath.Join(base, s.Symbol, rel))
-		if err != nil || p.Interval != string(s.Interval) || p.Instrument != s.Symbol {
-			continue // the manifest, or another interval's months
+		switch {
+		case err != nil && s.Version != "":
+			return nil, fmt.Errorf("%w: %s's manifest lists %q", ErrVersion, s.Version, rel)
+		case err != nil || p.Interval != string(s.Interval) || p.Instrument != s.Symbol:
+			continue // another interval's months
 		}
 		keys = append(keys, Key{Source: s.Source, Symbol: s.Symbol, Interval: s.Interval, Year: p.Year, Month: p.Month})
 	}
@@ -254,6 +271,33 @@ func (s Series) Months() ([]Key, error) {
 		return time.Date(a.Year, a.Month, 1, 0, 0, 0, 0, time.UTC).Compare(time.Date(b.Year, b.Month, 1, 0, 0, 0, 0, time.UTC))
 	})
 	return keys, nil
+}
+
+// Snapshot is the fingerprint of the input the series' version was built from,
+// as its manifest records it; empty for a series with no version.
+func (s Series) Snapshot() (string, error) {
+	if s.Version == "" {
+		return "", nil
+	}
+	m, err := s.manifest()
+	return m.Snapshot, err
+}
+
+// manifest reads the version's manifest.
+func (s Series) manifest() (manifest, error) {
+	dir, err := s.Dir()
+	if err != nil {
+		return manifest{}, err
+	}
+	data, err := store.Read(filepath.Join(dir, manifestName))
+	if err != nil {
+		return manifest{}, fmt.Errorf("%w: %s: %w", ErrVersion, s.Version, err)
+	}
+	var m manifest
+	if err := json.Unmarshal(data, &m); err != nil || m.Files == nil {
+		return manifest{}, fmt.Errorf("%w: %s: the manifest cannot be read", ErrVersion, s.Version)
+	}
+	return m, nil
 }
 
 // Versioned lists, in order, the series of a source that have a pointer, as

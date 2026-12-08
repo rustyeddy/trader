@@ -628,3 +628,34 @@ func TestBuildSeries_ADividendRevisionIsPublishedAsOneVersion(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "before the dividend", string(raw), "and its input stays archived")
 }
+
+// TestBuildSeries_StrictRefusesWhenTheCurrentVersionLostAMonth is the review's
+// fixture (#796): a version of March 28 and April 1 whose March file is gone
+// while its manifest still lists it. A strict refresh must count March as a month
+// it cannot compare with, whether or not it covers March, and leave the pointer
+// where it was.
+func TestBuildSeries_StrictRefusesWhenTheCurrentVersionLostAMonth(t *testing.T) {
+	for name, next := range map[string][]time.Time{
+		"an April-only snapshot":       {day(time.April, 1)},
+		"a snapshot that covers March": {day(time.March, 28), day(time.April, 1), day(time.April, 2)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := storetest.Root(t)
+			ctx := context.Background()
+			first, err := BuildSeries(ctx, alpacaSnapshot("one", day(time.March, 28), day(time.April, 1)), builtAt)
+			require.NoError(t, err)
+			s, err := canonical.Current("alpaca", "SPY", canonical.D1)
+			require.NoError(t, err)
+			march, err := s.Path(alpacaKey(time.March))
+			require.NoError(t, err)
+			require.NoError(t, os.Remove(filepath.Join(root, march)))
+
+			_, err = BuildSeries(ctx, alpacaSnapshot("two", next...), builtAt.Add(time.Hour))
+
+			require.Error(t, err)
+			after, cerr := canonical.Current("alpaca", "SPY", canonical.D1)
+			require.NoError(t, cerr)
+			assert.Equal(t, first.Version, after.Version, "the pointer stays on the version it was")
+		})
+	}
+}

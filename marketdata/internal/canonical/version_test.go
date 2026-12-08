@@ -295,3 +295,28 @@ func TestVersioned_ListsTheSeriesWithAPointer(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, [][2]string{{"EURUSD", "h1"}}, got)
 }
+
+// TestSeries_AVersionsMonthsAreItsManifests: a month whose file is gone is still
+// a month of the version, and reads as ErrNotFound; an unreadable manifest is
+// ErrVersion.
+func TestSeries_AVersionsMonthsAreItsManifests(t *testing.T) {
+	root := storetest.Root(t)
+	files := monthFiles(t)
+	pub := publish(t, files, "sha256:aaaaaaaaaaaaaaaa", publishedAt)
+	require.NoError(t, os.Remove(filepath.Join(root, pub.Paths[0])))
+	s := current(t)
+
+	months, err := s.Months()
+
+	require.NoError(t, err)
+	assert.Equal(t, []Key{files[0].Key, files[1].Key}, months, "January is listed though its file is gone")
+	_, err = s.Read(context.Background(), files[0].Key)
+	assert.ErrorIs(t, err, ErrNotFound)
+	snapshot, err := s.Snapshot()
+	require.NoError(t, err)
+	assert.Equal(t, "sha256:aaaaaaaaaaaaaaaa", snapshot)
+
+	require.NoError(t, os.WriteFile(filepath.Join(root, "oanda", "versions", "EURUSD", "h1", pub.Version, manifestName), []byte("{"), 0o644))
+	_, err = s.Months()
+	assert.ErrorIs(t, err, ErrVersion)
+}
