@@ -61,6 +61,9 @@ var profiles = map[seriesID]seriesProfile{
 	{"stooq", "QQQ", "d1"}:  stooqTotalReturn,
 	{"stooq", "SPY", "d1"}:  stooqTotalReturn,
 	{"alpaca", "SPY", "d1"}: alpacaSIPTotalReturn,
+	// Stooq's history before the cutover, rebased onto Alpaca's SIP bars (ADR-100):
+	// the adjustment is established by comparing the two over their overlap.
+	{SourceComposite, "SPY", "d1"}: compositeTotalReturn,
 }
 
 var (
@@ -70,6 +73,10 @@ var (
 	// taken as final at 04:15 New York the next day (canonical.PolicyUSEquityOvernightV1).
 	alpacaSIPTotalReturn = seriesProfile{currency: "USD", adjustment: canonical.AdjustmentTotalReturn,
 		evidence: canonical.EvidenceDocumented, feed: "sip", policy: canonical.PolicyUSEquityOvernightV1}
+	// A composed series takes the later of its inputs' availability, Alpaca's, for
+	// every bar: late is safe, early is not (ADR-100).
+	compositeTotalReturn = seriesProfile{currency: "USD", adjustment: canonical.AdjustmentTotalReturn,
+		evidence: canonical.EvidenceObserved, policy: canonical.PolicyUSEquityOvernightV1}
 )
 
 // SupportsSeries reports whether BuildSeries has the market rules of a series.
@@ -122,6 +129,10 @@ type Snapshot struct {
 	// gap); any other is archived and ErrNotPublished, and the series on disk
 	// stays as it was.
 	Strict bool
+	// Composition is the identity of a composed series (Compose, ParseComposite),
+	// recorded in every file; it is required for such a series and must be zero
+	// for any other.
+	Composition Composition
 	// Rebuild rebuilds the published series from the archived input it was
 	// built from, under the builder, calendar and policies in force: the way to
 	// republish a series after an upgrade has made its months unreadable, which a
@@ -257,6 +268,7 @@ func BuildSeries(ctx context.Context, s Snapshot, builtAt time.Time) (SeriesBuil
 		PriceBasis: canonical.PriceBasisTrade, Currency: profile.currency, VolumeUnit: canonical.VolumeShares,
 		Adjustment: profile.adjustment, AdjustmentEvidence: profile.evidence,
 		SnapshotFingerprint: fingerprint, SnapshotAsOf: asOf, Calendar: canonical.CalendarUSEquityV3, Feed: profile.feed,
+		Composition: s.Composition,
 	}
 	for i := range files {
 		trade := meta
@@ -337,6 +349,10 @@ func checkSnapshot(s Snapshot) (seriesID, seriesProfile, error) {
 	profile, ok := profiles[id]
 	if !ok {
 		return none, seriesProfile{}, fmt.Errorf("%w: %s %s %s", ErrUnsupportedSeries, id.source, id.instrument, id.interval)
+	}
+	if Composes(id.source, id.instrument, id.interval) == s.Composition.IsZero() {
+		return none, seriesProfile{}, fmt.Errorf("%w: %s %s %s: a composed series, and only one, records its composition", ErrUnsupportedSeries,
+			id.source, id.instrument, id.interval)
 	}
 	if s.Feed != profile.feed {
 		return none, seriesProfile{}, fmt.Errorf("%w: %s %s %s is feed %q, the snapshot declares %q", ErrUnsupportedSeries,

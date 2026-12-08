@@ -51,6 +51,9 @@ type DataInfo struct {
 	// Version is the published version of the series that was read (ADR-098);
 	// empty for a series read where it was before versions.
 	Version string
+	// Composition is a composed series' identity (ADR-100); zero for a series
+	// from one provider.
+	Composition Composition
 }
 
 // MonthState is what one month's canonical file came to.
@@ -366,6 +369,7 @@ func dataInfo(m canonical.Meta) *DataInfo {
 		AvailabilityPolicy: m.AvailabilityPolicy, Calendar: t.Calendar, PriceBasis: t.PriceBasis, Currency: t.Currency,
 		VolumeUnit: t.VolumeUnit, Adjustment: string(t.Adjustment), AdjustmentEvidence: string(t.AdjustmentEvidence),
 		SnapshotFingerprint: t.SnapshotFingerprint, SnapshotAsOf: t.SnapshotAsOf, Feed: t.Feed,
+		Composition: t.Composition,
 	}
 }
 
@@ -390,6 +394,8 @@ func seriesDifference(a, b canonical.Meta) string {
 		return "calendar"
 	case x.Feed != y.Feed:
 		return "feed"
+	case x.Composition != y.Composition:
+		return "composition"
 	case x != y:
 		return "data description"
 	}
