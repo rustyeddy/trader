@@ -39,8 +39,9 @@ made the published months unreadable: a strict refresh (data download --source
 stooq, data build --source alpaca) refuses to compare with months it cannot read
 and stays refused. --snapshot pins the input: the fingerprint of a snapshot
 archived under <source>/snapshots/<SYM>/, which every month of the published
-series must record (the version's manifest, or each month's meta line for a
-series built before versions; trader data status prints it). The bytes are
+series must record (the version's manifest.json, or the snapshot_fingerprint
+in each month's # meta line for a series built before versions; a rebuild that
+names another snapshot says which one the series records). The bytes are
 verified against it and parsed as when they were first built.
 
 Nothing is published, and the series stays as it was, when the snapshot was never

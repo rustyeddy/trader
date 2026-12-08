@@ -180,6 +180,10 @@ over it), only if it still names the version the build compared against
 `Series.ReadHeader`, `Series.Months`): `Load` and `InventorySeries` do, so a load that
 overlaps a publication reads the version it started with, whole. No version a pointer
 has named is changed or removed, so the previous one stays for the runs that used it.
+`trader data rebuild` (`service.RebuildSeries`, `mdservice.Snapshot.Rebuild`) is the only
+way to publish over months that cannot be read: it rebuilds from the archived snapshot
+every month records (`canonical.ReadSnapshot`, `Series.RecordedSnapshots`) and publishes
+through the same `PublishVersion`; a strict refresh stays fail-closed.
 A series with no `current.json` is read where it was before versions,
 `<source>/canonical/<SYM>/...`: OANDA always (its layout and load path are unchanged),
 and a Stooq series built before versions until its next build or refresh, which

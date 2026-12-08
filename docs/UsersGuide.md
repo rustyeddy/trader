@@ -21,6 +21,7 @@ go run ./cmd/trader   # or run without building
 | `trader` | Backtests the six EMAX scenarios in `testdata/emax` and prints a summary of each. Deterministic: the output is the same every run. |
 | `trader data download` | Downloads OANDA bid/ask candles into the raw store. Needs a token and the network. With `--source stooq`, optionally refreshes the SPY and QQQ daily history from Stooq as a new snapshot; no token. With `--source alpaca`, downloads SPY daily bars from Alpaca's SIP feed into the raw store; needs Alpaca's keys. |
 | `trader data build` | Builds canonical bars from the raw store, SPY and QQQ daily bars from a Stooq file, or SPY daily bars from the Alpaca SIP raw months. Needs no token and makes no network call. |
+| `trader data rebuild` | Rebuilds a Stooq or Alpaca series from the archived input it was built from, as a new version, after an upgrade made it stale. Needs no token and makes no network call. |
 | `trader data status` | Shows which canonical months a range can load (loaded, bad, missing, stale) without changing anything, from OANDA, Stooq (`--source stooq`) or Alpaca (`--source alpaca`). Needs no token and makes no network call. |
 | `trader data summary` | Counts the market data the data root holds, one row per source and interval: current, behind, needs attention, raw only, unknown. Needs no instrument, range, token or network. |
 | `trader backtest` | Backtests canonical bars from the data store: EMAX on each instrument, one shared account. Needs no token and makes no network call. |
@@ -168,6 +169,31 @@ options and no date range: see [Stooq daily bars](stooq-daily.md).
 `--source alpaca --instrument SPY` builds SPY daily trade bars from the raw SIP months
 and publishes the whole series at once, or nothing: see
 [Alpaca SIP daily bars](alpaca-daily.md).
+
+### trader data rebuild
+
+```sh
+trader data rebuild --data-root /srv/data --source stooq --instrument SPY --snapshot sha256:54b64bba890d89495bc2108824ba378a3f7f92349d5021595499bbc47696ee6b
+```
+
+Rebuilds one published Stooq or Alpaca series (d1) from the archived input it was built
+from, under this binary's builder, calendar and availability policy, and publishes it as a
+new version, keeping the previous one (ADR-098). Use it after an upgrade makes a series
+stale: a new calendar or availability policy makes the published months unreadable, and a
+strict refresh (`data download --source stooq`, `data build --source alpaca`) refuses to
+compare with them and stays refused.
+
+`--snapshot` pins the input: an archived snapshot under `<source>/snapshots/<SYM>/` that
+every month of the published series records: the version's `manifest.json`, or the
+`snapshot_fingerprint` in the `# meta` line of any month's file (a stale month no longer
+loads, so `data status` cannot print it; a rebuild that names another snapshot says which
+one the series records). Its bytes are verified against the fingerprint. Nothing is
+published, and the series is left as it was, when the snapshot was never archived, the
+series was built from another snapshot or there is none, or the rebuilt series has a bad
+record or lacks a bar of a month that can still be read. Months that can no longer be read
+are counted (`months not compared (unreadable) N`). Output: one line per month, the
+snapshot, the comparison, `version <id>, replacing <id>, which is kept`, then a total.
+No network and no token.
 
 ### trader data status
 

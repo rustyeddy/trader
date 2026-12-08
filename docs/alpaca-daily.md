@@ -92,6 +92,14 @@ nothing.
 - The canonical header records `"feed":"sip"`; the REST `data` object, `trader data
   build` and the `data:` line of `trader data status` and `audit` print it.
 
+After an upgrade (a new calendar or availability policy) the published months are
+stale and the strict build refuses to compare with them; rebuild the series from the
+snapshot it records, as a new version that keeps the previous one (ADR-098 §7):
+
+```sh
+trader data rebuild --data-root /srv/data --source alpaca --instrument SPY --snapshot sha256:<the snapshot in alpaca/versions/SPY/d1/<current>/manifest.json>
+```
+
 ## Availability
 
 Until 2026-12-05 a daily bar was final at 20:00 New York: its volume counts pre-market

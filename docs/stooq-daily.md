@@ -175,11 +175,19 @@ Running the command again leaves every month `unchanged`.
 ## After upgrading
 
 A new calendar or availability policy makes files built earlier stale: they are reported,
-never served, until rebuilt. With the new binary:
+never served, until rebuilt, and a refresh refuses to compare with them. With the new
+binary:
 
-1. Run the build command for **SPY** and for **QQQ**. Each can also be built from its
-   archived snapshot (`--input stooq/snapshots/<SYM>/<sha256>.raw`, no `--member`) once it
-   has been archived. The input files and snapshots are only read.
+1. Rebuild **SPY** and **QQQ** from the archived snapshots they record (ADR-098 §7; the
+   `snapshot_fingerprint` in each month's `# meta` line, or the version's `manifest.json`):
+
+   ```sh
+   trader data rebuild --data-root /srv/data --source stooq --instrument SPY --snapshot sha256:54b64bba890d89495bc2108824ba378a3f7f92349d5021595499bbc47696ee6b
+   trader data rebuild --data-root /srv/data --source stooq --instrument QQQ --snapshot sha256:e5aa016e52bbf693368eafe6c900e7575644567fc14eb9e6017fdf1a4c0d8dc2
+   ```
+
+   Each publishes a new version and keeps the previous one (or, for a series built before
+   versions, leaves its old files in `stooq/canonical/`). The snapshots are only read.
 2. Restart `trader serve`: an older server cannot read the new files.
 
 ## What the data is

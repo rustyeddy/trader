@@ -13,15 +13,14 @@ decision, and ADR-095's rule that nothing splices sources stands until then). #7
 also stays responsible for validating the Stooq cutover and resolving material
 price discrepancies before the combined series is used for buy-and-hold.
 
-It stays Proposed (owner review of #796, 2026-12-07) until:
+The owner's second review of #796 (2026-12-07) accepted the versioned
+publication (section 6), the interim 04:15 cutoff (section 4) and the rebuild
+from a pinned archived input (section 7). It stays Proposed until:
 
 1. *Open: the availability boundary is verified* against post-rollout SIP data
    (section 4): which daily bar Alpaca's overnight prints land in, and when a
-   completed bar is available on the free feed. The checks possible on
-   2026-12-07 are recorded there, with the dates to re-check.
-2. *Addressed, for review: the publication guarantees* (section 5) are what
-   readers and recovery can rely on: immutable versions behind an atomic pointer
-   that each read resolves once, for Stooq and Alpaca alike.
+   completed bar is available on the free feed. The checks done so far are
+   recorded there, with the dates to re-check.
 
 The number stays 098; PR #799's equity-execution ADR moves to 099.
 
@@ -153,12 +152,27 @@ is retired.
   (through 16:37Z: 1,085,634 pre-market and 12,198,762 regular), by about a
   million shares, more than the 215,072 overnight shares to be told apart.
 
+*Checked on 2026-12-08 at 02:28Z, inconclusive* (step 1 of the list below):
+the completed 2026-12-07 bar has volume 40,029,082 and 636,115 trades (low
+718.92, close 721.14). The 1Min SIP bars from 04:00 to 20:00 sum to 39,896,329
+shares and 631,415 trades; with the overnight session of the 6th to the 7th,
+40,111,401 and 638,574. Neither matches: the bar is 132,753 shares and 4,700
+trades above the first and 82,319 shares and 2,459 trades below the second.
+Before the rollout the same comparison left 1,682 shares and 349 trades
+(2026-12-03) and 642,185 shares and 216 trades (2026-12-04, likely a print the
+1Min bars leave out), so volume cannot separate 215,072 shares, and the trade
+count, 4,700 above the 04:00 to 20:00 bars against a few hundred before,
+suggests that some but not all of the previous night's overnight trades are in
+the bar. That would place them before the bar's date ends, not after, but it is
+not established. The trades of that night by venue (FINRA ADF 6,758, NYSE Arca
+1,347, others 278) do not explain the 4,700 either.
+
 *Pending, with the dates to re-check:*
 
-1. After 2026-12-08 01:15Z (20:15 New York on the 7th): does the completed
-   1Day volume of 2026-12-07 equal the 1Min volume from 04:00 to 20:00, or that
-   plus the 215,072 shares from 21:00 on the 6th? This says whether overnight
-   trades land in the next trading date's bar.
+1. Done above, inconclusive: whether the completed 2026-12-07 bar counts the
+   overnight session of the 6th to the 7th. Next: compare its trades with the
+   SIP trades (not 1Min bars) by venue and condition over 04:00 to 20:00 and the
+   overnight window, which the 1Min bars filter.
 2. After 2026-12-08 09:15Z (04:15 New York on the 8th): is the 2026-12-07 bar
    unchanged since step 1? If it is, the overnight session after a date does not
    reach its bar and the bar is final at 20:00 New York plus the feed's delay.
@@ -246,6 +260,48 @@ rather than mixing versions, until the series is published again. Two processes
 publishing one series at once can lose one publication or remove the other's
 version in progress. A file changed by hand inside a version is read as it is.
 
+** 7. Rebuild from the pinned archived input
+
+A strict refresh stays fail-closed after an upgrade (owner decision, #796).
+To republish a series whose months an upgrade made unreadable, the operator runs
+
+#+begin_example
+trader data rebuild --source stooq|alpaca --instrument <SYM> --snapshot sha256:<hex>
+#+end_example
+
+which rebuilds the series from that archived snapshot, under the builder,
+calendar and availability policy in force, and publishes it through
+=canonical.PublishVersion= as a new version, keeping the previous one
+(=service.RebuildSeries=, =mdservice.Snapshot.Rebuild=). It publishes only when:
+
+- the snapshot is archived for the series and its bytes hash to the
+  fingerprint (=canonical.ReadSnapshot=): a rebuild never takes new input;
+- every month of the published series records that snapshot: the version's
+  manifest, or, for a series built before versions, each month's meta line,
+  read leniently so that a month the codec no longer reads still names its input
+  (=Series.RecordedSnapshots=); a series with no months is not rebuilt (build it);
+- the rebuilt series has no bad record and keeps every bar of the months on disk
+  that can still be read.
+
+Otherwise it is =ErrNotPublished= and the pointer stays where it was. Months that
+cannot be read are counted and reported, not compared: they are the output of
+the same pinned input under a retired build. There is no other override for
+unreadable published data. The input is parsed by its provider as when it was
+first built (=stooq.Parse=, =alpaca.Parse=).
+
+For the Stooq series on /srv/data, stale since #797 and built before versions,
+the commands are the owner's to run:
+
+#+begin_example
+trader data rebuild --data-root /srv/data --source stooq --instrument SPY --snapshot sha256:54b64bba890d89495bc2108824ba378a3f7f92349d5021595499bbc47696ee6b
+trader data rebuild --data-root /srv/data --source stooq --instrument QQQ --snapshot sha256:e5aa016e52bbf693368eafe6c900e7575644567fc14eb9e6017fdf1a4c0d8dc2
+#+end_example
+
+Rehearsed on a copy on 2026-12-08: SPY 5,418 bars in 260 months, QQQ 6,918 in
+331, each the first version of its series, every old month counted unreadable
+and none lost; the old files stay in =stooq/canonical/=. A strict audit then
+passes QQQ and fails SPY only on its known 2011-02-17 gap (#791).
+
 * Consequences
 
 - A refresh after a dividend publishes the whole history as one new version;
@@ -254,15 +310,14 @@ version in progress. A file changed by hand inside a version is read as it is.
   SPY). Pruning is not decided.
 - An Alpaca bar is usable at 04:15 New York the next day, Stooq's at the close,
   until the verification in section 4 allows otherwise.
-- A strict build refuses while it cannot read the series on disk, and a new
-  calendar or availability policy makes every published month unreadable to it:
-  after #797 the Stooq files of calendar v2 cannot be compared (a non-strict
-  =trader data build --source stooq= from the archived snapshot republishes them),
-  and Alpaca has no non-strict build. On /srv/data on 2026-12-07 this PR's first,
-  never-released Alpaca output (=us-equity-extended-v1=, calendar v2, the old
-  layout) was moved to =alpaca/pre-versions/canonical/= before the series was
-  rebuilt as its first version. How a strict build should treat a published
-  series it cannot read after such a change is not decided.
+- A strict refresh refuses while it cannot read the series on disk, and a new
+  calendar or availability policy makes every published month unreadable to it.
+  That stays so (owner decision); the way back is the rebuild of section 7. On
+  /srv/data on 2026-12-07 this PR's first, never-released Alpaca output
+  (=us-equity-extended-v1=, calendar v2, the old layout, no recorded version)
+  was moved to =alpaca/pre-versions/canonical/= before the series was built as
+  its first version; the Stooq series there, stale since #797, waits for the
+  owner's rebuild (section 7).
 - Not established, and recorded as such: which trades Alpaca counts in the volume
   beyond "extended hours included", and whether its open and close are the listing
   exchange's official prints in every year.
@@ -288,6 +343,9 @@ version in progress. A file changed by hand inside a version is read as it is.
   a later cutoff, but a second, time-dependent rule beside the availability policy.
 - *Raw files that are never rewritten (OANDA's rule).* An adjusted history is
   revised by every dividend; months of two downloads would mix adjustment bases.
+- *A blanket override that publishes over unreadable months.* It would accept a
+  new download no comparison has checked; the rebuild accepts only the input the
+  series records (owner decision, #796).
 - *Publishing month by month (#792's =PublishSeries=).* A failure part way, or a
   reader between two months, sees months of two snapshots, which loads refuse.
 - *Staging the series and switching it in with two renames.* A process exit
