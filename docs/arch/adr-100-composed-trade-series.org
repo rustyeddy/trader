@@ -13,7 +13,7 @@ rule may join two published trade-price series of one instrument and interval at
 a verified cutover, as a source of its own, =composite=. Nothing else splices
 sources, and a single provider's series is unchanged and still selectable. It
 builds on ADR-098 (Proposed: Alpaca's SIP bars, versioned publication, rebuild
-from a pinned input) and ADR-099 (Proposed: the SPY market and research-only
+from a pinned input) and ADR-099 (Accepted: the SPY market and research-only
 runs). It changes no trading or risk policy: a composite run trades ADR-099's SPY
 market, unchanged.
 
