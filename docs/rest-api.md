@@ -1,6 +1,7 @@
 # Market-data REST API
 
-A read-only HTTP API over Trader's canonical historical bars (#680), for programs
+A read-only HTTP API over Trader's canonical historical bars (#680) and its corpus
+manifest (#806), for programs
 such as `investor` that need the data without reading Trader's files, importing its
 packages or talking to a provider. It is a transport only: the same
 `service.ReadBars` the rest of Trader uses reads the canonical files, and nothing is
@@ -161,6 +162,80 @@ served, with the same `coverage` in the error.
 `to` and only become available after it. To replay history without look-ahead, pass
 `as_of`: only bars with `available_at <= as_of` are returned.
 
+## Corpus manifest
+
+`GET /v1/marketdata/manifest`
+
+Every dataset Trader holds under the data root, enrolled or not, with its properties,
+coverage, freshness and validation (#806). It takes no parameter (any parameter is a
+`400`) and returns exactly the JSON that `trader data manifest --format json` prints for
+the same data root and time. It reads only, and fetches nothing from a provider.
+
+```json
+{
+  "manifest_version": 1,
+  "as_of": "2026-12-08T23:25:48Z",
+  "datasets": [
+    {
+      "source": "alpaca", "feed": "sip", "instrument": "SPY", "interval": "d1",
+      "state": "behind",
+      "data": {"price_basis": "trade", "currency": "USD", "volume_unit": "shares",
+               "adjustment": "total-return", "adjustment_evidence": "documented",
+               "availability_policy": "us-equity-overnight-v1", "calendar": "us-equity-calendar-v3",
+               "snapshot_fingerprint": "sha256:f504...", "snapshot_as_of": "2026-12-08",
+               "feed": "sip", "version": "20261208T043123.225094822Z-f5044857820a"},
+      "coverage": {"first_bar": "2016-01-04T14:30:00Z", "last_bar": "2026-12-04T14:30:00Z",
+                   "bars": 2747, "gaps": [], "gaps_unexplained": 0,
+                   "gaps_known_closure": 0, "gaps_known_hole": 0},
+      "freshness": {"state": "behind", "last_bar": "2026-12-04T14:30:00Z",
+                    "latest_expected": "2026-12-07T14:30:00Z"},
+      "validation": {"ok": true, "months": 132, "months_loaded": 132, "months_bad": 0,
+                     "months_missing": 0, "months_stale": 0, "bad_records": 0,
+                     "raw_checked": 0, "raw_verified": 0, "raw_failed": 0,
+                     "raw_unverifiable": 0, "raw_findings": 0,
+                     "raw_skipped": "the alpaca series is built from one snapshot, ..."}
+    }
+  ]
+}
+```
+
+- **Order and identity.** `datasets` is sorted by `source`, `interval` (shortest first,
+  none last) and `instrument`, and is `[]` for an empty data root. A dataset is one
+  `source`, `instrument` and `interval`; `feed` is the provider feed the files record
+  (`sip` for Alpaca), absent for a source with one feed. `interval` is `""` for raw files
+  that are not bar partitions (Dukascopy ticks). `manifest_version` changes only when a
+  field changes meaning or is removed; `as_of` is when freshness was judged.
+- **`state`** is the series' state as `trader data summary` counts it: `current`,
+  `behind`, `needs_attention`, `raw_only` or `unknown`, with `reason` for the last two
+  that need one.
+- **`data`** is the dataset's properties as its files record them, including the
+  published snapshot fingerprint and `version`, and `composition` for the composed
+  series (see [Trade-price data](#trade-price-data)). It is absent for OANDA quote data,
+  whose files record none of these, and for a dataset with no canonical bar.
+- **`coverage`** is the first and last bar, the bar count and the gaps inside the
+  series (`closure`, `known_hole`, `unexplained`; weekends are not gaps), as `trader
+  data status` and `audit` report them over the dataset's canonical months. Absent for a
+  dataset with only raw files.
+- **`freshness`** is the last bar against the latest bar the market's calendar and the
+  dataset's availability policy expect to be available at `as_of`: `current`,
+  `behind` or `unknown` (no bar, or the latest expected bar cannot be told). A weekend,
+  an exchange holiday and a bar still forming are never `behind`. Trader computes it;
+  clients need no calendar. It says nothing about soundness: a series can be `current`
+  and fail validation.
+- **`validation`** is what `trader data audit` finds over the dataset's canonical
+  months, judged strictly: `ok` is false for any bad, missing or stale month, any
+  unexplained gap, or a month that disagrees with its OANDA raw partition or has none
+  to be checked against. It counts the months by state and the bad records (with
+  `bad_reasons`), lists only the `problem_months` and `raw_problems`, and gives
+  `load_error` when the series could not be loaded. A trade-price series has no raw
+  partitions; `raw_skipped` says so.
+- Enrollment and the last refresh are added to each dataset once the enrolled-series
+  store exists (#805).
+
+The manifest audits every dataset, so it is not instant: about 25 seconds for a data
+root of some fifty OANDA `h1` and `d1` series from 2005. Serve with a
+`--request-timeout` that allows for it (the default is 30 seconds).
+
 ## Errors
 
 Every error is `{"error": {"code": "...", "message": "..."}}`, and `no_data` and
@@ -198,6 +273,9 @@ curl -s 'http://127.0.0.1:8080/v1/marketdata/bars?instrument=EURUSD&interval=h1&
 
 # a replay as of a moment, strict
 curl -s 'http://127.0.0.1:8080/v1/marketdata/bars?instrument=EURUSD&interval=d1&from=2024-01-01&to=2024-07-01&as_of=2024-03-15T21:00:00Z&partial=false'
+
+# the corpus manifest
+curl -s 'http://127.0.0.1:8080/v1/marketdata/manifest'
 
 # with a token
 curl -s -H "Authorization: Bearer $TRADER_API_TOKEN" 'http://api.example:8080/v1/marketdata/bars?...'

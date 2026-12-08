@@ -52,6 +52,13 @@ func startServerOutput(t *testing.T, env map[string]string, args ...string) (bas
 	t.Helper()
 	a := newApp()
 	a.getenv = func(k string) string { return env[k] }
+	return startAppServer(t, a, args...)
+}
+
+// startAppServer is startServerOutput for an app the test has set up (its clock,
+// say).
+func startAppServer(t *testing.T, a *app, args ...string) (base string, out *syncBuffer, stop func() error) {
+	t.Helper()
 	out = &syncBuffer{}
 	a.cmd.SetOut(out)
 	a.cmd.SetErr(io.Discard)
@@ -207,4 +214,23 @@ func TestServeCommand_IsTransportOnly(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestServe_TheManifestIsTheOneTheCommandLinePrints is #806's acceptance: the CLI
+// and REST return the same manifest for the same state.
+func TestServe_TheManifestIsTheOneTheCommandLinePrints(t *testing.T) {
+	root := storetest.Root(t)
+	summaryStore(t, root)
+	cli, err := runManifest(t, root, "--format", "json")
+	require.NoError(t, err)
+	a := newApp()
+	a.getenv = func(string) string { return "" }
+	a.now = func() time.Time { return summaryNow }
+	base, _, _ := startAppServer(t, a, "--config", writeConfig(t, ""), "--data-root", root, "--listen", "127.0.0.1:0")
+
+	code, body := httpGet(t, base+"/v1/marketdata/manifest")
+
+	require.Equal(t, http.StatusOK, code, body)
+	assert.JSONEq(t, cli, body)
+	assert.Contains(t, body, `"state":"current"`)
 }

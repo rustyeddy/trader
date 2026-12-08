@@ -51,11 +51,13 @@ type SeriesInventory struct {
 	State    SeriesState
 	// Months counts the canonical months on disk.
 	Months int
-	// LastBar is when the latest canonical bar opens, as the files declare it;
-	// zero when there is none.
-	LastBar time.Time
+	// FirstBar and LastBar are when the earliest and the latest canonical bar
+	// open, as the readable files declare it; zero when there is none.
+	FirstBar, LastBar time.Time
 	// Expected is when the latest bar the calendar expects to be available opens;
-	// zero when it is not known.
+	// zero when it is not known. It is judged for a series that needs attention
+	// too, whenever its files say which calendar applies, so its freshness can
+	// be told apart from its soundness.
 	Expected time.Time
 	// Reason says why a series needs attention or is unknown.
 	Reason string
@@ -252,6 +254,9 @@ func seriesState(ctx context.Context, s SeriesInventory, now time.Time) (SeriesI
 		if h.LastBar.After(s.LastBar) {
 			s.LastBar = h.LastBar
 		}
+		if !h.FirstBar.IsZero() && (s.FirstBar.IsZero() || h.FirstBar.Before(s.FirstBar)) {
+			s.FirstBar = h.FirstBar
+		}
 		if first == nil {
 			first = &h
 		} else if diff := seriesDifference(first.Meta, h.Meta); diff != "" {
@@ -264,14 +269,22 @@ func seriesState(ctx context.Context, s SeriesInventory, now time.Time) (SeriesI
 			attention("%s bad: %d bad records", name, h.Bad)
 		}
 	}
+	if first == nil {
+		if s.State != NeedsAttention { // the series' files were removed while it was listed
+			s.State, s.Reason = Unknown, "no canonical month"
+		}
+		return s, nil
+	}
+	expected, reason, err := latestExpected(s.Source, s.Instrument, interval, first.Meta, now)
 	if s.State == NeedsAttention {
+		// Its files may name a calendar or policy no longer in force: then the
+		// latest bar expected is simply not known, and the state says why.
+		if err == nil && reason == "" {
+			s.Expected = expected
+		}
 		return s, nil
 	}
-	if first == nil { // the series' files were removed while it was listed
-		s.State, s.Reason = Unknown, "no canonical month"
-		return s, nil
-	}
-	s.Expected, s.Reason, err = latestExpected(s.Source, s.Instrument, interval, first.Meta, now)
+	s.Expected, s.Reason = expected, reason
 	switch {
 	case err != nil:
 		return s, err

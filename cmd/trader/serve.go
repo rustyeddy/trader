@@ -53,6 +53,7 @@ sent first as warm-up bars.
 It serves the canonical bars over a read-only REST API:
 
   GET /v1/marketdata/bars?instrument=EURUSD&interval=h1&from=2024-01-01T00:00:00Z&to=2024-02-01T00:00:00Z
+  GET /v1/marketdata/manifest   (the corpus manifest, as trader data manifest --format json)
 
 It is a transport only: the same service the command line uses reads the files, and
 nothing is fetched from a provider, so it needs no provider credentials and makes no
@@ -129,6 +130,9 @@ func (a *app) runServe(cmd *cobra.Command, f serveFlags) error {
 	handler := rest.NewHandler(rest.Config{
 		ReadBars: func(ctx context.Context, req service.BarsRequest) (service.BarsPage, error) {
 			return service.ReadBars(ctx, log, req)
+		},
+		Manifest: func(ctx context.Context) (service.Manifest, error) {
+			return service.BuildManifest(ctx, log, a.now())
 		},
 		Token: token, Timeout: f.timeout, Log: log,
 	})

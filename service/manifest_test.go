@@ -1,0 +1,239 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/rustyeddy/trader/internal/store"
+	"github.com/rustyeddy/trader/internal/store/storetest"
+	mdservice "github.com/rustyeddy/trader/marketdata/service"
+	"github.com/rustyeddy/trader/provider/oanda"
+)
+
+// manifestNow is a Wednesday noon: the latest h1 bar expected opens at 11:00.
+var manifestNow = utc(2024, 1, 10, 12)
+
+func buildManifest(t *testing.T, now time.Time) Manifest {
+	t.Helper()
+	m, err := BuildManifest(context.Background(), nil, now)
+	require.NoError(t, err)
+	return m
+}
+
+// datasetOf finds one dataset in a manifest.
+func datasetOf(t *testing.T, m Manifest, source, instrument, interval string) ManifestDataset {
+	t.Helper()
+	for _, d := range m.Datasets {
+		if d.Source == source && d.Instrument == instrument && d.Interval == interval {
+			return d
+		}
+	}
+	t.Fatalf("no dataset %s %s %q in the manifest", source, instrument, interval)
+	return ManifestDataset{}
+}
+
+func ptr(t time.Time) *time.Time { return &t }
+
+func TestBuildManifest_ListsEveryDatasetInAStableOrderWithItsVersionAndTime(t *testing.T) {
+	storetest.Root(t)
+	buildHours(t, "EURUSD", utc(2024, 1, 10, 9), 3) // to 11:00: current at noon
+	buildHours(t, "GBPUSD", utc(2024, 1, 10, 5), 3) // to 07:00: behind
+	putRaw(t, "AUDUSD", 2024, 1, rec(utc(2024, 1, 10, 5), true))
+	require.NoError(t, store.Write(context.Background(), "dukascopy/raw/EURUSD/2024/01/02/00h_ticks.bi5", []byte("x")))
+	buildSPY(t, stooqRow("20240108", "10"), stooqRow("20240109", "20"))
+
+	m := buildManifest(t, manifestNow.In(time.FixedZone("EST", -5*3600)))
+
+	assert.Equal(t, ManifestVersion, m.Version)
+	assert.Equal(t, manifestNow, m.AsOf)
+	assert.Equal(t, time.UTC, m.AsOf.Location())
+	var ids [][3]string
+	for _, d := range m.Datasets {
+		ids = append(ids, [3]string{d.Source, d.Instrument, d.Interval})
+	}
+	assert.Equal(t, [][3]string{
+		{"dukascopy", "EURUSD", ""},
+		{"oanda", "AUDUSD", "h1"},
+		{"oanda", "EURUSD", "h1"},
+		{"oanda", "GBPUSD", "h1"},
+		{"stooq", "SPY", "d1"},
+	}, ids, "every source, enrolled or not, by source, interval and instrument")
+	assert.Equal(t, m, buildManifest(t, manifestNow), "the same state gives the same manifest")
+}
+
+func TestBuildManifest_ACurrentAndABehindSeriesWithTheirCoverageAndValidation(t *testing.T) {
+	storetest.Root(t)
+	buildHours(t, "EURUSD", utc(2024, 1, 10, 9), 3)
+	buildHours(t, "GBPUSD", utc(2024, 1, 10, 5), 3)
+
+	m := buildManifest(t, manifestNow)
+
+	eur := datasetOf(t, m, "oanda", "EURUSD", "h1")
+	assert.Equal(t, SeriesCurrent, eur.State)
+	assert.Nil(t, eur.Data, "quote data records no trade properties")
+	assert.Empty(t, eur.Feed)
+	assert.Equal(t, Freshness{State: FreshCurrent, LastBar: ptr(utc(2024, 1, 10, 11)), LatestExpected: ptr(utc(2024, 1, 10, 11))}, eur.Freshness)
+	assert.Equal(t, &ManifestCoverage{FirstBar: ptr(utc(2024, 1, 10, 9)), LastBar: ptr(utc(2024, 1, 10, 11)), Bars: 3, Gaps: []AuditGap{}}, eur.Coverage)
+	assert.Equal(t, &ManifestValidation{OK: true, Months: 1, MonthsLoaded: 1, RawChecked: 1, RawVerified: 1}, eur.Validation)
+
+	gbp := datasetOf(t, m, "oanda", "GBPUSD", "h1")
+	assert.Equal(t, SeriesBehind, gbp.State)
+	assert.Equal(t, Freshness{State: FreshBehind, LastBar: ptr(utc(2024, 1, 10, 7)), LatestExpected: ptr(utc(2024, 1, 10, 11))}, gbp.Freshness)
+	assert.True(t, gbp.Validation.OK, "behind is freshness, not a validation failure")
+}
+
+func TestBuildManifest_AWeekendIsNotBehind(t *testing.T) {
+	storetest.Root(t)
+	buildHours(t, "EURUSD", utc(2024, 1, 12, 19), 3) // to Friday 21:00, the last bar before the close
+
+	saturday := buildManifest(t, utc(2024, 1, 13, 12))
+	sunday := buildManifest(t, utc(2024, 1, 14, 23))
+
+	assert.Equal(t, FreshCurrent, datasetOf(t, saturday, "oanda", "EURUSD", "h1").Freshness.State)
+	assert.Equal(t, FreshBehind, datasetOf(t, sunday, "oanda", "EURUSD", "h1").Freshness.State, "the reopening bar has closed")
+}
+
+func TestBuildManifest_AStooqSeriesNamesItsDataAndAHolidayIsNotBehind(t *testing.T) {
+	storetest.Root(t)
+	// Thursday 28 March 2024; Good Friday the 29th is an exchange holiday.
+	fingerprint := buildSPY(t, stooqRow("20240327", "10"), stooqRow("20240328", "20"))
+
+	holiday := buildManifest(t, utc(2024, 3, 29, 22))
+	monday := buildManifest(t, utc(2024, 4, 2, 12))
+
+	spy := datasetOf(t, holiday, "stooq", "SPY", "d1")
+	assert.Equal(t, FreshCurrent, spy.Freshness.State, "Good Friday expects no session")
+	assert.Equal(t, SeriesCurrent, spy.State)
+	require.NotNil(t, spy.Data)
+	assert.Equal(t, fingerprint, spy.Data.SnapshotFingerprint)
+	assert.NotEmpty(t, spy.Data.Version)
+	assert.Equal(t, "trade", spy.Data.PriceBasis)
+	assert.Equal(t, "us-equity-calendar-v3", spy.Data.Calendar)
+	assert.Equal(t, 2, spy.Coverage.Bars)
+	assert.True(t, spy.Validation.OK)
+	assert.Contains(t, spy.Validation.RawSkipped, "one snapshot")
+	assert.Zero(t, spy.Validation.RawChecked)
+
+	assert.Equal(t, FreshBehind, datasetOf(t, monday, "stooq", "SPY", "d1").Freshness.State, "Monday 1 April's session is due")
+}
+
+func TestBuildManifest_BadRecordsFailValidationAndFreshnessIsStillJudged(t *testing.T) {
+	storetest.Root(t)
+	putRaw(t, "EURUSD", 2024, time.January, rec(utc(2024, 1, 10, 10), true), rec(utc(2024, 1, 10, 11), false))
+	require.NoError(t, BuildCanonical(context.Background(), nil, janToMar("EURUSD"), nil))
+
+	d := datasetOf(t, buildManifest(t, manifestNow), "oanda", "EURUSD", "h1")
+
+	assert.Equal(t, SeriesNeedsAttention, d.State)
+	assert.Equal(t, "2024-01 bad: 1 bad records", d.Reason)
+	assert.Equal(t, Freshness{State: FreshBehind, LastBar: ptr(utc(2024, 1, 10, 10)), LatestExpected: ptr(utc(2024, 1, 10, 11))}, d.Freshness)
+	v := d.Validation
+	require.NotNil(t, v)
+	assert.False(t, v.OK, "loaded is never a cover for bad data")
+	assert.Equal(t, 1, v.BadRecords)
+	assert.Equal(t, map[string]int{"incomplete": 1}, v.BadReasons)
+	assert.Equal(t, 1, v.MonthsBad)
+	require.Len(t, v.ProblemMonths, 1)
+	assert.Equal(t, "bad", v.ProblemMonths[0].State)
+	assert.Equal(t, 1, d.Coverage.Bars, "the good bars still count")
+}
+
+func TestBuildManifest_AMonthWithNoRawCannotBeCertified(t *testing.T) {
+	root := storetest.Root(t)
+	buildHours(t, "EURUSD", utc(2024, 1, 10, 9), 3)
+	rawPath, err := oanda.PartitionKey{Symbol: "EURUSD", Interval: oanda.RawH1, Year: 2024, Month: time.January}.Path()
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(filepath.Join(root, rawPath)))
+
+	v := datasetOf(t, buildManifest(t, manifestNow), "oanda", "EURUSD", "h1").Validation
+
+	assert.False(t, v.OK)
+	assert.Equal(t, 1, v.RawUnverifiable)
+	require.Len(t, v.RawProblems, 1)
+	assert.Equal(t, AuditUnverifiable, v.RawProblems[0].State)
+}
+
+func TestBuildManifest_AnUnexplainedGapFailsValidationAndIsCovered(t *testing.T) {
+	storetest.Root(t)
+	putRaw(t, "EURUSD", 2024, time.January, rec(utc(2024, 1, 10, 6), true), rec(utc(2024, 1, 10, 11), true))
+	require.NoError(t, BuildCanonical(context.Background(), nil, janToMar("EURUSD"), nil))
+
+	d := datasetOf(t, buildManifest(t, manifestNow), "oanda", "EURUSD", "h1")
+
+	assert.Equal(t, 1, d.Coverage.GapsUnexplained)
+	require.Len(t, d.Coverage.Gaps, 1)
+	assert.Equal(t, "unexplained", d.Coverage.Gaps[0].Kind)
+	assert.Equal(t, 2, d.Coverage.Bars)
+	assert.False(t, d.Validation.OK, "judged as a strict audit would")
+	assert.Equal(t, FreshCurrent, d.Freshness.State)
+}
+
+func TestBuildManifest_RawOnlyAndUnreadableDatasetsAreListedWithoutCoverage(t *testing.T) {
+	storetest.Root(t)
+	putRaw(t, "AUDUSD", 2024, 1, rec(utc(2024, 1, 10, 5), true))
+	require.NoError(t, store.Write(context.Background(), "oanda/canonical/USDJPY/2024/01/USDJPY-2024-01-h1.csv", []byte("x")))
+
+	m := buildManifest(t, manifestNow)
+
+	aud := datasetOf(t, m, "oanda", "AUDUSD", "h1")
+	assert.Equal(t, SeriesRawOnly, aud.State)
+	assert.Nil(t, aud.Coverage)
+	assert.Nil(t, aud.Validation)
+	assert.Equal(t, Freshness{State: FreshUnknown}, aud.Freshness)
+
+	jpy := datasetOf(t, m, "oanda", "USDJPY", "h1")
+	assert.Equal(t, SeriesNeedsAttention, jpy.State)
+	assert.Contains(t, jpy.Reason, "not readable")
+	assert.Nil(t, jpy.Coverage)
+	assert.Equal(t, FreshUnknown, jpy.Freshness.State)
+}
+
+func TestBuildManifest_AnEmptyRootHasNoDatasetsAndMarshalsThemAsAnEmptyList(t *testing.T) {
+	storetest.Root(t)
+
+	m := buildManifest(t, manifestNow)
+
+	assert.NotNil(t, m.Datasets)
+	b, err := json.Marshal(m)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"manifest_version":1,"as_of":"2024-01-10T12:00:00Z","datasets":[]}`, string(b))
+}
+
+func TestBuildManifest_StopsWhenCancelled(t *testing.T) {
+	storetest.Root(t)
+	buildHours(t, "EURUSD", utc(2024, 1, 10, 9), 3)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := BuildManifest(ctx, nil, manifestNow)
+
+	assert.ErrorIs(t, err, context.Canceled)
+}
+
+func TestFreshness_IsUnknownUnlessBothBarsAreKnown(t *testing.T) {
+	at := utc(2024, 1, 10, 11)
+	tests := []struct {
+		name           string
+		last, expected time.Time
+		want           string
+	}{
+		{"no bar", time.Time{}, at, FreshUnknown},
+		{"no expected bar", at, time.Time{}, FreshUnknown},
+		{"the expected bar", at, at, FreshCurrent},
+		{"a bar past the expected one", at.Add(time.Hour), at, FreshCurrent},
+		{"an hour short", at.Add(-time.Hour), at, FreshBehind},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := freshness(mdservice.SeriesInventory{LastBar: tc.last, Expected: tc.expected})
+			assert.Equal(t, tc.want, got.State)
+		})
+	}
+}

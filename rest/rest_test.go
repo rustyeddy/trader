@@ -510,3 +510,10 @@ func TestBars_AMixedSeriesIsItsOwnError(t *testing.T) {
 	assert.Equal(t, http.StatusUnprocessableEntity, rec.Code)
 	assert.Equal(t, "mixed_series", decode[errorBody](t, rec).Error.Code)
 }
+
+func TestHandler_ANotFoundNamesBothEndpoints(t *testing.T) {
+	rec := serve(t, Config{}, "/v1/marketdata/everything")
+
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Contains(t, decode[errorBody](t, rec).Error.Message, BarsPath+" and "+ManifestPath)
+}

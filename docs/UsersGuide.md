@@ -24,6 +24,7 @@ go run ./cmd/trader   # or run without building
 | `trader data rebuild` | Rebuilds a Stooq, Alpaca or composite series from the archived input it was built from, as a new version, after an upgrade made it stale. Needs no token and makes no network call. |
 | `trader data status` | Shows which canonical months a range can load (loaded, bad, missing, stale) without changing anything, from OANDA, Stooq (`--source stooq`), Alpaca (`--source alpaca`) or the composed series (`--source composite`). Needs no token and makes no network call. |
 | `trader data summary` | Counts the market data the data root holds, one row per source and interval: current, behind, needs attention, raw only, unknown. Needs no instrument, range, token or network. |
+| `trader data manifest` | Lists every dataset the data root holds, with its properties, coverage, freshness (current, behind, unknown) and validation: the corpus manifest, also served at `GET /v1/marketdata/manifest`. Needs no instrument, range, token or network. |
 | `trader backtest` | Backtests canonical bars from the data store: EMAX on each instrument, one shared account; `--source stooq --research-only` or `--source composite --research-only` for SPY. Needs no token and makes no network call. |
 
 Global flags, accepted by every command: `--log-level` (DEBUG, INFO, WARN, ERROR;
@@ -391,7 +392,9 @@ curl -s 'http://127.0.0.1:8080/v1/marketdata/bars?instrument=EURUSD&interval=h1&
 
 `trader serve` exposes the canonical bars to other programs over `GET
 /v1/marketdata/bars`, paged, with the coverage of what is missing in every response. It
-reads only the canonical files and needs no provider credentials. It listens on
+reads only the canonical files and needs no provider credentials. It also serves the
+corpus manifest at `GET /v1/marketdata/manifest` (see
+[Listing the corpus manifest](#listing-the-corpus-manifest)). It listens on
 loopback only unless `TRADER_API_TOKEN` is set. The full contract, errors,
 authentication and an integration example are in [the REST API guide](rest-api.md).
 
@@ -459,6 +462,57 @@ expected bar, and the reason when it needs attention or is unknown. `--format js
 "needs_attention", "raw_only", "unknown"}]}`, with `""` for no interval. An empty
 data root prints `no market data under <root>` (JSON: `"rows": []`). The command
 always exits zero once it has read the data root: it reports, it does not gate.
+
+### Listing the corpus manifest
+
+```sh
+trader data manifest
+trader data manifest --format json
+```
+
+The corpus manifest is one report of every dataset under the data root, enrolled or
+not: what it is, what it covers, how fresh it is and whether it is sound. It reads
+only, needs no instrument, interval, range, token or network, takes `--config`,
+`--data-root` and `--format`, and finds the data root as the other commands do. The
+text form is one row per dataset, in the summary's order (source, interval shortest
+first, instrument):
+
+```
+manifest v1 as of 2026-12-08T23:22:20Z, data root /srv/data
+Source     Feed  Instrument  Interval  State     Freshness  First bar          Last bar           Latest expected    Bars    Unexplained gaps  Bad records  Audit
+alpaca     -     AAPL        d1        raw_only  unknown    -                  -                  -                  -       -                 -            -
+alpaca     sip   SPY         d1        behind    behind     2016-01-04T14:30Z  2026-12-04T14:30Z  2026-12-07T14:30Z  2747    0                 0            OK
+composite  -     SPY         d1        behind    behind     2005-02-25T14:30Z  2026-12-04T14:30Z  2026-12-07T14:30Z  5478    1                 0            FAILED
+oanda      -     EURUSD      h1        behind    behind     2005-01-02T18:00Z  2026-11-18T02:00Z  2026-12-08T22:00Z  138786  0                 0            OK
+```
+
+For each dataset it gives:
+
+- **State**, as `trader data summary` counts it (see above).
+- **Data**: the properties the files record (price basis, adjustment and its
+  evidence, currency, volume unit, calendar, availability policy), the published
+  snapshot fingerprint and version, and the composition of the composed series. OANDA
+  quote data records none of these. JSON only.
+- **Coverage**: first and last bar, bar count and the gaps inside the series
+  (closures, known provider holes, unexplained), as `trader data status` and `audit`
+  report them over the dataset's canonical months, from the first to the last.
+- **Freshness**: the last bar against the latest bar the market's calendar and the
+  availability policy expect to be available now, as the summary judges it: `current`,
+  `behind` or `unknown`. A weekend, an exchange holiday or a bar still forming is never
+  behind. Unlike the summary's state, it is judged for a series that needs attention
+  too, so freshness and soundness are separate.
+- **Validation**: what `trader data audit` finds, judged strictly (`Audit` is `OK` or
+  `FAILED`): months bad, missing or stale, the bad records by reason, unexplained gaps
+  and, for OANDA, the cross-check of every month against its raw partition. The JSON
+  lists only the months and partitions with a problem.
+
+A dataset with only raw files has a state and nothing else. The manifest audits
+every dataset, so it takes some seconds per series: about 25 seconds for `/srv/data`.
+`--format json` prints the manifest as one object, the same one `trader serve` returns
+at `GET /v1/marketdata/manifest`; its fields are in [the REST API guide](rest-api.md#corpus-manifest).
+Enrollment and the last refresh will be added to each dataset with the
+enrolled-series store (#805). The command exits zero once it has read the data root:
+it reports, it does not gate.
 
 ### Auditing a range
 
