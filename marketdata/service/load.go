@@ -312,18 +312,33 @@ func Load(ctx context.Context, req LoadRequest) (LoadResult, error) {
 }
 
 // FirstExpectedSession returns when the first US equity session whose daily bar
-// opens in [from, to) and is available at now, under the availability policy of
-// the trade-price series (its profile), opens, and false when the range
+// opens in [from, to) and is available at now opens, and false when the range
 // expects none: weekends and exchange closures are not sessions, and a session not
 // yet available is not expected (canonical.FirstUSEquitySessionIn). A trade-price
 // series observed with no bar in a range that expects one has no coverage there,
 // which Load does not judge: it judges only the gaps between bars.
-func FirstExpectedSession(source, instrument, interval string, from, to, now time.Time) (time.Time, bool, error) {
+//
+// Availability is us-equity-close-v2's, Stooq's: the signature and meaning are
+// those this function has always had. For a series of another policy, such as
+// Alpaca's, use SeriesFirstExpectedSession.
+func FirstExpectedSession(from, to, now time.Time) (time.Time, bool, error) {
+	return firstExpectedSession(canonical.PolicyUSEquityCloseV2, from, to, now)
+}
+
+// SeriesFirstExpectedSession is FirstExpectedSession for one trade-price series:
+// a session is expected once it is available under the availability policy of
+// the series' profile (us-equity-overnight-v1 for Alpaca SPY d1, ADR-098). A
+// series without a profile is ErrUnsupportedSeries.
+func SeriesFirstExpectedSession(source, instrument, interval string, from, to, now time.Time) (time.Time, bool, error) {
 	p, ok := profiles[seriesID{source, instrument, interval}]
 	if !ok {
 		return time.Time{}, false, fmt.Errorf("%w: %s %s %s", ErrUnsupportedSeries, source, instrument, interval)
 	}
-	s, ok, err := canonical.FirstUSEquitySessionIn(p.policy, from.UTC(), to.UTC(), now)
+	return firstExpectedSession(p.policy, from, to, now)
+}
+
+func firstExpectedSession(policy string, from, to, now time.Time) (time.Time, bool, error) {
+	s, ok, err := canonical.FirstUSEquitySessionIn(policy, from.UTC(), to.UTC(), now)
 	return s.Open, ok, err
 }
 

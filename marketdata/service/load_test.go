@@ -587,10 +587,11 @@ func TestLoad_APublicationDuringALoadIsNotSeen(t *testing.T) {
 	assert.Equal(t, px("500.25"), after.Series.Bars[1].Trade.Close)
 }
 
-// TestFirstExpectedSession_FollowsTheSeriesAvailabilityPolicy: the same session
-// is expected from 16:00 New York for Stooq (us-equity-close-v2) and only from
-// 04:15 the next day for Alpaca (us-equity-overnight-v1).
-func TestFirstExpectedSession_FollowsTheSeriesAvailabilityPolicy(t *testing.T) {
+// TestSeriesFirstExpectedSession_FollowsTheSeriesAvailabilityPolicy: the same
+// session is expected from 16:00 New York for Stooq (us-equity-close-v2) and only
+// from 04:15 the next day for Alpaca (us-equity-overnight-v1). FirstExpectedSession
+// keeps its signature and Stooq's meaning.
+func TestSeriesFirstExpectedSession_FollowsTheSeriesAvailabilityPolicy(t *testing.T) {
 	from, to := day(time.November, 27), day(time.November, 28)
 	open := utc(2024, 11, 27, 14).Add(30 * time.Minute)
 	for _, tc := range []struct {
@@ -603,13 +604,22 @@ func TestFirstExpectedSession_FollowsTheSeriesAvailabilityPolicy(t *testing.T) {
 		{"alpaca", utc(2024, 11, 28, 9).Add(14 * time.Minute), false},
 		{"alpaca", utc(2024, 11, 28, 9).Add(15 * time.Minute), true},
 	} {
-		got, ok, err := FirstExpectedSession(tc.source, "SPY", "d1", from, to, tc.now)
+		got, ok, err := SeriesFirstExpectedSession(tc.source, "SPY", "d1", from, to, tc.now)
 		require.NoError(t, err)
 		assert.Equal(t, tc.want, ok, "%s at %s", tc.source, tc.now)
 		if ok {
 			assert.Equal(t, open, got)
 		}
 	}
-	_, _, err := FirstExpectedSession("alpaca", "QQQ", "d1", from, to, utc(2024, 12, 1, 0))
+	_, _, err := SeriesFirstExpectedSession("alpaca", "QQQ", "d1", from, to, utc(2024, 12, 1, 0))
 	assert.ErrorIs(t, err, ErrUnsupportedSeries)
+
+	for now, want := range map[time.Time]bool{utc(2024, 11, 27, 20).Add(59 * time.Minute): false, utc(2024, 11, 27, 21): true} {
+		got, ok, err := FirstExpectedSession(from, to, now)
+		require.NoError(t, err)
+		assert.Equal(t, want, ok, "close-v2 at %s", now)
+		if ok {
+			assert.Equal(t, open, got)
+		}
+	}
 }

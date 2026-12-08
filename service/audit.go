@@ -221,7 +221,7 @@ func Audit(ctx context.Context, log *slog.Logger, req AuditRequest) (AuditReport
 // the gaps between bars, so an empty range would otherwise pass. A range the US
 // equity calendar does not cover cannot be judged and fails too.
 func noCoverage(source, instrument, interval string, from, to, now time.Time) string {
-	open, ok, err := mdservice.FirstExpectedSession(source, instrument, interval, from, to, now)
+	open, ok, err := mdservice.SeriesFirstExpectedSession(source, instrument, interval, from, to, now)
 	switch {
 	case err != nil:
 		return fmt.Sprintf("no bars, and the sessions expected cannot be judged: %v", err)
