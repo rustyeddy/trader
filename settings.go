@@ -167,8 +167,8 @@ func RunSettings() (Settings, error) {
 	return RunSettingsFor("")
 }
 
-// RunSettingsFor is RunSettings for a run on bars from source: a Stooq run trades
-// SPY (ADR-099), and any other run the FX markets. Like RunSettings it leaves
+// RunSettingsFor is RunSettings for a run on bars from source: a Stooq or a
+// composite run trades SPY (ADR-099, ADR-100), and any other run the FX markets. Like RunSettings it leaves
 // Source empty for the caller to set.
 func RunSettingsFor(source string) (Settings, error) {
 	br, act, err := newRunBroker(source)
@@ -272,6 +272,10 @@ const (
 	ReasonNoQuotes = ReasonNoBidOrAsk
 	// ReasonCostsNone: no commission, spread or slippage was charged.
 	ReasonCostsNone = "costs-none"
+	// ReasonComposedSources: the bars join two providers' series at a cutover,
+	// the earlier rebased onto the later's prices (ADR-100), so no one provider
+	// published the whole history.
+	ReasonComposedSources = "composed-sources"
 )
 
 // ErrResearchOnly reports a run whose result can only be research-only

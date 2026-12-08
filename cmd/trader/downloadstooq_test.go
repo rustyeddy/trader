@@ -92,11 +92,11 @@ func TestDataDownloadStooq_Refusals(t *testing.T) {
 	body := ""
 	srv, hits := fakeStooqHost(t, "text/csv", &body)
 	for want, args := range map[string][]string{
-		"--from and --to do not apply":   stooqDownloadArgs(t, root, srv.URL, "--from", "2024-01-01"),
-		"has only the d1 interval":       stooqDownloadArgs(t, root, srv.URL, "--interval", "h1"),
-		`only QQQ and SPY d1, not "IWM"`: stooqDownloadArgs(t, root, srv.URL, "--instrument", "IWM"),
-		"not an absolute http":           stooqDownloadArgs(t, root, "stooq.com"),
-		"is not oanda, stooq or alpaca":  {"data", "download", "--source", "bogus"},
+		"--from and --to do not apply":             stooqDownloadArgs(t, root, srv.URL, "--from", "2024-01-01"),
+		"has only the d1 interval":                 stooqDownloadArgs(t, root, srv.URL, "--interval", "h1"),
+		`only QQQ and SPY d1, not "IWM"`:           stooqDownloadArgs(t, root, srv.URL, "--instrument", "IWM"),
+		"not an absolute http":                     stooqDownloadArgs(t, root, "stooq.com"),
+		"is not oanda, stooq, alpaca or composite": {"data", "download", "--source", "bogus"},
 	} {
 		t.Run(want, func(t *testing.T) {
 			_, _, err := runData(t, nil, args...)

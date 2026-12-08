@@ -28,6 +28,10 @@ type SeriesData struct {
 	// Version is the published version that was read (ADR-098); absent for a
 	// series read where it was before versions.
 	Version string `json:"version,omitempty"`
+	// Composition is a composed series' identity (ADR-100): each input's source,
+	// feed, snapshot and version, the cutover and the rebase rule and factor.
+	// Absent for a series from one provider.
+	Composition Composition `json:"composition,omitzero"`
 }
 
 // SeriesStatus is what one instrument's load came to, for a report.
@@ -147,5 +151,6 @@ func seriesData(d *DataInfo) *SeriesData {
 	}
 	return &SeriesData{PriceBasis: d.PriceBasis, Currency: d.Currency, VolumeUnit: d.VolumeUnit, Adjustment: d.Adjustment,
 		AdjustmentEvidence: d.AdjustmentEvidence, AvailabilityPolicy: d.AvailabilityPolicy, Calendar: d.Calendar,
-		SnapshotFingerprint: d.SnapshotFingerprint, SnapshotAsOf: d.SnapshotAsOf, Feed: d.Feed, Version: d.Version}
+		SnapshotFingerprint: d.SnapshotFingerprint, SnapshotAsOf: d.SnapshotAsOf, Feed: d.Feed, Version: d.Version,
+		Composition: d.Composition}
 }

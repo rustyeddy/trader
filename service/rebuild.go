@@ -15,8 +15,8 @@ import (
 // RebuildRequest asks for a published trade-price series to be rebuilt from the
 // archived input it was built from (ADR-098).
 type RebuildRequest struct {
-	// Source is SourceStooq or SourceAlpaca, and Instrument a series it has
-	// (d1).
+	// Source is SourceStooq, SourceAlpaca or SourceComposite, and Instrument a
+	// series it has (d1).
 	Source, Instrument string
 	// Snapshot pins the input: the fingerprint of an archived snapshot of the
 	// series, "sha256:<hex>" or the hex alone. It must be the one every month of
@@ -39,14 +39,15 @@ type Rebuild struct {
 	Version, PreviousVersion string
 }
 
-// RebuildSeries rebuilds a published Stooq or Alpaca series from its pinned,
+// RebuildSeries rebuilds a published Stooq, Alpaca or composed series from its pinned,
 // archived input under the builder, calendar and availability policy in force,
 // and publishes it as a new version, keeping the previous one
 // (mdservice.Snapshot.Rebuild). It is the way back after an upgrade has made the
 // published months unreadable, which a strict refresh refuses to compare with:
 // the refresh stays fail-closed, and nothing here accepts input that was not
 // already archived for the series. The input is verified against its
-// fingerprint and parsed by its provider, as when it was first built. A refusal
+// fingerprint and parsed by its provider (a composed snapshot by
+// mdservice.ParseComposite), as when it was first built. A refusal
 // is mdservice.ErrNotPublished and leaves the series as it was. report, when not
 // nil, is called for each month of the new version. log may be nil.
 func RebuildSeries(ctx context.Context, log *slog.Logger, req RebuildRequest, report func(PartitionResult)) (Rebuild, error) {
@@ -54,7 +55,7 @@ func RebuildSeries(ctx context.Context, log *slog.Logger, req RebuildRequest, re
 		log = slog.New(slog.DiscardHandler)
 	}
 	if !tradeSource(req.Source) {
-		return Rebuild{}, fmt.Errorf("rebuild: source %q (%s or %s)", req.Source, SourceStooq, SourceAlpaca)
+		return Rebuild{}, fmt.Errorf("rebuild: source %q (%s, %s or %s)", req.Source, SourceStooq, SourceAlpaca, SourceComposite)
 	}
 	if !mdservice.SupportsSeries(req.Source, req.Instrument, "d1") {
 		return Rebuild{}, fmt.Errorf("rebuild: %s has only %s d1, not %q", req.Source,
@@ -79,6 +80,8 @@ func RebuildSeries(ctx context.Context, log *slog.Logger, req RebuildRequest, re
 		var h alpaca.Header
 		h, snapshot.Partitions, err = alpaca.Parse(req.Instrument, data)
 		snapshot.Feed = h.Feed
+	case SourceComposite:
+		snapshot.Composition, snapshot.Partitions, err = mdservice.ParseComposite(req.Instrument, data)
 	}
 	if err != nil {
 		return Rebuild{}, fmt.Errorf("rebuild: %s: %w", path, err)

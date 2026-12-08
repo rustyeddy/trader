@@ -77,7 +77,7 @@ func newDownloadCmd(a *app) *cobra.Command {
 	var f downloadFlags
 	cmd := &cobra.Command{
 		Use:   "download",
-		Short: "Download OANDA candles, refresh Stooq daily equity history, or download Alpaca SIP daily bars",
+		Short: "Download OANDA candles, Stooq daily equity history or Alpaca SIP daily bars, or refresh the composed SPY series",
 		Long: `Download OANDA bid/ask candles for a UTC range into the raw store, one month
 partition file at a time:
 
@@ -120,7 +120,21 @@ Every month is rewritten, since a dividend revises the whole adjusted history;
 build the series afterwards with trader data build --source alpaca. The keys are
 read only from ` + envAlpacaKeyID + ` and ` + envAlpacaSecretKey + `. --base-url
 defaults to https://data.alpaca.markets (the config file's is OANDA's and is not
-used); --from, --to and --interval do not apply.`,
+used); --from, --to and --interval do not apply.
+
+With --source composite it is the one refresh of the composed series (SPY d1,
+ADR-100): Stooq's history before a verified cutover, rebased, and Alpaca's SIP
+bars from it on. It downloads Alpaca as --source alpaca does, builds it as data
+build --source alpaca does, and composes the series again from the current
+published Stooq and Alpaca versions, as data build --source composite does:
+
+  trader data download --source composite --instrument SPY
+
+Stooq's archived history is reused as published; it is not downloaded. The
+command stops at the first step that fails, and each step publishes a complete
+new version or nothing, so the previous composed series stays readable. It ends
+with the series' freshness: its last bar against the latest bar expected under
+Alpaca's availability. The keys are read as for --source alpaca.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			switch f.source {
@@ -130,8 +144,10 @@ used); --from, --to and --interval do not apply.`,
 				return a.runDownloadStooq(cmd, f)
 			case "alpaca":
 				return a.runDownloadAlpaca(cmd, f)
+			case "composite":
+				return a.runDownloadComposite(cmd, f)
 			default:
-				return fmt.Errorf("--source %q is not oanda, stooq or alpaca", f.source)
+				return fmt.Errorf("--source %q is not oanda, stooq, alpaca or composite", f.source)
 			}
 		},
 	}
@@ -143,7 +159,7 @@ used); --from, --to and --interval do not apply.`,
 	fl.StringVar(&f.from, "from", "", "first instant, UTC: YYYY-MM-DD or RFC 3339 (required)")
 	fl.StringVar(&f.to, "to", "", "end of the range, exclusive, UTC: YYYY-MM-DD or RFC 3339 (required)")
 	fl.StringVar(&f.baseURL, "base-url", "", "OANDA REST host (default: marketdata.base_url, then the practice host); with --source stooq, Stooq's host; with --source alpaca, Alpaca's market data host")
-	fl.StringVar(&f.source, "source", "oanda", "where to download from: oanda, stooq or alpaca")
+	fl.StringVar(&f.source, "source", "oanda", "where to download from: oanda, stooq or alpaca; or composite, to refresh the composed series")
 	return cmd
 }
 

@@ -60,10 +60,10 @@ func TestDataRebuild_Refusals(t *testing.T) {
 	require.NoError(t, err)
 	base := []string{"data", "rebuild", "--data-root", root}
 	for want, args := range map[string][]string{
-		`--source "oanda" is not stooq or alpaca`: append(base, "--source", "oanda", "--instrument", "SPY", "--snapshot", "sha256:x"),
-		"--instrument is required":                append(base, "--source", "stooq", "--snapshot", "sha256:x"),
-		"--snapshot is required":                  append(base, "--source", "stooq", "--instrument", "SPY"),
-		"no such file":                            append(base, "--source", "stooq", "--instrument", "SPY", "--snapshot", "sha256:"+strings.Repeat("0", 64)),
+		`--source "oanda" is not stooq, alpaca or composite`: append(base, "--source", "oanda", "--instrument", "SPY", "--snapshot", "sha256:x"),
+		"--instrument is required":                           append(base, "--source", "stooq", "--snapshot", "sha256:x"),
+		"--snapshot is required":                             append(base, "--source", "stooq", "--instrument", "SPY"),
+		"no such file":                                       append(base, "--source", "stooq", "--instrument", "SPY", "--snapshot", "sha256:"+strings.Repeat("0", 64)),
 	} {
 		_, _, err := runData(t, nil, args...)
 		require.Error(t, err, want)

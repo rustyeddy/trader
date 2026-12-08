@@ -67,7 +67,7 @@ only, needs no token and makes no network call. The data root is --data-root, th
 	fl.StringVar(&f.dataRoot, "data-root", "", "data root (default: "+envDataRoot+", then marketdata.root in the config file, then "+store.DefaultRoot+")")
 	fl.StringVar(&f.source, "source", service.SourceOANDA, sourceFlagUsage)
 	fl.StringSliceVar(&f.instruments, "instrument", nil, "instrument, such as EURUSD or SPY; repeat or separate with commas (default for oanda: marketdata.instruments)")
-	fl.StringVar(&f.interval, "interval", "", "h1 or d1 (default: marketdata.interval for oanda, d1 for stooq and alpaca)")
+	fl.StringVar(&f.interval, "interval", "", "h1 or d1 (default: marketdata.interval for oanda, d1 for stooq, alpaca and composite)")
 	fl.StringVar(&f.from, "from", "", "first instant, UTC: YYYY-MM-DD or RFC 3339 (required)")
 	fl.StringVar(&f.to, "to", "", "end of the range, exclusive, UTC: YYYY-MM-DD or RFC 3339 (required)")
 	fl.BoolVar(&f.allowBad, "allow-bad", false, "accept months that have bad records (their good bars load)")
@@ -78,27 +78,30 @@ only, needs no token and makes no network call. The data root is --data-root, th
 
 // sourceFlagUsage and sourceHelp describe --source for status and audit.
 const (
-	sourceFlagUsage = "where the data came from: oanda, stooq or alpaca"
+	sourceFlagUsage = "where the data came from: oanda, stooq, alpaca or composite"
 	sourceHelp      = `--source oanda (the default) reads OANDA's quote bars and judges them on the FX
 calendar: weekends are not gaps, year-end holidays are known closures and runs on
 the reviewed list of provider holes are known holes. --source stooq reads Stooq's
 SPY or QQQ daily trade bars, and --source alpaca Alpaca's SPY daily trade bars
-from its consolidated (SIP) feed (ADR-098); both are judged on the US equity
-session calendar: weekends and exchange holidays are not gaps, and a missing
-session is unexplained. A stooq or alpaca series also reports what the data is
-on its data: line: trade prices, the currency, the adjustment for corporate
-actions (total-return: split- and dividend-adjusted, ADR-073), the calendar, the
-feed (sip, for alpaca), the snapshot it was built from (its fingerprint and the
-date it was obtained) and the published version read. With --source stooq or
-alpaca, --instrument is required, --interval defaults to d1, and the config
-file's instrument list and interval are not used.`
+from its consolidated (SIP) feed (ADR-098), and --source composite the SPY series
+composed from the two at a verified cutover (ADR-100); all are judged on the US
+equity session calendar: weekends and exchange holidays are not gaps, and a
+missing session is unexplained. A stooq, alpaca or composite series also reports
+what the data is on its data: line: trade prices, the currency, the adjustment
+for corporate actions (total-return: split- and dividend-adjusted, ADR-073), the
+calendar, the feed (sip, for alpaca), the snapshot it was built from (its
+fingerprint and the date it was obtained), the published version read and, for
+the composed series, its composition: each input's snapshot and version, the
+cutover and the rebase factor. With --source stooq, alpaca or composite,
+--instrument is required, --interval defaults to d1, and the config file's
+instrument list and interval are not used.`
 )
 
 // resolveSourceRange resolves the options of a read from one source. For stooq and
 // alpaca the config file's instrument list and interval describe the OANDA data
 // and are not used: --instrument is required and --interval defaults to d1.
 func (a *app) resolveSourceRange(cmd *cobra.Command, f buildFlags, source string) (rangeOptions, error) {
-	if source == service.SourceStooq || source == service.SourceAlpaca {
+	if source == service.SourceStooq || source == service.SourceAlpaca || source == service.SourceComposite {
 		fl := cmd.Flags()
 		if !fl.Changed("instrument") {
 			return rangeOptions{}, fmt.Errorf("--source %s needs --instrument", source)
@@ -198,6 +201,9 @@ func dataText(d service.SeriesData) string {
 	out += fmt.Sprintf("; snapshot %s as of %s", d.SnapshotFingerprint, d.SnapshotAsOf)
 	if d.Version != "" {
 		out += ", version " + d.Version
+	}
+	if !d.Composition.IsZero() {
+		out += "; composed: " + compositionText(d.Composition)
 	}
 	return out
 }

@@ -451,11 +451,19 @@ func defaultCatalog() (*catalog, error) {
 // is the application's to check, not the engine's.
 const sourceStooq = "stooq"
 
+// sourceComposite is the source of the SPY series composed from Stooq's history
+// and Alpaca's SIP bars (ADR-100), traded on compositeCatalog.
+const sourceComposite = "composite"
+
 // catalogFor is the catalog of a run on bars from source: stooqCatalog for
-// Stooq, and defaultCatalog, the FX markets, for any other source.
+// Stooq, compositeCatalog for the composed series, and defaultCatalog, the FX
+// markets, for any other source.
 func catalogFor(source string) (*catalog, error) {
-	if source == sourceStooq {
+	switch source {
+	case sourceStooq:
 		return stooqCatalog()
+	case sourceComposite:
+		return compositeCatalog()
 	}
 	return defaultCatalog()
 }
@@ -469,12 +477,29 @@ func catalogFor(source string) (*catalog, error) {
 var spyEntryBufferRate = num.MustParseRate("0.02")
 
 // stooqCatalog is the market of a run on Stooq's daily trade bars (ADR-095,
-// ADR-099), and every run on it is research-only: SPY, an ETF listed on NYSE Arca, settling in USD with a multiplier of 1.
-// Its tick is 0.00000001, the scale of the canonical prices, so adjusted prices
-// are never rounded; it trades whole shares, at least one; its margin rate is 1,
-// a cash account with no leverage; and its entry buffer is spyEntryBufferRate.
-// QQQ, which Stooq also serves, has no market yet.
+// ADR-099), spyCatalog's SPY, and every run on it is research-only: Stooq's daily
+// prices are dividend-adjusted trade prices (ADR-073, ADR-095), and no
+// commission, spread or slippage is charged on them. QQQ, which Stooq also
+// serves, has no market yet.
 func stooqCatalog() (*catalog, error) {
+	return spyCatalog(ReasonAdjustedPrices, ReasonNoBidOrAsk, ReasonCostsNone)
+}
+
+// compositeCatalog is the market of a run on the composed SPY series (ADR-100):
+// stooqCatalog's SPY market, and every run on it is research-only for the same
+// reasons and one more, that its history joins two providers' series at a cutover,
+// the earlier rebased (ReasonComposedSources).
+func compositeCatalog() (*catalog, error) {
+	return spyCatalog(ReasonAdjustedPrices, ReasonNoBidOrAsk, ReasonCostsNone, ReasonComposedSources)
+}
+
+// spyCatalog is the market of a run on SPY's daily trade bars (ADR-099), whose
+// runs are research-only for the reasons given: SPY, an ETF listed on NYSE Arca,
+// settling in USD with a multiplier of 1. Its tick is 0.00000001, the scale of
+// the canonical prices, so adjusted prices are never rounded; it trades whole
+// shares, at least one; its margin rate is 1, a cash account with no leverage;
+// and its entry buffer is spyEntryBufferRate.
+func spyCatalog(researchOnly ...string) (*catalog, error) {
 	ins, err := instr.NewETF("ARCX", "SPY")
 	if err != nil {
 		return nil, err
@@ -495,8 +520,6 @@ func stooqCatalog() (*catalog, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Stooq's daily prices are dividend-adjusted trade prices (ADR-073, ADR-095),
-	// and no commission, spread or slippage is charged on them.
-	c.researchOnly = []string{ReasonAdjustedPrices, ReasonNoBidOrAsk, ReasonCostsNone}
+	c.researchOnly = researchOnly
 	return c, nil
 }

@@ -776,9 +776,19 @@ func TestStooqCatalog_HoldsSPY(t *testing.T) {
 	assert.Empty(t, testMarkets().researchOnly, "an FX run is not research-only by its markets")
 }
 
-// A Stooq run trades SPY; any other source the FX markets, as before.
+// A composite run's one market is the Stooq run's SPY (ADR-100), research-only
+// for one more reason.
+func TestCompositeCatalog_HoldsTheStooqMarketWithOneMoreReason(t *testing.T) {
+	c, stooq := must1(compositeCatalog()), must1(stooqCatalog())
+
+	assert.Equal(t, stooq.byKey, c.byKey)
+	assert.Equal(t, []string{ReasonAdjustedPrices, ReasonNoBidOrAsk, ReasonCostsNone, ReasonComposedSources}, c.researchOnly)
+}
+
+// A Stooq or composite run trades SPY; any other source the FX markets, as before.
 func TestCatalogFor_ChoosesTheMarketsByTheSource(t *testing.T) {
 	assert.Equal(t, []string{"SPY"}, must1(catalogFor("stooq")).keys())
+	assert.Equal(t, []string{"SPY"}, must1(catalogFor("composite")).keys())
 	for _, source := range []string{"", "oanda", "test"} {
 		assert.Equal(t, testMarkets().keys(), must1(catalogFor(source)).keys(), source)
 	}
