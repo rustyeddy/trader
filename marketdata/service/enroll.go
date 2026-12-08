@@ -1,0 +1,268 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"slices"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/rustyeddy/trader/internal/marketdata/layout"
+	"github.com/rustyeddy/trader/internal/store"
+)
+
+// EnrolledVersion is the format of the enrolled-series store. It changes when a
+// reader of the old format would misread the new one.
+const EnrolledVersion = 1
+
+// EnrollmentState says whether Trader keeps a series current.
+type EnrollmentState string
+
+// The enrollment states. A withdrawn series is Inactive: it is no longer
+// refreshed, and nothing of it is deleted.
+const (
+	Active   EnrollmentState = "active"
+	Inactive EnrollmentState = "inactive"
+)
+
+// RefreshResult is how the last refresh of a series ended.
+type RefreshResult string
+
+// The refresh results.
+const (
+	// RefreshOK: every step ran and the series was published (or was current).
+	RefreshOK RefreshResult = "ok"
+	// RefreshFailed: a step failed; the last usable snapshot stays published.
+	RefreshFailed RefreshResult = "failed"
+	// RefreshSkipped: the refresh does not support the series' source yet.
+	RefreshSkipped RefreshResult = "skipped"
+)
+
+// SeriesKey names one series: a source, an instrument and an interval.
+type SeriesKey struct {
+	Source     string `yaml:"source" json:"source"`
+	Instrument string `yaml:"instrument" json:"instrument"`
+	Interval   string `yaml:"interval" json:"interval"`
+}
+
+func (k SeriesKey) String() string { return k.Source + " " + k.Instrument + " " + k.Interval }
+
+// RefreshRecord is what the last refresh attempt of a series came to.
+type RefreshRecord struct {
+	Started time.Time     `yaml:"started" json:"started"`
+	Ended   time.Time     `yaml:"ended" json:"ended"`
+	Result  RefreshResult `yaml:"result" json:"result"`
+	// Error is why a Failed or Skipped refresh did not publish.
+	Error string `yaml:"error,omitempty" json:"error,omitempty"`
+	// LastBar is when the series' latest canonical bar opens after the attempt;
+	// zero when there is none.
+	LastBar time.Time `yaml:"last_bar,omitempty" json:"last_bar,omitzero"`
+	// State is the series' inventory state after the attempt.
+	State SeriesState `yaml:"state,omitempty" json:"state,omitempty"`
+}
+
+// Enrollment is one series Trader has been asked to keep current.
+type Enrollment struct {
+	SeriesKey `yaml:",inline"`
+	// From is the first day of the history wanted, YYYY-MM-DD.
+	From  string          `yaml:"from" json:"from"`
+	State EnrollmentState `yaml:"state" json:"state"`
+	// EnrolledAt is when the series was last enrolled or reactivated.
+	EnrolledAt time.Time `yaml:"enrolled_at" json:"enrolled_at"`
+	// WithdrawnAt is when an Inactive series was withdrawn.
+	WithdrawnAt time.Time `yaml:"withdrawn_at,omitempty" json:"withdrawn_at,omitzero"`
+	// LastRefresh is the last refresh attempt, nil before the first.
+	LastRefresh *RefreshRecord `yaml:"last_refresh,omitempty" json:"last_refresh,omitempty"`
+}
+
+// Enrolled is the enrolled-series store, as the file holds it.
+type Enrolled struct {
+	Version int          `yaml:"version" json:"version"`
+	Series  []Enrollment `yaml:"series" json:"series"`
+}
+
+// ErrNotEnrolled reports a series the store has no entry for.
+var ErrNotEnrolled = errors.New("service: series is not enrolled")
+
+// ReadEnrolled returns the enrolled-series store. A data root with no store has
+// no enrolled series: Version is EnrolledVersion and Series is empty.
+func ReadEnrolled() (Enrolled, error) {
+	data, err := store.Read(layout.EnrolledPath)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return Enrolled{Version: EnrolledVersion, Series: []Enrollment{}}, nil
+		}
+		return Enrolled{}, err
+	}
+	return decodeEnrolled(data)
+}
+
+// Enroll adds the series to the store as Active, or reactivates an Inactive one,
+// with From as the history wanted. Enrolling an Active series again only
+// updates From; it reports changed false when nothing changed. The caller has
+// checked that a source can supply the series; Enroll checks its form.
+func Enroll(ctx context.Context, e Enrollment, now time.Time) (Enrollment, bool, error) {
+	e.Source, e.Instrument, e.Interval = strings.TrimSpace(e.Source), strings.TrimSpace(e.Instrument), strings.ToLower(strings.TrimSpace(e.Interval))
+	if err := validEnrollment(e.SeriesKey, e.From); err != nil {
+		return Enrollment{}, false, err
+	}
+	var got Enrollment
+	var changed bool
+	err := updateEnrolled(ctx, func(s *Enrolled) error {
+		i := s.index(e.SeriesKey)
+		if i < 0 {
+			got = Enrollment{SeriesKey: e.SeriesKey, From: e.From, State: Active, EnrolledAt: now.UTC()}
+			s.Series = append(s.Series, got)
+			changed = true
+			return nil
+		}
+		cur := &s.Series[i]
+		if cur.State == Active && cur.From == e.From {
+			got = *cur
+			return store.ErrUnchanged
+		}
+		if cur.State != Active {
+			cur.State, cur.EnrolledAt, cur.WithdrawnAt = Active, now.UTC(), time.Time{}
+		}
+		cur.From = e.From
+		got, changed = *cur, true
+		return nil
+	})
+	return got, changed, err
+}
+
+// Withdraw marks an enrolled series Inactive: it is no longer refreshed, and
+// nothing of it is deleted. Withdrawing an Inactive series changes nothing.
+func Withdraw(ctx context.Context, key SeriesKey, now time.Time) (Enrollment, error) {
+	var got Enrollment
+	err := updateEnrolled(ctx, func(s *Enrolled) error {
+		i := s.index(key)
+		if i < 0 {
+			return fmt.Errorf("%w: %s", ErrNotEnrolled, key)
+		}
+		cur := &s.Series[i]
+		if cur.State == Inactive {
+			got = *cur
+			return store.ErrUnchanged
+		}
+		cur.State, cur.WithdrawnAt = Inactive, now.UTC()
+		got = *cur
+		return nil
+	})
+	return got, err
+}
+
+// RecordRefresh stores the last refresh attempt of an enrolled series.
+func RecordRefresh(ctx context.Context, key SeriesKey, rec RefreshRecord) error {
+	return updateEnrolled(ctx, func(s *Enrolled) error {
+		i := s.index(key)
+		if i < 0 {
+			return fmt.Errorf("%w: %s", ErrNotEnrolled, key)
+		}
+		r := rec
+		s.Series[i].LastRefresh = &r
+		return nil
+	})
+}
+
+// updateEnrolled is the store's read-modify-write. fn may return
+// store.ErrUnchanged to leave the file as it is. The series are kept sorted.
+func updateEnrolled(ctx context.Context, fn func(*Enrolled) error) error {
+	return store.Update(ctx, layout.EnrolledPath, func(old []byte, exists bool) ([]byte, error) {
+		s := Enrolled{Version: EnrolledVersion}
+		if exists {
+			var err error
+			if s, err = decodeEnrolled(old); err != nil {
+				return nil, err
+			}
+		}
+		if err := fn(&s); err != nil {
+			return nil, err
+		}
+		s.sort()
+		return encodeEnrolled(s)
+	})
+}
+
+func (s *Enrolled) index(k SeriesKey) int {
+	return slices.IndexFunc(s.Series, func(e Enrollment) bool { return e.SeriesKey == k })
+}
+
+func (s *Enrolled) sort() {
+	slices.SortFunc(s.Series, func(a, b Enrollment) int {
+		if c := strings.Compare(a.Source, b.Source); c != 0 {
+			return c
+		}
+		if c := compareIntervals(a.Interval, b.Interval); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Instrument, b.Instrument)
+	})
+}
+
+func decodeEnrolled(data []byte) (Enrolled, error) {
+	var s Enrolled
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&s); err != nil {
+		return Enrolled{}, fmt.Errorf("%s: %w", layout.EnrolledPath, err)
+	}
+	if s.Version != EnrolledVersion {
+		return Enrolled{}, fmt.Errorf("%s: version %d is not %d", layout.EnrolledPath, s.Version, EnrolledVersion)
+	}
+	seen := map[SeriesKey]bool{}
+	for _, e := range s.Series {
+		if err := validEnrollment(e.SeriesKey, e.From); err != nil {
+			return Enrolled{}, fmt.Errorf("%s: %w", layout.EnrolledPath, err)
+		}
+		if e.State != Active && e.State != Inactive {
+			return Enrolled{}, fmt.Errorf("%s: %s: state %q is not active or inactive", layout.EnrolledPath, e.SeriesKey, e.State)
+		}
+		if seen[e.SeriesKey] {
+			return Enrolled{}, fmt.Errorf("%s: %s is enrolled twice", layout.EnrolledPath, e.SeriesKey)
+		}
+		seen[e.SeriesKey] = true
+	}
+	if s.Series == nil {
+		s.Series = []Enrollment{}
+	}
+	return s, nil
+}
+
+func encodeEnrolled(s Enrolled) ([]byte, error) {
+	var b bytes.Buffer
+	b.WriteString("# Trader's enrolled series: the series `trader data refresh` keeps current.\n" +
+		"# Changed by `trader data enroll` and `trader data withdraw` (or the REST API).\n")
+	enc := yaml.NewEncoder(&b)
+	enc.SetIndent(2)
+	if err := enc.Encode(s); err != nil {
+		return nil, err
+	}
+	if err := enc.Close(); err != nil {
+		return nil, err
+	}
+	return b.Bytes(), nil
+}
+
+// validEnrollment checks the form of a series and its history start: names that
+// can be path components and a date. Whether a source can supply the series is
+// the application service's to check.
+func validEnrollment(k SeriesKey, from string) error {
+	for _, c := range []struct{ what, v string }{{"source", k.Source}, {"instrument", k.Instrument}, {"interval", k.Interval}} {
+		if c.v == "" {
+			return fmt.Errorf("enrollment: no %s", c.what)
+		}
+		if strings.ContainsAny(c.v, "/\\ \t") {
+			return fmt.Errorf("enrollment: %s %q", c.what, c.v)
+		}
+	}
+	if _, err := time.Parse(time.DateOnly, from); err != nil {
+		return fmt.Errorf("enrollment %s: from %q is not YYYY-MM-DD", k, from)
+	}
+	return nil
+}

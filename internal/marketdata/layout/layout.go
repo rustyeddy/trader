@@ -260,3 +260,12 @@ func LegacyRawDir(source string) (legacy, current string, err error) {
 	}
 	return filepath.Join(LegacyRawRoot, source), current, nil
 }
+
+// EnrolledPath is the enrolled-series store: the series Trader has been asked to
+// keep current, relative to the data root. It is a file at the root, beside the
+// source directories, so no source's walk lists it.
+const EnrolledPath = "enrolled.yml"
+
+// RefreshLockPath marks a refresh in progress, relative to the data root. It is
+// created atomically, so two processes never refresh at once.
+const RefreshLockPath = "refresh.lock"
