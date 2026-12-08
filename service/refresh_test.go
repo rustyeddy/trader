@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,7 +11,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/rustyeddy/trader/internal/marketdata/layout"
 	"github.com/rustyeddy/trader/internal/store/storetest"
 	mdservice "github.com/rustyeddy/trader/marketdata/service"
 )
@@ -61,7 +59,7 @@ func TestEnroll_RefusesASeriesNoSourceSupplies(t *testing.T) {
 }
 
 func TestRefresh_BackfillsANewSeriesFromItsStartAndRecordsTheAttempt(t *testing.T) {
-	root := storetest.Root(t)
+	storetest.Root(t)
 	enroll(t, refreshEURUSD, "2024-01-02")
 	f := &dlFetcher{series: dlHourly(utc(2024, 1, 2, 0), 36)} // through 2024-01-03 11:00
 
@@ -86,16 +84,21 @@ func TestRefresh_BackfillsANewSeriesFromItsStartAndRecordsTheAttempt(t *testing.
 	require.NoError(t, err)
 	require.NotNil(t, enrolled.Series[0].LastRefresh)
 	assert.Equal(t, rec, *enrolled.Series[0].LastRefresh, "the attempt is recorded in the store")
-	_, err = os.Stat(filepath.Join(root, layout.RefreshLockPath))
-	assert.ErrorIs(t, err, os.ErrNotExist, "the lock is released")
+	release, err := mdservice.LockRefresh("next", refreshNow)
+	require.NoError(t, err, "the lock is released")
+	require.NoError(t, release())
 }
 
 func TestRefresh_FetchesFromTheWatermarkAndLeavesACurrentSeriesAlone(t *testing.T) {
 	storetest.Root(t)
 	enroll(t, refreshEURUSD, "2024-01-02")
 	f := &dlFetcher{series: dlHourly(utc(2024, 1, 2, 0), 30)} // through 2024-01-03 05:00
-	_, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", refreshNow, nil, nil)
-	require.NoError(t, err)
+	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", refreshNow, nil, nil)
+	require.ErrorIs(t, err, ErrSeriesRefreshFailed, "a provider that stops short is not a successful refresh")
+	rec := report.Results[0].Record
+	assert.Equal(t, RefreshIncomplete, rec.Result)
+	assert.Equal(t, "bars through 2024-01-03T05:00:00Z; expected 2024-01-03T11:00:00Z", rec.Error)
+	assert.Equal(t, mdservice.Behind, rec.State)
 
 	plan, err := PlanRefresh(context.Background(), refreshNow)
 	require.NoError(t, err)
@@ -106,7 +109,7 @@ func TestRefresh_FetchesFromTheWatermarkAndLeavesACurrentSeriesAlone(t *testing.
 
 	f.series = dlHourly(utc(2024, 1, 2, 0), 36)
 	f.reqs = nil
-	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", refreshNow, nil, nil)
+	report, err = refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", refreshNow, nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, utc(2024, 1, 3, 11), report.Results[0].Record.LastBar)
 	require.NotEmpty(t, f.reqs)
@@ -125,7 +128,7 @@ func TestRefresh_AFailureKeepsTheLastSnapshotAndTheOthersGoOn(t *testing.T) {
 	enroll(t, refreshEURUSD, "2024-01-02")
 	f := &dlFetcher{series: dlHourly(utc(2024, 1, 2, 0), 30)}
 	_, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", refreshNow, nil, nil)
-	require.NoError(t, err)
+	require.ErrorIs(t, err, ErrSeriesRefreshFailed, "incomplete: through 05:00 of 11:00")
 
 	enroll(t, SeriesKey{Source: SourceStooq, Instrument: "SPY", Interval: "d1"}, "2011-01-01")
 	f.err = errors.New("provider down")
@@ -166,25 +169,50 @@ func TestRefresh_AWithdrawnSeriesIsNotPlanned(t *testing.T) {
 	assert.NotNil(t, plan.Items)
 }
 
-func TestRefresh_OneAtATimeAndAStaleLockIsTakenOver(t *testing.T) {
-	root := storetest.Root(t)
+func TestRefresh_OneAtATime(t *testing.T) {
+	storetest.Root(t)
 	enroll(t, refreshEURUSD, "2024-01-02")
-	lockAt := func(started time.Time) {
-		data, err := json.Marshal(mdservice.RefreshLock{Owner: "pid 42 on elsewhere", Started: started})
-		require.NoError(t, err)
-		require.NoError(t, os.WriteFile(filepath.Join(root, layout.RefreshLockPath), data, 0o644))
-	}
 	f := &dlFetcher{series: dlHourly(utc(2024, 1, 2, 0), 36)}
 
-	lockAt(refreshNow.Add(-time.Hour))
-	_, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", refreshNow, nil, nil)
+	release, err := mdservice.LockRefresh("pid 42 on elsewhere", refreshNow.Add(-time.Hour))
+	require.NoError(t, err)
+	_, err = refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", refreshNow, nil, nil)
 	require.ErrorIs(t, err, ErrRefreshRunning)
-	assert.Contains(t, err.Error(), "pid 42 on elsewhere")
+	assert.Contains(t, err.Error(), "pid 42 on elsewhere since 2024-01-03T11:05:00Z")
 	assert.Empty(t, f.reqs)
 
-	lockAt(refreshNow.Add(-staleRefreshLock - time.Minute))
+	require.NoError(t, release())
 	_, err = refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", refreshNow, nil, nil)
-	require.NoError(t, err, "a lock left by a crash is taken over")
-	_, err = os.Stat(filepath.Join(root, layout.RefreshLockPath))
-	assert.ErrorIs(t, err, os.ErrNotExist)
+	require.NoError(t, err, "free once the holder releases it")
+}
+
+func TestRefresh_ABadLaterMonthPublishesNothing(t *testing.T) {
+	root := storetest.Root(t)
+	enroll(t, refreshEURUSD, "2024-01-30")
+	jan31 := utc(2024, 1, 31, 12).Add(5 * time.Minute)
+	f := &dlFetcher{series: dlHourly(utc(2024, 1, 30, 0), 36)} // through 2024-01-31 11:00
+	_, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", jan31, nil, nil)
+	require.NoError(t, err)
+	janFile := filepath.Join(root, "oanda", "canonical", "EURUSD", "2024", "01", "EURUSD-2024-01-h1.csv")
+	before, err := os.ReadFile(janFile)
+	require.NoError(t, err)
+
+	// The provider now has the rest of January and a February with one bad candle.
+	f.series = dlHourly(utc(2024, 1, 30, 0), 60) // through 2024-02-01 11:00
+	bad := f.series[50]                          // 2024-02-01 02:00
+	bad.BidHigh, bad.BidLow = bad.BidLow, bad.BidHigh
+	f.series[50] = bad
+	feb1 := utc(2024, 2, 1, 12).Add(5 * time.Minute)
+	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", feb1, nil, nil)
+	require.ErrorIs(t, err, ErrSeriesRefreshFailed)
+	rec := report.Results[0].Record
+	assert.Equal(t, RefreshFailed, rec.Result)
+	assert.Contains(t, rec.Error, "bad records; nothing published")
+	assert.Equal(t, utc(2024, 1, 31, 11), rec.LastBar, "January is not extended either")
+
+	after, err := os.ReadFile(janFile)
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "the published series is unchanged")
+	_, err = os.Stat(filepath.Join(root, "oanda", "canonical", "EURUSD", "2024", "02"))
+	assert.ErrorIs(t, err, os.ErrNotExist, "February is not published")
 }

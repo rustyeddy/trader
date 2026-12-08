@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -234,4 +235,26 @@ func TestServe_TheManifestIsTheOneTheCommandLinePrints(t *testing.T) {
 	require.Equal(t, http.StatusOK, code, body)
 	assert.JSONEq(t, cli, body)
 	assert.Contains(t, body, `"state":"current"`)
+}
+
+func TestServe_DataWriteRoutesNeedManageData(t *testing.T) {
+	root := storetest.Root(t)
+	enroll := `{"source":"oanda","instrument":"EURUSD","interval":"h1","from":"2024-01-02"}`
+	post := func(base string) int {
+		t.Helper()
+		resp, err := http.Post(base+"/v1/marketdata/enrollments", "application/json", strings.NewReader(enroll))
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	base, stop := startServer(t, nil, "--config", writeConfig(t, ""), "--data-root", root, "--listen", "127.0.0.1:0")
+	assert.Equal(t, http.StatusNotFound, post(base), "read-only by default")
+	require.NoError(t, stop())
+
+	base, _ = startServer(t, nil, "--config", writeConfig(t, ""), "--data-root", root, "--listen", "127.0.0.1:0", "--manage-data")
+	assert.Equal(t, http.StatusCreated, post(base))
+	data, err := os.ReadFile(filepath.Join(root, "enrolled.yml"))
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "instrument: EURUSD")
 }

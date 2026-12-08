@@ -9,7 +9,9 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-# TRADER_DATA_ROOT, TRADER_OANDA_TOKEN, TRADER_ALPACA_KEY_ID and
-# TRADER_ALPACA_SECRET_KEY, one per line (chmod 600).
+# root.env holds TRADER_DATA_ROOT=..., shared with the checks that read the same
+# root (no secrets). refresh.env holds the credentials, one per line (chmod 600):
+# TRADER_OANDA_TOKEN, TRADER_ALPACA_KEY_ID and TRADER_ALPACA_SECRET_KEY.
+EnvironmentFile=%h/.config/trader/root.env
 EnvironmentFile=%h/.config/trader/refresh.env
 ExecStart=%h/go/bin/trader data refresh --log-output stdout

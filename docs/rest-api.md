@@ -243,8 +243,9 @@ deadline, `trader serve --manifest-timeout` (default 5 minutes), apart from the 
 `--request-timeout` (default 30 seconds); past it the response is `504 timeout`.
 ## Enrolled series and refresh
 
-The server also keeps the enrolled-series store and starts refreshes (ADR-101), as
-`trader data enroll`, `withdraw` and `refresh` do. These endpoints change the data root.
+Started with `--manage-data`, the server also keeps the enrolled-series store and starts
+refreshes (ADR-101), as `trader data enroll`, `withdraw` and `refresh` do. These
+endpoints change the data root; without the flag they are not served (`404`).
 
 | Method and path | Body | Answer |
 |---|---|---|
@@ -256,7 +257,7 @@ The server also keeps the enrolled-series store and starts refreshes (ADR-101), 
 Bodies are JSON and strict: an unknown field is `400`. A plan item is a series with its
 `action` (`download`, `none`, `skip`), `state`, `last_bar`, `expected`, the window
 `from` and `to`, and a `reason` when skipped. A result is a series with its `record`:
-`started`, `ended`, `result` (`ok`, `failed`, `skipped`), `error`, `last_bar` and
+`started`, `ended`, `result` (`ok`, `failed`, `skipped`, `incomplete`), `error`, `last_bar` and
 `state`. Only one refresh runs at a time: a second `POST` while one runs, here or in
 another process (the nightly timer), is `409` with the running job's id when it is this
 server's. The server remembers its last twenty jobs; each series' last attempt is also
@@ -290,9 +291,10 @@ The server is local-only by default: it listens on `127.0.0.1:8080`. Listening o
 other address is refused unless `TRADER_API_TOKEN` is set in the environment; then every
 request, including a 404, must carry `Authorization: Bearer <token>` (compared in
 constant time; the token is never logged or returned). There is no TLS: put the server
-behind a TLS-terminating proxy before it leaves the machine. The bars endpoint is read-only. The
-enrollment and refresh endpoints change the data root, and a refresh needs the provider
-credentials in the server's environment (`TRADER_OANDA_TOKEN`, the Alpaca keys), as `trader
+behind a TLS-terminating proxy before it leaves the machine. Without `--manage-data` it is
+read-only and holds no provider credentials. With it, the enrollment and refresh
+endpoints change the data root, and a refresh needs the provider credentials in the
+server's environment (`TRADER_OANDA_TOKEN`, the Alpaca keys), as `trader
 data refresh` does. Set the data root with `--data-root`, `TRADER_DATA_ROOT` or
 `marketdata.root` in the config file (see the user guide's Configuration). `Ctrl-C` stops it after the requests in flight.
 

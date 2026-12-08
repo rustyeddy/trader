@@ -78,20 +78,68 @@ type Result struct {
 // rebuilt. The file is written atomically, and not at all when the build on disk
 // is the same.
 func Build(ctx context.Context, p marketdata.SourcePartition, builtAt time.Time) (Result, error) {
-	if err := ctx.Err(); err != nil {
+	f, res, err := prepare(ctx, p, builtAt)
+	if err != nil {
 		return Result{}, err
 	}
+	return publish(ctx, f, res)
+}
+
+// ErrBadRecords reports that BuildStaged published nothing because a month
+// had bad records.
+var ErrBadRecords = errors.New("service: bad records; nothing published")
+
+// BuildStaged converts every partition first and publishes them only when all
+// convert and none has a bad record; otherwise it publishes nothing and the
+// series on disk is unchanged (ErrBadRecords, or the conversion's error). It is
+// the refresh's build (ADR-101): an update either extends the published series
+// cleanly or leaves it as it was. Each month is then published atomically, in
+// order; a write that fails part-way leaves earlier months published, each whole
+// and clean. The results come in the partitions' order.
+func BuildStaged(ctx context.Context, parts []marketdata.SourcePartition, builtAt time.Time) ([]Result, error) {
+	files := make([]canonical.File, len(parts))
+	results := make([]Result, len(parts))
+	for i, p := range parts {
+		f, res, err := prepare(ctx, p, builtAt)
+		if err != nil {
+			return nil, fmt.Errorf("%s %04d-%02d: %w", p.Instrument, p.Year, int(p.Month), err)
+		}
+		if res.Bad > 0 {
+			return nil, fmt.Errorf("%w: %s %04d-%02d has %d", ErrBadRecords, p.Instrument, p.Year, int(p.Month), res.Bad)
+		}
+		files[i], results[i] = f, res
+	}
+	for i := range files {
+		res, err := publish(ctx, files[i], results[i])
+		if err != nil {
+			return results[:i], err
+		}
+		results[i] = res
+	}
+	return results, nil
+}
+
+// prepare converts one partition into the canonical file to publish, without
+// writing anything.
+func prepare(ctx context.Context, p marketdata.SourcePartition, builtAt time.Time) (canonical.File, Result, error) {
+	if err := ctx.Err(); err != nil {
+		return canonical.File{}, Result{}, err
+	}
 	if err := p.Validate(); err != nil {
-		return Result{}, err
+		return canonical.File{}, Result{}, err
 	}
 	interval := canonical.Interval(p.Interval)
 	if !interval.Valid() {
-		return Result{}, fmt.Errorf("%w: %q (h1 and d1 only)", ErrUnsupportedInterval, p.Interval)
+		return canonical.File{}, Result{}, fmt.Errorf("%w: %q (h1 and d1 only)", ErrUnsupportedInterval, p.Interval)
 	}
 	key := canonical.Key{Source: p.Source, Symbol: p.Instrument, Interval: interval, Year: p.Year, Month: p.Month}
 	bars, bad, err := convert(ctx, key, p)
 	if err != nil {
-		return Result{}, err
+		return canonical.File{}, Result{}, err
+	}
+	path, err := key.Path()
+	if err != nil {
+		return canonical.File{}, Result{}, err
 	}
 	f := canonical.File{
 		Key: key,
@@ -102,18 +150,18 @@ func Build(ctx context.Context, p marketdata.SourcePartition, builtAt time.Time)
 		Bars: bars,
 		Bad:  bad,
 	}
+	return f, Result{Source: p.Source, Instrument: p.Instrument, Interval: p.Interval, Year: p.Year, Month: p.Month,
+		Path: path, Good: len(bars), Bad: len(bad)}, nil
+}
+
+// publish writes a prepared file and records what the store did with it.
+func publish(ctx context.Context, f canonical.File, res Result) (Result, error) {
 	outcome, err := canonical.Publish(ctx, f)
 	if err != nil {
 		return Result{}, err
 	}
-	path, err := key.Path()
-	if err != nil {
-		return Result{}, err
-	}
-	return Result{
-		Source: p.Source, Instrument: p.Instrument, Interval: p.Interval, Year: p.Year, Month: p.Month,
-		Path: path, Action: Action(outcome), Good: len(bars), Bad: len(bad),
-	}, nil
+	res.Action = Action(outcome)
+	return res, nil
 }
 
 // convert classifies p's rows, in raw order, into bars and bad records.

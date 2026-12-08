@@ -40,8 +40,11 @@ const (
 	RefreshOK RefreshResult = "ok"
 	// RefreshFailed: a step failed; the last usable snapshot stays published.
 	RefreshFailed RefreshResult = "failed"
-	// RefreshSkipped: the refresh does not support the series' source yet.
+	// RefreshSkipped: the refresh does not update the series' source.
 	RefreshSkipped RefreshResult = "skipped"
+	// RefreshIncomplete: every step ran, but the series still ends before the
+	// latest bar the plan expected (the provider had not served it).
+	RefreshIncomplete RefreshResult = "incomplete"
 )
 
 // SeriesKey names one series: a source, an instrument and an interval.
@@ -58,7 +61,8 @@ type RefreshRecord struct {
 	Started time.Time     `yaml:"started" json:"started"`
 	Ended   time.Time     `yaml:"ended" json:"ended"`
 	Result  RefreshResult `yaml:"result" json:"result"`
-	// Error is why a Failed or Skipped refresh did not publish.
+	// Error is why a Failed or Skipped refresh did not publish, or how far an
+	// Incomplete one fell short.
 	Error string `yaml:"error,omitempty" json:"error,omitempty"`
 	// LastBar is when the series' latest canonical bar opens after the attempt;
 	// zero when there is none.
@@ -177,9 +181,16 @@ func RecordRefresh(ctx context.Context, key SeriesKey, rec RefreshRecord) error 
 	})
 }
 
-// updateEnrolled is the store's read-modify-write. fn may return
-// store.ErrUnchanged to leave the file as it is. The series are kept sorted.
-func updateEnrolled(ctx context.Context, fn func(*Enrolled) error) error {
+// updateEnrolled is the store's read-modify-write, under the store's advisory
+// lock, so an enroll, a withdraw and a refresh's record never lose one another's
+// update, across processes. fn may return store.ErrUnchanged to leave the file
+// as it is. The series are kept sorted.
+func updateEnrolled(ctx context.Context, fn func(*Enrolled) error) (err error) {
+	l, err := store.LockFile(ctx, layout.EnrolledLockPath)
+	if err != nil {
+		return fmt.Errorf("lock %s: %w", layout.EnrolledPath, err)
+	}
+	defer func() { err = errors.Join(err, l.Unlock()) }()
 	return store.Update(ctx, layout.EnrolledPath, func(old []byte, exists bool) ([]byte, error) {
 		s := Enrolled{Version: EnrolledVersion}
 		if exists {
@@ -280,29 +291,29 @@ type RefreshLock struct {
 	Started time.Time `json:"started"`
 }
 
-// LockRefresh takes the refresh lock, a file created atomically, so two
-// processes (the nightly timer and a REST request, say) never refresh at once;
-// another holder is ErrRefreshRunning. A lock older than stale was left by a
-// crash and is taken over: took is then the lock it replaced. release removes
-// the lock, even after ctx is done.
-func LockRefresh(ctx context.Context, owner string, now time.Time, stale time.Duration) (release func() error, took *RefreshLock, err error) {
-	data, err := json.Marshal(RefreshLock{Owner: owner, Started: now.UTC()})
-	if err != nil {
-		return nil, nil, err
-	}
-	err = store.Create(ctx, layout.RefreshLockPath, data)
-	if errors.Is(err, fs.ErrExist) {
+// LockRefresh takes the refresh lock, an OS advisory lock held for the whole
+// refresh, so two refreshes (the nightly timer and a REST request, say) never run
+// at once, across processes. When another holds it, it returns ErrRefreshRunning
+// naming the holder. The kernel releases the lock if the process ends, so a crash
+// never leaves it held. release unlocks it.
+func LockRefresh(owner string, now time.Time) (release func() error, err error) {
+	l, err := store.TryLockFile(layout.RefreshLockPath)
+	if errors.Is(err, store.ErrLocked) {
 		var held RefreshLock
-		old, rerr := store.Read(layout.RefreshLockPath)
-		if rerr != nil || json.Unmarshal(old, &held) != nil || now.Sub(held.Started) < stale {
-			return nil, nil, fmt.Errorf("%w: %s since %s (lock %s)", ErrRefreshRunning,
-				held.Owner, held.Started.Format(time.RFC3339), layout.RefreshLockPath)
+		if info, rerr := store.ReadLockInfo(layout.RefreshLockPath); rerr == nil {
+			_ = json.Unmarshal(info, &held) // an unreadable note still means "running"
 		}
-		took = &held
-		err = store.Write(ctx, layout.RefreshLockPath, data)
+		return nil, fmt.Errorf("%w: %s since %s", ErrRefreshRunning, held.Owner, held.Started.Format(time.RFC3339))
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("refresh lock: %w", err)
+		return nil, fmt.Errorf("refresh lock: %w", err)
 	}
-	return func() error { return store.Remove(context.WithoutCancel(ctx), layout.RefreshLockPath) }, took, nil
+	info, err := json.Marshal(RefreshLock{Owner: owner, Started: now.UTC()})
+	if err == nil {
+		err = l.SetInfo(info)
+	}
+	if err != nil {
+		return nil, errors.Join(err, l.Unlock())
+	}
+	return l.Unlock, nil
 }

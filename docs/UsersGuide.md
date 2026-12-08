@@ -409,10 +409,14 @@ last and expected bar, action and window. A current series is left alone; Stooq
 is historical and is skipped; Alpaca and composite series are published whole, as
 `data download` does for them. Each series' attempt (start and end, `ok`, `failed`
 or `skipped`, the error, the last bar and state afterwards) is recorded in the
-store. A series that fails keeps its last usable snapshot, the others go on, and
-the command exits non-zero. Only one refresh runs at a time across processes
-(`<data root>/refresh.lock`; one older than six hours was left by a crash and is
-taken over). The credentials come only from the environment, as for `data
+store. OANDA months are converted first and published only if every one is clean,
+so a failure leaves the published series unchanged. A series that fails keeps its
+last usable snapshot, the others go on, and the command exits non-zero; so does a
+series that still ends before the latest bar the plan expected (`incomplete`: the
+provider had not served it). Only one refresh runs at a time across processes: it
+holds an OS lock on `<data root>/refresh.lock`, which the kernel releases if the
+process ends. Changes to `enrolled.yml` hold their own OS lock, so a refresh's record
+and an enroll never lose each other's update. The credentials come only from the environment, as for `data
 download`: a series whose credential is missing fails, and the others go on.
 
 To run it nightly, install the systemd user units in `etc/systemd/`:
@@ -420,7 +424,8 @@ To run it nightly, install the systemd user units in `etc/systemd/`:
 ```sh
 mkdir -p ~/.config/systemd/user ~/.config/trader
 cp etc/systemd/trader-refresh.{service,timer} ~/.config/systemd/user/
-# ~/.config/trader/refresh.env (chmod 600): TRADER_DATA_ROOT=..., TRADER_OANDA_TOKEN=...,
+# ~/.config/trader/root.env: TRADER_DATA_ROOT=/srv/data (no secrets; checks share it)
+# ~/.config/trader/refresh.env (chmod 600): TRADER_OANDA_TOKEN=...,
 # TRADER_ALPACA_KEY_ID=..., TRADER_ALPACA_SECRET_KEY=...
 systemctl --user daemon-reload && systemctl --user enable --now trader-refresh.timer
 loginctl enable-linger "$USER"   # run while logged out
@@ -440,10 +445,11 @@ curl -s 'http://127.0.0.1:8080/v1/marketdata/bars?instrument=EURUSD&interval=h1&
 `trader serve` exposes the canonical bars to other programs over `GET
 /v1/marketdata/bars`, paged, with the coverage of what is missing in every response,
 and the corpus manifest at `GET /v1/marketdata/manifest` (see
-[Listing the corpus manifest](#listing-the-corpus-manifest)). It also serves the
-enrolled-series and refresh endpoints (ADR-101), which change the data root; a
-refresh over REST needs the provider credentials in the server's environment, as
-`data refresh` does. It listens on
+[Listing the corpus manifest](#listing-the-corpus-manifest)). With `--manage-data` it
+also serves the enrolled-series and refresh endpoints (ADR-101), which change the
+data root; a refresh over REST then needs the provider credentials in the server's
+environment, as `data refresh` does. Without it the API only reads. The nightly
+refresh runs from the systemd timer, not from the server. It listens on
 loopback only unless `TRADER_API_TOKEN` is set. The full contract, errors,
 authentication and an integration example are in [the REST API guide](rest-api.md).
 

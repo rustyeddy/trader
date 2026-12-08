@@ -29,16 +29,22 @@ of which series should be maintained or whether last night's update worked.
 3. *Refresh.* =trader data refresh= (and =POST /v1/marketdata/refresh=) plans
    every active series from its watermark, the latest canonical bar (or the
    enrollment's start when there is none), and then downloads, builds, validates
-   and publishes it with the existing use cases: OANDA h1 and d1 by range, Alpaca
-   and composite series whole (ADR-098, ADR-100). Stooq is historical (#792) and
-   is skipped. A current series is left alone. A failing series keeps its last
-   usable snapshot (each use case already publishes whole or not at all); the
-   others go on, and the attempt (times, result, error, last bar, state) is
-   recorded in the store.
-4. *One refresh at a time.* =<data root>/refresh.lock= is created atomically
-   (=store.Create=) and removed at the end, so the timer and a REST request never
-   refresh at once, across processes. A lock older than six hours was left by a
-   crash and is taken over.
+   and publishes it: OANDA h1 and d1 by range, *staged* (every month the window
+   touches is converted first and published only if all are clean, so a failure
+   leaves the published series unchanged; =mdservice.BuildStaged=), and Alpaca and
+   composite series whole with their existing use cases, which already publish
+   whole or not at all (ADR-098, ADR-100). Stooq is historical (#792) and is
+   skipped. A current series is left alone. A series whose steps all ran but which
+   still ends before the latest bar the plan expected is =incomplete=, not =ok=.
+   A failing series keeps its last usable snapshot; the others go on, and the
+   attempt (times, result, error, last bar, state) is recorded in the store.
+4. *OS locks, across processes.* A refresh holds an exclusive advisory lock
+   (=flock=) on =<data root>/refresh.lock= for its whole run, so the timer and a
+   REST request never refresh at once; the kernel releases it if the process ends,
+   so a crash leaves nothing to take over. Every change of =enrolled.yml= holds
+   its own lock (=enrolled.yml.lock=) across its read-modify-write, so an enroll,
+   a withdraw and a refresh's record never lose one another's update.
+   (=store.LockFile=; the lock files are never removed.)
 5. *Download plan.* Before downloading, the refresh reports its plan: per series,
    its state, last and expected bar, the action and the window. =--dry-run= prints
    only the plan; over REST the plan is in the 202 answer with the job id.
@@ -51,9 +57,11 @@ of which series should be maintained or whether last night's update worked.
 
 * Consequences
 
-- The REST API is no longer read-only: enroll, withdraw and refresh change the
-  data root, and a refresh over REST needs the provider credentials in the
-  server's environment. A non-loopback server still requires a bearer token.
+- The write endpoints are opt-in: =trader serve --manage-data=. Without it the
+  REST API stays read-only; with it, enroll, withdraw and refresh change the data
+  root, and a refresh over REST needs the provider credentials in the server's
+  environment. A non-loopback server still requires a bearer token. The pilot's
+  writer path is the CLI and the systemd timer.
 - The domain service gains the store's rules (=marketdata/service/enroll.go=) and
   the refresh lock; the application service coordinates the existing download and
   build use cases; the transport stays thin (architecture tests).

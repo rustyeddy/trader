@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"time"
 
+	"github.com/rustyeddy/trader/marketdata"
 	mdservice "github.com/rustyeddy/trader/marketdata/service"
 	"github.com/rustyeddy/trader/provider/oanda"
 )
@@ -29,6 +31,7 @@ const (
 	RefreshOK          = mdservice.RefreshOK
 	RefreshFailed      = mdservice.RefreshFailed
 	RefreshSkipped     = mdservice.RefreshSkipped
+	RefreshIncomplete  = mdservice.RefreshIncomplete
 )
 
 var (
@@ -44,10 +47,6 @@ var (
 	// to refresh.
 	ErrSeriesRefreshFailed = errors.New("service: series failed to refresh")
 )
-
-// staleRefreshLock is how old a refresh lock may be before a new refresh takes
-// it over: longer than any refresh runs, so it is only left by a crash.
-const staleRefreshLock = 6 * time.Hour
 
 // ReadEnrolled returns the enrolled-series store.
 func ReadEnrolled() (Enrolled, error) { return mdservice.ReadEnrolled() }
@@ -237,7 +236,7 @@ func refreshEnrolled(ctx context.Context, log *slog.Logger, f refreshers, owner 
 		now = time.Now()
 	}
 	now = now.UTC()
-	release, err := lockRefresh(ctx, log, owner, now)
+	release, err := lockRefresh(log, owner, now)
 	if err != nil {
 		return RefreshReport{}, err
 	}
@@ -296,6 +295,19 @@ func refreshEnrolled(ctx context.Context, log *slog.Logger, f refreshers, owner 
 			return out, err
 		}
 		rec.Ended, rec.LastBar, rec.State = time.Now().UTC(), after.LastBar, after.State
+		// The cutoff is the latest bar the plan expected, or for a series that had
+		// none yet, the one expected now that it has bars (judged at the same now).
+		cutoff := it.Expected
+		if cutoff.IsZero() {
+			cutoff = after.Expected
+		}
+		if rec.Result == RefreshOK && it.Action == ActionDownload && !cutoff.IsZero() && after.LastBar.Before(cutoff) {
+			// Every step ran, but the series still ends short of the cutoff.
+			rec.Result = RefreshIncomplete
+			rec.Error = fmt.Sprintf("bars through %s; expected %s", stampOrNone(after.LastBar), cutoff.Format(time.RFC3339))
+			failed++
+			log.Warn("refresh incomplete", "series", it.String(), "last_bar", after.LastBar, "expected", cutoff)
+		}
 		if err := mdservice.RecordRefresh(ctx, it.SeriesKey, rec); err != nil {
 			return out, err
 		}
@@ -306,20 +318,44 @@ func refreshEnrolled(ctx context.Context, log *slog.Logger, f refreshers, owner 
 		}
 	}
 	if failed > 0 {
-		return out, fmt.Errorf("%w: %d of %d", ErrSeriesRefreshFailed, failed, len(plan.Items))
+		return out, fmt.Errorf("%w: %d of %d failed or incomplete", ErrSeriesRefreshFailed, failed, len(plan.Items))
 	}
 	return out, nil
 }
 
-// refreshOANDA downloads the item's window into the raw store and builds the
-// canonical months it touches.
+// refreshOANDA downloads the item's window into the raw store, then builds the
+// canonical months it touches staged (mdservice.BuildStaged): all of them are
+// converted first and published only if every one is clean, so a failure leaves
+// the published series unchanged. The raw archive only ever gains closed candles.
 func refreshOANDA(ctx context.Context, log *slog.Logger, c CandleFetcher, it RefreshItem, now time.Time) error {
 	req := DownloadRequest{Instruments: []string{it.Instrument}, Interval: it.Interval, From: it.From, To: it.To}
 	if err := DownloadRaw(ctx, log, c, req, nil); err != nil {
 		return fmt.Errorf("download: %w", err)
 	}
-	return BuildCanonical(ctx, log, BuildRequest{Instruments: req.Instruments, Interval: it.Interval,
-		From: it.From, To: it.To, BuiltAt: now}, nil)
+	var parts []marketdata.SourcePartition
+	for ms := monthStart(it.From); ms.Before(it.To); ms = ms.AddDate(0, 1, 0) {
+		key := oanda.PartitionKey{Symbol: it.Instrument, Interval: oanda.RawInterval(it.Interval), Year: ms.Year(), Month: ms.Month()}
+		p, err := oanda.ReadSourcePartition(ctx, key)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // no candle that month yet
+		}
+		if err != nil {
+			return fmt.Errorf("build: %w", err)
+		}
+		parts = append(parts, p)
+	}
+	if _, err := mdservice.BuildStaged(ctx, parts, now); err != nil {
+		return fmt.Errorf("build: %w", err)
+	}
+	return nil
+}
+
+// stampOrNone formats an instant, or says there is none.
+func stampOrNone(t time.Time) string {
+	if t.IsZero() {
+		return "none"
+	}
+	return t.UTC().Format(time.RFC3339)
 }
 
 // refreshTrade refreshes an Alpaca or composed series, each published whole
@@ -336,19 +372,15 @@ func refreshTrade(ctx context.Context, log *slog.Logger, c AlpacaFetcher, it Ref
 	return err
 }
 
-// lockRefresh takes the refresh lock (mdservice.LockRefresh) for owner, and
-// logs when it took over a lock a crash left.
-func lockRefresh(ctx context.Context, log *slog.Logger, owner string, now time.Time) (func(), error) {
-	release, stale, err := mdservice.LockRefresh(ctx, owner, now, staleRefreshLock)
+// lockRefresh takes the refresh lock (mdservice.LockRefresh) for owner.
+func lockRefresh(log *slog.Logger, owner string, now time.Time) (func(), error) {
+	release, err := mdservice.LockRefresh(owner, now)
 	if err != nil {
 		return nil, err
 	}
-	if stale != nil {
-		log.Warn("took over a stale refresh lock", "owner", stale.Owner, "started", stale.Started)
-	}
 	return func() {
 		if err := release(); err != nil {
-			log.Warn("refresh lock not removed", "err", err)
+			log.Warn("refresh lock not released", "err", err)
 		}
 	}, nil
 }

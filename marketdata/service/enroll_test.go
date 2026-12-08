@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -158,4 +159,40 @@ func TestReadEnrolled_RefusesABadStore(t *testing.T) {
 			assert.Error(t, err)
 		})
 	}
+}
+
+func TestEnrolled_ConcurrentChangesAreNotLost(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	pairs := []string{"AUDUSD", "EURUSD", "GBPUSD", "NZDUSD", "USDCAD", "USDCHF", "USDJPY", "EURJPY"}
+	_, _, err := Enroll(ctx, Enrollment{SeriesKey: eurusdH1, From: "2020-01-01"}, enrollNow)
+	require.NoError(t, err)
+	var wg sync.WaitGroup
+	for _, p := range pairs {
+		wg.Go(func() {
+			_, _, err := Enroll(ctx, Enrollment{SeriesKey: SeriesKey{Source: "oanda", Instrument: p, Interval: "d1"}, From: "2020-01-01"}, enrollNow)
+			assert.NoError(t, err)
+		})
+		wg.Go(func() {
+			assert.NoError(t, RecordRefresh(ctx, eurusdH1, RefreshRecord{Started: enrollNow, Ended: enrollNow, Result: RefreshOK}))
+		})
+	}
+	wg.Wait()
+	s, err := ReadEnrolled()
+	require.NoError(t, err)
+	assert.Len(t, s.Series, len(pairs)+1, "every enrollment survives the concurrent records")
+	assert.NotNil(t, s.Series[0].LastRefresh)
+}
+
+func TestLockRefresh_NamesTheHolderAndFreesOnRelease(t *testing.T) {
+	storetest.Root(t)
+	release, err := LockRefresh("pid 1 on a", enrollNow)
+	require.NoError(t, err)
+	_, err = LockRefresh("pid 2 on b", enrollNow)
+	require.ErrorIs(t, err, ErrRefreshRunning)
+	assert.Contains(t, err.Error(), "pid 1 on a since 2026-12-08T09:00:00Z")
+	require.NoError(t, release())
+	release, err = LockRefresh("pid 2 on b", enrollNow)
+	require.NoError(t, err)
+	require.NoError(t, release())
 }

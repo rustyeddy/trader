@@ -31,6 +31,7 @@ type serveFlags struct {
 	listen                        string
 	strategyListen                string
 	timeout, manifestTimeout      time.Duration
+	manageData                    bool
 }
 
 func newServeCmd(a *app) *cobra.Command {
@@ -58,15 +59,16 @@ It serves the canonical bars over a REST API:
 --request-timeout bounds a bars request; --manifest-timeout (default 5m) bounds a
 manifest request, which audits every dataset and takes tens of seconds.
 
-and the enrolled-series and refresh endpoints (ADR-101), which change the data root
-as trader data enroll, withdraw and refresh do:
+and, only with --manage-data, the enrolled-series and refresh endpoints (ADR-101),
+which change the data root as trader data enroll, withdraw and refresh do:
 
   POST /v1/marketdata/enrollments, /v1/marketdata/enrollments/withdraw
   POST /v1/marketdata/refresh, GET /v1/marketdata/refresh/<job id>
 
-It is a transport only: the same services the command line uses do the work. Reading
-bars fetches nothing from a provider; a refresh does, with the credentials from the
-environment as trader data refresh reads them. By default it listens on ` + defaultListen + ` only. Listening on any
+It is a transport only: the same services the command line uses do the work. Without
+--manage-data it only reads and needs no provider credentials; a refresh fetches from
+the providers with the credentials from the environment, as trader data refresh
+reads them. The nightly refresh runs from a systemd timer, not from the server. By default it listens on ` + defaultListen + ` only. Listening on any
 other address (a non-loopback one) is refused unless ` + envAPIToken + ` is set in the
 environment, in which case every request must carry "Authorization: Bearer <token>".
 There is no TLS: put it behind a proxy if it leaves the machine. The data root is
@@ -87,6 +89,7 @@ seconds for it to be journaled as cancelled.`,
 	fl.StringVar(&f.resultsRoot, "results-root", "", "results root for strategy runs (default: "+envResultsRoot+", then results.root in the config file, then "+service.DefaultResultsRoot+")")
 	fl.DurationVar(&f.timeout, "request-timeout", rest.DefaultTimeout, "longest one bars request may take")
 	fl.DurationVar(&f.manifestTimeout, "manifest-timeout", rest.DefaultManifestTimeout, "longest one manifest request may take (it audits every dataset)")
+	fl.BoolVar(&f.manageData, "manage-data", false, "also serve the enrollment and refresh endpoints, which change the data root (ADR-101)")
 	return cmd
 }
 
@@ -140,25 +143,28 @@ func (a *app) runServe(cmd *cobra.Command, f serveFlags) error {
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 	defer stop()
 	log := logging.WithComponent(slog.Default(), logging.ComponentMarketData)
-	handler := rest.NewHandler(rest.Config{
+	rc := rest.Config{
 		ReadBars: func(ctx context.Context, req service.BarsRequest) (service.BarsPage, error) {
 			return service.ReadBars(ctx, log, req)
 		},
 		Manifest: func(ctx context.Context) (service.Manifest, error) {
 			return service.BuildManifest(ctx, log, a.now())
 		},
-		Enroll: func(ctx context.Context, e service.Enrollment) (service.Enrollment, bool, error) {
-			return service.Enroll(ctx, e, a.now())
-		},
-		Withdraw: func(ctx context.Context, k service.SeriesKey) (service.Enrollment, error) {
-			return service.Withdraw(ctx, k, a.now())
-		},
-		Refresh: func(ctx context.Context, plan func(service.RefreshPlan), report func(service.SeriesRefresh)) (service.RefreshReport, error) {
-			return service.Refresh(ctx, log, a.refreshConfig(cfg), plan, report)
-		},
 		Background: ctx,
 		Token:      token, Timeout: f.timeout, ManifestTimeout: f.manifestTimeout, Log: log,
-	})
+	}
+	if f.manageData {
+		rc.Enroll = func(ctx context.Context, e service.Enrollment) (service.Enrollment, bool, error) {
+			return service.Enroll(ctx, e, a.now())
+		}
+		rc.Withdraw = func(ctx context.Context, k service.SeriesKey) (service.Enrollment, error) {
+			return service.Withdraw(ctx, k, a.now())
+		}
+		rc.Refresh = func(ctx context.Context, plan func(service.RefreshPlan), report func(service.SeriesRefresh)) (service.RefreshReport, error) {
+			return service.Refresh(ctx, log, a.refreshConfig(cfg), plan, report)
+		}
+	}
+	handler := rest.NewHandler(rc)
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,

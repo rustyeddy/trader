@@ -266,6 +266,10 @@ func LegacyRawDir(source string) (legacy, current string, err error) {
 // source directories, so no source's walk lists it.
 const EnrolledPath = "enrolled.yml"
 
-// RefreshLockPath marks a refresh in progress, relative to the data root. It is
-// created atomically, so two processes never refresh at once.
+// EnrolledLockPath is the advisory lock every change of the enrolled-series store
+// holds, across processes, so no read-modify-write loses another's update.
+const EnrolledLockPath = "enrolled.yml.lock"
+
+// RefreshLockPath is the advisory lock a refresh holds, across processes, so two
+// refreshes never run at once. Its content says who holds it.
 const RefreshLockPath = "refresh.lock"

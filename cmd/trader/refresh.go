@@ -155,10 +155,13 @@ Alpaca and composite series are published whole, as data download does for them.
 It first prints the download plan: per series, its state, its last and expected
 bar, and what will be fetched. --dry-run prints only the plan and changes nothing.
 
-A series that fails keeps its last usable snapshot published, the others go on,
-and the command exits non-zero. Only one refresh runs at a time, across processes
-(the lock is <data root>/refresh.lock; one older than six hours was left by a
-crash and is taken over).
+OANDA months are converted first and published only if every one is clean, so a
+failure leaves the published series unchanged. A series that fails keeps its last
+usable snapshot, the others go on, and the command exits non-zero. A series whose
+steps all ran but which still ends before the latest bar the plan expected (the
+provider had not served it) is incomplete, which also exits non-zero. Only one
+refresh runs at a time, across processes: it holds an OS lock on
+<data root>/refresh.lock, released by the kernel if the process ends.
 
 The credentials are read only from the environment, as data download reads them:
 ` + envOANDAToken + ` for OANDA, ` + envAlpacaKeyID + ` and ` + envAlpacaSecretKey + ` for Alpaca and
