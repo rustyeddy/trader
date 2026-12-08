@@ -127,12 +127,21 @@ func TestReadBars_RefusesOtherStooqSeriesAndMixedSnapshots(t *testing.T) {
 	require.NoError(t, err)
 	_, err = BuildStooq(ctx, nil, putStooq(t, stooqRow("20240328", "11")+stooqRow("20240401", "20")), nil)
 	require.NoError(t, err)
-	// Damage: publication never mixes versions, but a file changed by hand can.
+	// Damage: publication never mixes versions, and a file changed by hand is not
+	// the one its version's manifest records, so it is never served, mixed or not.
 	require.NoError(t, store.Write(ctx, currentPath(t, "stooq", "SPY", utc(2024, 3, 1, 0)), old))
 
-	_, err = ReadBars(ctx, nil, req)
+	page, err := ReadBars(ctx, nil, req)
 
-	assert.ErrorIs(t, err, ErrBarsMixed)
+	require.NoError(t, err, "partial by default")
+	assert.Equal(t, 1, page.Coverage.Summary.Stale)
+	for _, b := range page.Bars {
+		assert.NotEqual(t, time.March, b.Time.Month(), "the changed month is not served")
+	}
+	strict := req
+	strict.Strict = true
+	_, err = ReadBars(ctx, nil, strict)
+	assert.Error(t, err)
 }
 
 func TestBuildStooq_QQQFromItsFirstYearAndAnOldCalendarIsRebuilt(t *testing.T) {

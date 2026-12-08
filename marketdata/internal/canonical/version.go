@@ -39,6 +39,11 @@ var (
 	// ErrVersion reports a pointer or a version that cannot be read as one: a
 	// malformed pointer, or a pointer naming a version with no manifest.
 	ErrVersion = errors.New("canonical: unusable series version")
+	// ErrDigest reports a month of a version whose bytes are not the ones its
+	// manifest records: it was changed after it was published. It also
+	// satisfies errors.Is(err, ErrMalformedData), so readers treat the month as
+	// unreadable, never as data.
+	ErrDigest = errors.New("canonical: the file is not the one its version's manifest records")
 	// ErrPublishConflict reports that the series' pointer changed between the
 	// comparison a publication was based on and its switch: another publisher
 	// published first. Nothing was switched.
@@ -62,6 +67,10 @@ type Series struct {
 	// Version is the id of the version the pointer named, empty for a series
 	// with no pointer (read at Key.Path).
 	Version string
+	// digests are the version's manifest, as Current read it once: each month's
+	// path in the version and its "sha256:<hex>". Nil for a Series made without
+	// Current, whose Read then reads the manifest itself.
+	digests map[string]string
 }
 
 // pointer is the content of current.json.
@@ -110,14 +119,12 @@ func Current(source, symbol string, interval Interval) (Series, error) {
 	if err := json.Unmarshal(data, &p); err != nil || p.Version == "" || validVersion(p.Version) != nil {
 		return s, fmt.Errorf("%w: %s/%s is not a pointer to a version", ErrVersion, dir, pointerName)
 	}
-	ok, err := store.Exists(filepath.Join(dir, p.Version, manifestName))
-	if err != nil {
-		return s, err
-	}
-	if !ok {
-		return s, fmt.Errorf("%w: %s/%s names %s, which has no manifest", ErrVersion, dir, pointerName, p.Version)
-	}
 	s.Version = p.Version
+	m, err := s.manifest()
+	if err != nil {
+		return Series{Source: source, Symbol: symbol, Interval: interval}, fmt.Errorf("%s/%s names %s: %w", dir, pointerName, p.Version, err)
+	}
+	s.digests = m.Files
 	return s, nil
 }
 
@@ -163,7 +170,10 @@ func monthRel(k Key) string {
 	return filepath.Join(fmt.Sprintf("%04d", k.Year), fmt.Sprintf("%02d", int(k.Month)), name)
 }
 
-// Read reads the month k of this series, as the package's Read does.
+// Read reads the month k of this series, as the package's Read does. A month
+// of a version must also be byte for byte the file its manifest records
+// (SHA-256 of the bytes already read, so the check costs one hash): one that is
+// not, or that the manifest does not list, is ErrDigest and ErrMalformedData.
 func (s Series) Read(ctx context.Context, k Key) (File, error) {
 	if err := ctx.Err(); err != nil {
 		return File{}, err
@@ -179,6 +189,9 @@ func (s Series) Read(ctx context.Context, k Key) (File, error) {
 		}
 		return File{}, fmt.Errorf("canonical: %w", err)
 	}
+	if err := s.checkDigest(k, path, data); err != nil {
+		return File{}, err
+	}
 	f, err := Decode(bytes.NewReader(data))
 	if err != nil {
 		return File{}, fmt.Errorf("%s: %w", path, err)
@@ -189,8 +202,34 @@ func (s Series) Read(ctx context.Context, k Key) (File, error) {
 	return f, nil
 }
 
+// checkDigest is nil for a series with no version, and for a month of a version
+// whose bytes, data, hash to what the version's manifest records.
+func (s Series) checkDigest(k Key, path string, data []byte) error {
+	if s.Version == "" {
+		return nil
+	}
+	digests := s.digests
+	if digests == nil {
+		m, err := s.manifest()
+		if err != nil {
+			return err
+		}
+		digests = m.Files
+	}
+	want, ok := digests[monthRel(k)]
+	switch got := Fingerprint(data); {
+	case !ok:
+		return fmt.Errorf("%w: %w: %s is not in the manifest of %s", ErrMalformedData, ErrDigest, path, s.Version)
+	case got != want:
+		return fmt.Errorf("%w: %w: %s is %s, the manifest of %s records %s", ErrMalformedData, ErrDigest, path, got, s.Version, want)
+	}
+	return nil
+}
+
 // ReadHeader reads the header of the month k of this series, as the package's
-// ReadHeader does.
+// ReadHeader does. It reads the header lines only, so it does not check the
+// file against the manifest (Read does): the inventory's judgement from headers
+// is a summary, and Load, audit, a strict build and a rebuild read whole months.
 func (s Series) ReadHeader(ctx context.Context, k Key) (Header, error) {
 	if err := ctx.Err(); err != nil {
 		return Header{}, err
@@ -496,6 +535,7 @@ func PublishVersion(ctx context.Context, from Series, files []File, snapshot str
 		sum := sha256.Sum256(encoded[i])
 		man.Files[monthRel(f.Key)] = "sha256:" + hex.EncodeToString(sum[:])
 	}
+	next.digests = man.Files // read back against the manifest about to be written
 	for i, f := range files {
 		got, err := store.Read(out.Paths[i])
 		if err != nil {

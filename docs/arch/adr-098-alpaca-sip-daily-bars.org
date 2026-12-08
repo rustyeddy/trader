@@ -229,6 +229,19 @@ unchanged, and a Stooq series built before this, until its next build or refresh
 publishes its first version; the old files are left in place, unused. No migration
 command is needed.
 
+A version's months are those its manifest lists, and a month is read only if its
+bytes are the ones the manifest records: =Series.Read= hashes the bytes it has
+already read (SHA-256) and compares them with the manifest, which =Current= reads
+once per resolve. A month whose file is gone is =ErrNotFound=; one whose bytes
+differ, or that the manifest does not list, is =ErrDigest= (also
+=ErrMalformedData=). So a strict build counts such a month as one it cannot
+compare with and refuses (=ErrNotPublished=, the pointer unchanged), and =Load=,
+and so status, audit, backtest and REST, reports it stale and never serves it
+(#796 review: a month replaced by a valid file with fewer bars, the manifest left
+intact, no longer lets a strict refresh drop bars). The cost is one hash of each
+month read, which is already in memory; the inventory's header-only reads
+(=Series.ReadHeader=, for =summary=) are not checked.
+
 *Guarantees.* Within these assumptions: one publisher per series at a time (the
 store's locks are process-local, as for every canonical write), and nothing but a
 publication writes under =versions/=:
@@ -258,7 +271,8 @@ lost while the rename survived; =Current= then refuses a pointer whose version h
 no manifest (=ErrVersion=), and a lost month reads as missing, so a read fails
 rather than mixing versions, until the series is published again. Two processes
 publishing one series at once can lose one publication or remove the other's
-version in progress. A file changed by hand inside a version is read as it is.
+version in progress. A file changed by hand inside a version is refused, not
+read, unless its manifest is changed to match; the manifest is not signed.
 
 ** 7. Rebuild from the pinned archived input
 
@@ -285,7 +299,9 @@ calendar and availability policy in force, and publishes it through
 
 Otherwise it is =ErrNotPublished= and the pointer stays where it was. Months that
 cannot be read are counted and reported, not compared: they are the output of
-the same pinned input under a retired build. There is no other override for
+the same pinned input under a retired build, or files changed after publication
+(=ErrDigest=). The rebuild also restores the latter: the manifest still records
+the snapshot, so the series is rebuilt from it whole, as a new version. There is no other override for
 unreadable published data. The input is parsed by its provider as when it was
 first built (=stooq.Parse=, =alpaca.Parse=).
 

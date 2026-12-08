@@ -1,6 +1,7 @@
 package canonical
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -319,4 +320,37 @@ func TestSeries_AVersionsMonthsAreItsManifests(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(root, "oanda", "versions", "EURUSD", "h1", pub.Version, manifestName), []byte("{"), 0o644))
 	_, err = s.Months()
 	assert.ErrorIs(t, err, ErrVersion)
+}
+
+// TestSeries_ReadRefusesAFileItsManifestDoesNotRecord: a month changed after
+// publication still decodes, but is ErrDigest (and ErrMalformedData), whether the
+// series came from Current or was named directly; a series with no version is
+// not checked.
+func TestSeries_ReadRefusesAFileItsManifestDoesNotRecord(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	files := monthFiles(t)
+	pub := publish(t, files, "sha256:aaaaaaaaaaaaaaaa", publishedAt)
+	changed := files[0]
+	changed.Bars = changed.Bars[1:]
+	require.NoError(t, changed.Validate())
+	var buf bytes.Buffer
+	require.NoError(t, Encode(ctx, &buf, changed))
+	require.NoError(t, store.Write(ctx, pub.Paths[0], buf.Bytes()))
+
+	for name, s := range map[string]Series{
+		"resolved": current(t),
+		"named":    {Source: "oanda", Symbol: "EURUSD", Interval: H1, Version: pub.Version},
+	} {
+		_, err := s.Read(ctx, files[0].Key)
+		assert.ErrorIs(t, err, ErrDigest, name)
+		assert.ErrorIs(t, err, ErrMalformedData, name)
+		_, err = s.Read(ctx, files[1].Key)
+		assert.NoError(t, err, "%s: an untouched month reads", name)
+	}
+
+	require.NoError(t, Write(ctx, changed))
+	got, err := Read(ctx, changed.Key)
+	require.NoError(t, err, "a series with no version has no manifest to check")
+	assert.Len(t, got.Bars, 2)
 }

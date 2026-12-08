@@ -537,7 +537,7 @@ func TestLoad_ATradeFileFromAnotherBuildIsStale(t *testing.T) {
 		f.Meta = original
 		tamper(t, f)
 	}
-	require.NoError(t, store.Write(ctx, spyPath(t, time.March), []byte("junk")))
+	rewrite(t, spyKey(time.March), []byte("junk"))
 	got, err := Load(ctx, req)
 	assert.ErrorIs(t, err, ErrIncomplete)
 	assert.Contains(t, got.Months[0].Reason, "not readable as canonical-trade-v1")

@@ -84,17 +84,42 @@ func spyFile(t *testing.T, m time.Month) canonical.File {
 	return f
 }
 
-// tamper overwrites f's month in the current version of its series, as damage
-// to the disk would: nothing in Trader changes a published version.
+// tamper replaces f's month in the current version of its series and records
+// its digest in the version's manifest, as if the version had been published
+// with that file: it is how these tests make a version that the reader's own
+// checks (one series, the build in force) must refuse. Nothing in Trader changes
+// a published version; a file changed without its manifest is ErrDigest
+// (TestBuildSeries_StrictRefusesAMonthThatIsNotTheOnePublished).
 func tamper(t *testing.T, f canonical.File) {
 	t.Helper()
-	s, err := canonical.Current(f.Key.Source, f.Key.Symbol, f.Key.Interval)
-	require.NoError(t, err)
-	path, err := s.Path(f.Key)
-	require.NoError(t, err)
 	var buf bytes.Buffer
 	require.NoError(t, canonical.Encode(context.Background(), &buf, f))
-	require.NoError(t, store.Write(context.Background(), path, buf.Bytes()))
+	rewrite(t, f.Key, buf.Bytes())
+}
+
+// rewrite replaces month k of the current version with data and records its
+// digest in the manifest, as tamper does.
+func rewrite(t *testing.T, k canonical.Key, data []byte) {
+	t.Helper()
+	ctx := context.Background()
+	s, err := canonical.Current(k.Source, k.Symbol, k.Interval)
+	require.NoError(t, err)
+	path, err := s.Path(k)
+	require.NoError(t, err)
+	require.NoError(t, store.Write(ctx, path, data))
+	dir, err := s.Dir()
+	require.NoError(t, err)
+	manifest := filepath.Join(dir, "manifest.json")
+	text, err := store.Read(manifest)
+	require.NoError(t, err)
+	var m map[string]any
+	require.NoError(t, json.Unmarshal(text, &m))
+	rel, err := filepath.Rel(dir, path)
+	require.NoError(t, err)
+	m["files"].(map[string]any)[rel] = canonical.Fingerprint(data)
+	text, err = json.Marshal(m)
+	require.NoError(t, err)
+	require.NoError(t, store.Write(ctx, manifest, text))
 }
 
 func TestBuildSeries_WritesSessionTimesProvenanceAndTheArchive(t *testing.T) {
@@ -820,4 +845,54 @@ func TestBuildSeries_ARefusedRebuildLeavesThePointer(t *testing.T) {
 	bad.Strict = true
 	_, err := BuildSeries(context.Background(), bad, builtAt)
 	assert.ErrorIs(t, err, ErrInvalidRequest)
+}
+
+// TestBuildSeries_StrictRefusesAMonthThatIsNotTheOnePublished is the review's
+// fixture (#796): March 27 and 28 and April 1 published, then the March file
+// replaced by a valid canonical file of March 28 alone, with the snapshot's own
+// metadata, the manifest untouched. It still decodes, but it is not the file the
+// manifest records, so a strict refresh that would drop March 27 cannot compare
+// with it and refuses, leaving the pointer. The rebuild from the archived input
+// the series records then restores March 27 as a new version.
+func TestBuildSeries_StrictRefusesAMonthThatIsNotTheOnePublished(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	dates := []time.Time{day(time.March, 27), day(time.March, 28), day(time.April, 1)}
+	first, err := BuildSeries(ctx, alpacaSnapshot("one", dates...), builtAt)
+	require.NoError(t, err)
+	s, err := canonical.Current("alpaca", "SPY", canonical.D1)
+	require.NoError(t, err)
+	march, err := s.Read(ctx, alpacaKey(time.March))
+	require.NoError(t, err)
+	march.Bars = march.Bars[1:] // March 28 alone, its build and snapshot as published
+	var buf bytes.Buffer
+	require.NoError(t, canonical.Encode(ctx, &buf, march))
+	path, err := s.Path(alpacaKey(time.March))
+	require.NoError(t, err)
+	require.NoError(t, store.Write(ctx, path, buf.Bytes()))
+	_, err = canonical.Decode(bytes.NewReader(buf.Bytes()))
+	require.NoError(t, err, "the replacement is valid canonical data")
+	_, err = s.Read(ctx, alpacaKey(time.March))
+	require.ErrorIs(t, err, canonical.ErrDigest)
+	require.ErrorIs(t, err, canonical.ErrMalformedData)
+
+	got, err := BuildSeries(ctx, alpacaSnapshot("two", day(time.March, 28), day(time.April, 1)), builtAt.Add(time.Hour))
+
+	require.ErrorIs(t, err, ErrNotPublished)
+	assert.ErrorContains(t, err, "could not be read")
+	assert.Equal(t, 1, got.Changes.Unreadable)
+	after, err := canonical.Current("alpaca", "SPY", canonical.D1)
+	require.NoError(t, err)
+	assert.Equal(t, first.Version, after.Version, "the pointer stays on the published history")
+	_, err = Load(ctx, LoadRequest{Source: "alpaca", Instrument: "SPY", Interval: "d1", From: day(time.March, 1), To: day(time.May, 1)})
+	require.ErrorIs(t, err, ErrIncomplete, "a reader does not serve the changed month either")
+
+	restored, err := BuildSeries(ctx, rebuild("alpaca", "one", dates...), builtAt.Add(2*time.Hour))
+
+	require.NoError(t, err)
+	assert.Equal(t, first.Version, restored.PreviousVersion)
+	assert.Equal(t, Changes{Added: 2, Unreadable: 1}, restored.Changes)
+	loaded := loadAlpaca(t, day(time.March, 1), day(time.May, 1))
+	require.Len(t, loaded.Series.Bars, 3, "March 27 is back")
+	assert.Equal(t, restored.Version, loaded.Data.Version)
 }

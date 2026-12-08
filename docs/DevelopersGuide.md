@@ -178,8 +178,11 @@ over it), only if it still names the version the build compared against
 (`ErrPublishConflict` otherwise). A reader resolves the pointer once
 (`canonical.Current`) and reads every month from that version (`Series.Read`,
 `Series.ReadHeader`, `Series.Months`): `Load` and `InventorySeries` do, so a load that
-overlaps a publication reads the version it started with, whole. No version a pointer
-has named is changed or removed, so the previous one stays for the runs that used it.
+overlaps a publication reads the version it started with, whole. A version's months are
+its manifest's, and `Series.Read` checks each month's SHA-256 against the manifest
+(`ErrDigest`, also `ErrMalformedData`), so a file changed after publication is never
+served or compared with; `ReadHeader` does not check. No version a pointer has named is
+changed or removed, so the previous one stays for the runs that used it.
 `trader data rebuild` (`service.RebuildSeries`, `mdservice.Snapshot.Rebuild`) is the only
 way to publish over months that cannot be read: it rebuilds from the archived snapshot
 every month records (`canonical.ReadSnapshot`, `Series.RecordedSnapshots`) and publishes
