@@ -40,6 +40,18 @@
 //	{"run":{"source":"stooq","research_only":true,"instruments":["SPY"],
 //	        "interval":"d1","from":"2024-01-01T00:00:00Z","to":"2025-01-01T00:00:00Z"}}
 //
+// The composed SPY series (ADR-100), Stooq's history before a verified cutover and
+// Alpaca's SIP bars from it, is the source "composite", research-only in the same
+// way; "stooq" stays selectable alone:
+//
+//	{"run":{"source":"composite","research_only":true,"instruments":["SPY"],
+//	        "interval":"d1","from":"2011-03-01T00:00:00Z","to":"2026-09-01T00:00:00Z"}}
+//
+// A run loads its bars strictly, and a request has no way to allow missing data:
+// a range that spans a session the data lacks is refused before a run is made.
+// The composed SPY series keeps Stooq's missing 2011-02-17 session as a gap, so
+// a run that should complete starts after it, as above.
+//
 // Without it Trader refuses such a run before it makes one. With it the run's
 // run.json, and the result's summary, carry
 // "evidence":{"class":"research-only","reasons":[...]} from Trader's own
@@ -108,8 +120,14 @@
 // "custom"), margin_closeout_level (absent for a custom margin trigger) and
 // instruments, a list of instrument, margin_rate, min_units, unit_step and max_units
 // (absent when unlimited). The starting balance is the summary's initial_balance.
-// A failed or cancelled run's result has no summary; its run.json, on Trader's
-// side, has the same settings.
+// A run on trade-price data (stooq, composite) also has "data": per instrument, the
+// dataset it traded, as run.json records it: the snapshot fingerprint and date, the
+// published version, the adjustment and calendar, the bars and warm-up bars, and,
+// for the composed series, its "composition" (the cutover, each input's source,
+// feed, snapshot and version, and the rebase rule and factor), so the run can be
+// replayed on the same data from the summary alone. An OANDA run's summary has no
+// "data". A failed or cancelled run's result has no summary; its run.json, on
+// Trader's side, has the same settings, and the data once its bars loaded.
 //
 // Both sides are loopback-only: nothing here is authenticated or encrypted.
 package strategy
@@ -167,7 +185,7 @@ type acceptedRun struct {
 // `trader backtest --source`. Nothing else is chosen by the strategy.
 type RunRequest struct {
 	// Source is the provider whose canonical bars the run trades, as Trader names
-	// it ("oanda", "stooq"). Empty means "oanda", and is left off the wire, so a
+	// it ("oanda", "stooq", "composite"). Empty means "oanda", and is left off the wire, so a
 	// request without a source is the request it always was. Which sources can be
 	// backtested is Trader's to say: it refuses another before the run exists.
 	Source string `json:"source,omitempty"`

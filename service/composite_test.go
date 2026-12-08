@@ -255,6 +255,10 @@ func TestRunBacktest_ACompositeRunIsResearchOnlyAndRecordsItsComposition(t *test
 	assert.Equal(t, "2022-07-05", composition["cutover"])
 	assert.Equal(t, built.Build.Composition.Before.Version, composition["before"].(map[string]any)["version"])
 	assert.Equal(t, built.Build.Composition.From.Snapshot, composition["from"].(map[string]any)["snapshot"])
+	assert.Equal(t, run.rec["data"], run.rec["result"].(map[string]any)["data"], "the summary names the dataset too")
+	require.Len(t, res.Data, 1)
+	assert.Equal(t, built.Build.Composition, res.Data[0].Composition)
+	assert.Equal(t, res.Data, res.BacktestSummary().Data)
 	fills := 0
 	for _, e := range run.events {
 		if e["state"] == "filled" {
@@ -269,6 +273,44 @@ func TestRunBacktest_ACompositeRunIsResearchOnlyAndRecordsItsComposition(t *test
 	res, err = RunBacktest(context.Background(), nil, req)
 	require.NoError(t, err, "a single provider stays selectable")
 	assert.NotContains(t, readRunDir(t, res.Dir).rec["data"].([]any)[0].(map[string]any), "composition")
+}
+
+// A composed series published again between the range's load and the warm-up's,
+// here by a refresh that makes a new Alpaca version and so a new composition,
+// fails the run with ErrDataChanged: its warm-up would be of a dataset run.json
+// does not name. Running it again reads the new one throughout.
+func TestRunBacktest_ACompositeRepublishedBetweenTheLoadsFailsTheRun(t *testing.T) {
+	storetest.Root(t)
+	buildStooq2022(t)
+	f := &fakeDaily{bars: alpaca2022("2022-08-31")}
+	first, err := refreshComposite(f, afterAugust31)
+	require.NoError(t, err)
+	var second CompositeRefresh
+	betweenLoads = func() {
+		second, err = refreshComposite(f, afterAugust31.Add(24*time.Hour))
+		require.NoError(t, err)
+	}
+	t.Cleanup(func() { betweenLoads = nil })
+	req := BacktestRequest{Source: SourceComposite, ResearchOnly: true, Instruments: []string{"SPY"}, Interval: "d1",
+		From: utc(2022, 7, 1, 0), To: utc(2022, 9, 1, 0), ResultsRoot: t.TempDir()}
+
+	res, err := RunBacktest(context.Background(), nil, req)
+
+	require.ErrorIs(t, err, ErrDataChanged)
+	require.NotEqual(t, first.Build.Composition, second.Build.Composition)
+	run := readRunDir(t, res.Dir)
+	assert.Equal(t, results.Failed, run.rec["status"])
+	data := run.rec["data"].([]any)[0].(map[string]any)
+	assert.Equal(t, first.Build.Version, data["version"], "run.json names the dataset the range was read from")
+	assert.Empty(t, run.events, "nothing was traded")
+
+	betweenLoads = nil
+	res, err = RunBacktest(context.Background(), nil, req)
+	require.NoError(t, err)
+	require.Len(t, res.Data, 1)
+	assert.Equal(t, second.Build.Version, res.Data[0].Version)
+	assert.Equal(t, second.Build.Composition, res.Data[0].Composition)
+	assert.Positive(t, res.Data[0].WarmupBars)
 }
 
 func TestBuildComposite_Refusals(t *testing.T) {

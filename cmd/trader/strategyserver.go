@@ -58,7 +58,7 @@ func strategyRuns(log *slog.Logger, resultsRoot string) strategy.RunHandler {
 			log.Warn("strategy run ended", "run", res.RunID, "status", res.Status, "error", err)
 			return res, nil
 		}
-		summary, err := json.Marshal(run.Summary())
+		summary, err := json.Marshal(run.BacktestSummary())
 		if err != nil {
 			return res, fmt.Errorf("summary: %w", err)
 		}

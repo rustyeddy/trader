@@ -76,6 +76,24 @@ type BacktestRun struct {
 	Dir string
 	// Status is how the run ended in run.json: completed, failed or cancelled.
 	Status string
+	// Data is what the run's bars were, run.json's data (RunData): absent for
+	// quote data (OANDA) and for a run whose bars did not load.
+	Data []RunData
+}
+
+// BacktestSummary is a completed run's summary: the engine's, and what its bars
+// were (Data, run.json's data). A trade-price run's Data names the dataset it
+// traded (snapshot, version and, for a composed series, its composition), so a
+// reader of the summary alone can replay the run. It is run.json's result and
+// what a strategy client receives.
+type BacktestSummary struct {
+	trader.Summary
+	Data []RunData `json:"data,omitempty"`
+}
+
+// BacktestSummary is the summary of a completed run; it needs the run's Result.
+func (r *BacktestRun) BacktestSummary() BacktestSummary {
+	return BacktestSummary{Summary: r.Summary(), Data: r.Data}
 }
 
 // RunBacktest loads the canonical series for req (LoadSeries) and replays them on
@@ -94,8 +112,8 @@ type BacktestRun struct {
 // Only an unsupported source, an unaccepted research-only run, a missing results
 // root or a directory that cannot be made stop it before a run exists, since there
 // is then nowhere to record it. run.json also holds the engine's evidence class of
-// a research-only run from the start, and what the loaded bars were (RunData) once
-// they loaded.
+// a research-only run from the start, what the loaded bars were (RunData) once
+// they loaded, and, for a completed run, its BacktestSummary as the result.
 //
 // A request that cannot be run, or an instrument that cannot be loaded as asked,
 // is an error that names the source, instrument, interval and range (and, for a
@@ -147,23 +165,22 @@ func RunBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest) (*B
 		return nil, fmt.Errorf("backtest: %w", err)
 	}
 
-	var res *trader.Result
+	done := &BacktestRun{RunID: runID}
 	if req.OnStart != nil {
 		err = req.OnStart(runID.String())
 	}
 	if err == nil {
-		var data []RunData
-		res, data, err = runBacktest(ctx, log, req, source, run.Journal(), run.AccountJournal())
-		if len(data) > 0 {
-			run.SetData(data)
+		done.Result, done.Data, err = runBacktest(ctx, log, req, source, run.Journal(), run.AccountJournal())
+		if len(done.Data) > 0 {
+			run.SetData(done.Data)
 		}
 	}
 	var summary any
-	if res != nil {
-		summary = res.Summary()
+	if done.Result != nil {
+		summary = done.BacktestSummary()
 	}
 	err = run.Finish(err, summary)
-	done := &BacktestRun{Result: res, RunID: runID, Dir: run.Dir(), Status: run.Status()}
+	done.Dir, done.Status = run.Dir(), run.Status()
 	if err != nil {
 		return done, fmt.Errorf("%w (run %s, journal in %s)", err, runID, run.Dir())
 	}
