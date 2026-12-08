@@ -1029,7 +1029,7 @@ func TestRunBacktest_AStooqSPYRunIsResearchOnlyAndRecordsItsData(t *testing.T) {
 	assert.Equal(t, []any{map[string]any{"instrument": "SPY", "price_basis": "trade", "currency": "USD", "volume_unit": "shares",
 		"adjustment": "total-return", "adjustment_evidence": "observed", "availability_policy": "us-equity-close-v2",
 		"calendar": "us-equity-calendar-v3", "snapshot_fingerprint": fingerprint, "snapshot_as_of": "2026-09-10",
-		"bars": float64(20), "first_bar": "2024-03-01T14:30:00Z", "last_bar": "2024-03-28T13:30:00Z"}}, run.rec["data"])
+		"bars": float64(20), "first_bar": "2024-03-01T14:30:00Z", "last_bar": "2024-03-28T13:30:00Z", "warmup_bars": float64(0)}}, run.rec["data"])
 	instruments := run.rec["settings"].(map[string]any)["instruments"].([]any)
 	require.Len(t, instruments, 1)
 	assert.Equal(t, "SPY", instruments[0].(map[string]any)["instrument"])
@@ -1100,4 +1100,77 @@ func TestRunBacktest_AnOANDARunHasNoEvidenceOrData(t *testing.T) {
 	assert.NotContains(t, run.rec, "evidence")
 	assert.NotContains(t, run.rec, "data")
 	assert.NotContains(t, run.rec["result"], "evidence")
+}
+
+// spyFebMarch is a Stooq SPY history of every session of February and March 2024
+// (Presidents' Day, 19 February, and Good Friday are holidays): February's closes
+// start at feb, March's are spyMarch's. It returns the snapshot's fingerprint.
+func spyFebMarch(t *testing.T, feb int) string {
+	t.Helper()
+	closes := []int{500, 498, 496, 494, 492, 495, 499, 503, 507, 511, 509, 505, 501, 497, 493, 490, 488, 486, 485, 484}
+	var rows []string
+	for d := utc(2024, 2, 1, 0); d.Month() == time.February; d = d.AddDate(0, 0, 1) {
+		if d.Weekday() == time.Saturday || d.Weekday() == time.Sunday || d.Day() == 19 {
+			continue
+		}
+		c := feb + d.Day()
+		rows = append(rows, fmt.Sprintf("SPY.US,D,%s,000000,%d.5,%d.9,%d.1,%d,1000,0\r\n", d.Format("20060102"), c, c+1, c-1, c))
+	}
+	i := 0
+	for d := utc(2024, 3, 1, 0); d.Month() == time.March; d = d.AddDate(0, 0, 1) {
+		if d.Weekday() == time.Saturday || d.Weekday() == time.Sunday || d.Day() == 29 {
+			continue
+		}
+		c := closes[i]
+		i++
+		rows = append(rows, fmt.Sprintf("SPY.US,D,%s,000000,%d.5,%d.9,%d.1,%d,1000,0\r\n", d.Format("20060102"), c, c+1, c-1, c))
+	}
+	return buildSPY(t, rows...)
+}
+
+// A Stooq run's warm-up is of the snapshot its range is, and run.json records it.
+func TestRunBacktest_AStooqRunRecordsItsWarmup(t *testing.T) {
+	storetest.Root(t)
+	fingerprint := spyFebMarch(t, 470)
+
+	res, err := RunBacktest(context.Background(), nil, spyRequest(t))
+
+	require.NoError(t, err)
+	data := readRunDir(t, res.Dir).rec["data"].([]any)[0].(map[string]any)
+	assert.Equal(t, fingerprint, data["snapshot_fingerprint"])
+	assert.Equal(t, float64(20), data["bars"])
+	assert.Equal(t, float64(20), data["warmup_bars"], "every session of February")
+	assert.Equal(t, "2024-02-01T14:30:00Z", data["warmup_first_bar"])
+	assert.Equal(t, "2024-02-29T14:30:00Z", data["warmup_last_bar"])
+}
+
+// A snapshot published between the range's load and the warm-up's, here one that
+// revises only the month before the range, fails the run: its warm-up would be of
+// data run.json does not name. The run keeps the range's data, and running it again
+// reads the new snapshot throughout.
+func TestRunBacktest_ASnapshotPublishedBetweenTheLoadsFailsTheRun(t *testing.T) {
+	storetest.Root(t)
+	first := spyFebMarch(t, 470)
+	var second string
+	betweenLoads = func() { second = spyFebMarch(t, 520) }
+	t.Cleanup(func() { betweenLoads = nil })
+
+	res, err := RunBacktest(context.Background(), nil, spyRequest(t))
+
+	require.ErrorIs(t, err, ErrDataChanged)
+	require.NotEqual(t, first, second)
+	assert.ErrorContains(t, err, "SPY warm-up is snapshot "+second)
+	run := readRunDir(t, res.Dir)
+	assert.Equal(t, results.Failed, run.rec["status"])
+	data := run.rec["data"].([]any)[0].(map[string]any)
+	assert.Equal(t, first, data["snapshot_fingerprint"])
+	assert.NotContains(t, data, "warmup_first_bar")
+	assert.Empty(t, run.events, "nothing was traded")
+
+	betweenLoads = nil
+	res, err = RunBacktest(context.Background(), nil, spyRequest(t))
+	require.NoError(t, err)
+	data = readRunDir(t, res.Dir).rec["data"].([]any)[0].(map[string]any)
+	assert.Equal(t, second, data["snapshot_fingerprint"])
+	assert.Equal(t, float64(20), data["warmup_bars"])
 }

@@ -269,7 +269,11 @@ account and broker (`replay.go`, `backtest.go`):
   bars of the UTC month before `From` when they can be loaded: it uses the loader
   and the run's `AllowBad`, treats a missing month as simply absent, and runs an
   instrument without warm-up (logged) when its earlier months are stale or bad.
-  Only the traded range is strict. A remote strategy is a `warmer` too: each
+  Only the traded range is strict. The range and the warm-up are two loads, so a
+  warm-up whose data description (`SeriesData`, snapshot fingerprint included)
+  differs from the range's fails the run with `ErrDataChanged`: data published
+  between the reads never mix into one run. `run.json`'s `data` records the warm-up
+  bars too. A remote strategy is a `warmer` too: each
   warm-up group is sent over the same connection as `{"bars":..., "events":[],
   "warmup":true}` (`Client.Warm`), the client's `strategy.WithWarmup` function learns
   from it, and it answers with no orders; an order in that answer fails the run.

@@ -197,6 +197,12 @@ type RunData struct {
 	Bars     int       `json:"bars"`
 	FirstBar time.Time `json:"first_bar"`
 	LastBar  time.Time `json:"last_bar"`
+	// WarmupBars counts the warm-up bars the strategy was prefilled with (zero when
+	// there were none); WarmupFirstBar and WarmupLastBar are when the first and last
+	// of them open. They are of the same data as the range (warmupBars).
+	WarmupBars     int        `json:"warmup_bars"`
+	WarmupFirstBar *time.Time `json:"warmup_first_bar,omitempty"`
+	WarmupLastBar  *time.Time `json:"warmup_last_bar,omitempty"`
 }
 
 // runData is the RunData of every loaded series that describes its data.
@@ -210,6 +216,22 @@ func runData(loaded []SeriesResult) []RunData {
 	}
 	return data
 }
+
+// withWarmup adds to data the warm-up bars of each instrument.
+func withWarmup(data []RunData, warm map[string][]marketdata.Bar) {
+	for i := range data {
+		w := warm[data[i].Instrument]
+		if len(w) == 0 {
+			continue
+		}
+		first, last := w[0].Time.UTC(), w[len(w)-1].Time.UTC()
+		data[i].WarmupBars, data[i].WarmupFirstBar, data[i].WarmupLastBar = len(w), &first, &last
+	}
+}
+
+// betweenLoads, when not nil, runs after the range is loaded and before the
+// warm-up is: a test publishes new data there.
+var betweenLoads func()
 
 // runBacktest loads and replays, writing the engine's journal to journal. It
 // returns what the loaded bars were (runData) whenever they loaded, also when the
@@ -241,10 +263,14 @@ func runBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest, sou
 	if bars == 0 {
 		return nil, data, fmt.Errorf("backtest %s: no bars in the range", what)
 	}
-	warm, err := warmupBars(ctx, log, req, source)
-	if err != nil {
-		return nil, data, err
+	if betweenLoads != nil {
+		betweenLoads()
 	}
+	warm, err := warmupBars(ctx, log, req, source, results)
+	if err != nil {
+		return nil, data, fmt.Errorf("backtest %s: %w", what, err)
+	}
+	withWarmup(data, warm)
 	series := make([]marketdata.Series, 0, len(results))
 	for _, r := range results {
 		s := r.Series
@@ -261,6 +287,28 @@ func runBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest, sou
 	return res, data, nil
 }
 
+// ErrDataChanged reports a run whose warm-up was read from other data than its
+// range: the data were published again between the two reads. Running it again
+// reads one publication for both.
+var ErrDataChanged = errors.New("the data changed while the run loaded them")
+
+// sameData reports whether two loads read the same data: both quote data (nil),
+// or trade data with the same description, snapshot fingerprint included.
+func sameData(a, b *SeriesData) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// describeData names the data a load read, for an error.
+func describeData(d *SeriesData) string {
+	if d == nil {
+		return "quote data"
+	}
+	return fmt.Sprintf("snapshot %s as of %s", d.SnapshotFingerprint, d.SnapshotAsOf)
+}
+
 // warmupLookback is how far before From the warm-up looks for bars.
 const warmupLookback = 1 // months
 
@@ -271,9 +319,15 @@ const warmupLookback = 1 // months
 // Warm-up is best effort, "when it is available". It uses the same loader and the
 // same policy as the run, except that a missing month is simply not there; an
 // instrument whose earlier months cannot be loaded (stale, or bad when bad is not
-// allowed) is run without a warm-up, and the log says so. Only cancellation is an
-// error.
-func warmupBars(ctx context.Context, log *slog.Logger, req BacktestRequest, source string) (map[string][]marketdata.Bar, error) {
+// allowed) is run without a warm-up, and the log says so.
+//
+// The range and the warm-up are two loads, so the data can be published again
+// between them (a new Stooq snapshot, or a new version of it). A warm-up is used
+// only when its data are the range's (sameData: the same description, snapshot
+// fingerprint included); otherwise the run fails with ErrDataChanged, since its
+// warm-up would be of data run.json does not name and could not be replayed.
+// Only that and cancellation are errors.
+func warmupBars(ctx context.Context, log *slog.Logger, req BacktestRequest, source string, loaded []SeriesResult) (map[string][]marketdata.Bar, error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
@@ -285,11 +339,19 @@ func warmupBars(ctx context.Context, log *slog.Logger, req BacktestRequest, sour
 	if err != nil && !errors.Is(err, ErrNotLoadable) {
 		return nil, err
 	}
+	ranged := make(map[string]*DataInfo, len(loaded))
+	for _, r := range loaded {
+		ranged[r.Instrument] = r.Data
+	}
 	warm := make(map[string][]marketdata.Bar, len(results))
 	for _, r := range results {
 		if r.Err != nil {
 			log.Warn("no warm-up: the months before the range cannot be loaded", "symbol", r.Instrument, "error", r.Err)
 			continue
+		}
+		if len(r.Series.Bars) > 0 && !sameData(seriesData(r.Data), seriesData(ranged[r.Instrument])) {
+			return nil, fmt.Errorf("%w: %s warm-up is %s, the range %s", ErrDataChanged, r.Instrument,
+				describeData(seriesData(r.Data)), describeData(seriesData(ranged[r.Instrument])))
 		}
 		warm[r.Instrument] = r.Series.Bars
 		log.Info("warm-up bars", "symbol", r.Instrument, "bars", len(r.Series.Bars))

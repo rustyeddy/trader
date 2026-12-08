@@ -176,7 +176,12 @@ is the opening time of the bar it was decided or filled on, as for FX.
   nothing.
 - =run.json= also holds =data=: per instrument, the price basis, currency,
   volume unit, adjustment, availability policy, calendar, snapshot fingerprint
-  and date, and the bar count and coverage, once the bars loaded.
+  and date, and the bar count and coverage, once the bars loaded, with the
+  warm-up's bar count and coverage. The warm-up must be of the same data as the
+  range (the same description, snapshot fingerprint included, and so any version
+  a later publication scheme adds to it): a snapshot published between the two
+  reads fails the run (=service.ErrDataChanged=), so a run never trades on one
+  snapshot after warming up on another.
 
 ** 9. The first run's strategy
 

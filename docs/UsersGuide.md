@@ -543,7 +543,8 @@ unless `--research-only` accepts it:
 
 `run.json` says so in `evidence` (`{"class": "research-only", "reasons":
 ["adjusted-prices", "no-quotes", "costs-none"]}`), from the start, and records the
-bars' `data` (adjustment, calendar, snapshot fingerprint and date, coverage); the text
+bars' `data` (adjustment, calendar, snapshot fingerprint and date, coverage, and the
+warm-up's bar count and coverage); the text
 summary ends with an `evidence:` line. Execution: the strategy decides at a session's
 close, and a market order fills at the next session's open; a stop that the open gaps
 through fills at the open. SPY trades whole shares on a cash account (margin rate 1);
@@ -555,7 +556,10 @@ start after it. QQQ has no market yet.
 Indicators are prefilled: the bars of the UTC month before `--from`, when they can be
 loaded, only warm the strategy up (they are not traded and not counted). A missing
 month is simply not there; if the earlier months are stale, or bad and `--allow-bad`
-is not given, the run goes without a warm-up (the log says so). Bars reach the engine
+is not given, the run goes without a warm-up (the log says so). A warm-up of trade data
+must be of the same snapshot as the range: if the data were published again between the
+two reads, the run fails ("the data changed while the run loaded them") and can simply
+be run again. Bars reach the engine
 and the strategy as stored, bid, ask and mid included; a mid can sit between two ticks.
 Only the prices orders are sized and filled at are rounded to a whole tick (see
 [Ticks](#ticks)).
