@@ -3,9 +3,11 @@
 
 * Status
 
-Proposed (#789; #794's points, closed as a duplicate of #789). Every decision
-below is listed under "Owner decisions" and waits for the owner's approval; none
-is Accepted.
+Accepted for SPY daily research (owner approval, 2026-12-08, of every decision in
+"Owner decisions"; #789, and #794's points, closed as a duplicate of #789). The
+acceptance covers the =composite= SPY d1 series and research-only runs on it;
+another instrument (QQQ, #803) or interval needs its own reviewed rule and
+approval.
 
 It partially amends ADR-095, which says "Nothing merges or splices sources" (the
 rule #736 relied on not to combine Stooq with Alpaca): one series per reviewed
@@ -326,7 +328,7 @@ protocol changes. The data object of the run carries =composition=.
 - *A strict first build.* Refuses the series because of Stooq's 2011-02-17 gap,
   which the owner asked to keep visible.
 
-* Owner decisions (requested)
+* Owner decisions (approved 2026-12-08, for SPY daily research)
 
 1. The source =composite= and this partial amendment of ADR-095 (section 1).
 2. The rule for SPY d1: Stooq before 2022-07-05, Alpaca SIP from it, a 1 bp

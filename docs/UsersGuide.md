@@ -137,7 +137,7 @@ keys come only from `TRADER_ALPACA_KEY_ID` and `TRADER_ALPACA_SECRET_KEY`. See
 [Alpaca SIP daily bars](alpaca-daily.md).
 
 `--source composite --instrument SPY` is the one refresh of the composed SPY series
-(ADR-100, *Proposed*): it downloads Alpaca's history as `--source alpaca` does, builds it,
+(ADR-100): it downloads Alpaca's history as `--source alpaca` does, builds it,
 and composes the series again from the published Stooq and Alpaca versions (see [The
 composed SPY series](#the-composed-spy-series)). Stooq is not downloaded. It stops at the
 first step that fails, leaving the previous composed series current, and ends with the
@@ -188,7 +188,7 @@ trader data build --data-root /srv/data --source composite --instrument SPY
 ```
 
 Composes SPY's daily series from the current published Stooq and Alpaca SIP series
-(ADR-100, *Proposed*) and publishes it under `composite/versions/SPY/d1/`:
+(ADR-100) and publishes it under `composite/versions/SPY/d1/`:
 
 - **Stooq before the cutover, Alpaca from it.** The cutover, 2022-07-05, is the first
   Alpaca SIP session the overlap verifies, recorded in Trader for SPY d1. Every session
@@ -606,7 +606,7 @@ strict load fails over SPY's missing 2011-02-17 session (ADR-095), so a range mu
 start after it. QQQ has no market yet.
 
 `--source composite` backtests the composed SPY series ([The composed SPY
-series](#the-composed-spy-series), ADR-100 *Proposed*) the same way, on the same SPY
+series](#the-composed-spy-series), ADR-100) the same way, on the same SPY
 market. Its `evidence` adds the reason `composed-sources`, and its `data` adds the
 `composition`. Every bar is available at 04:15 New York the next day, so the strategy
 decides then, before the next session opens, and a market order fills at the next

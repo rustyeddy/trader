@@ -224,7 +224,7 @@ the original decided, use full supersession instead.
 | 097 | A long equity open with the strategy's quantity and no stop (in adr-097-stopless-equity-open.org) | Accepted (owner decision, discussion #742); implemented by #784; partially amends 093 |
 | 098 | Alpaca SIP daily equity bars (in adr-098-alpaca-sip-daily-bars.org) | Proposed (#793); extends 095 with a second trade source, a =feed= field, the =us-equity-overnight-v1= policy (verification open) and versioned publication of every trade-price series, rebuild from the pinned archived input; #799's equity-execution ADR is 099 |
 | 099 | Executing SPY on Stooq's daily trade bars (in adr-099-equity-execution-on-trade-bars.org) | Accepted (owner approval, 2026-12-08; #736, #790); partial amendment of 088; section 8a (#790): a strategy client accepts a research-only run with =research_only= |
-| 100 | A trade-price series composed from two providers at a verified cutover (in adr-100-composed-trade-series.org) | Proposed (#789); partial amendment of 095 ("nothing splices sources"): the =composite= source, SPY d1 from Stooq before 2022-07-05 (rebased) and Alpaca SIP from it |
+| 100 | A trade-price series composed from two providers at a verified cutover (in adr-100-composed-trade-series.org) | Accepted for SPY daily research (owner approval, 2026-12-08; #789); partial amendment of 095 ("nothing splices sources"): the =composite= source, SPY d1 from Stooq before 2022-07-05 (rebased) and Alpaca SIP from it |
 
 ADR-065 partially amends public-boundary sub-decisions in ADR-002, 007, 008,
 015, 017, 019, 020, 022, 023, 031, 035, 036, 038, 039, 043, 058, and 062.
@@ -242,7 +242,7 @@ ADR-099 (Accepted) partially amends ADR-088: an equity or an ETF with a multipli
 of 1 is valued in its settlement currency, and a market's entry buffer may be a
 fraction of its price. ADR-088's remaining decisions are unchanged.
 
-ADR-100 (Proposed) partially amends ADR-095: one series per reviewed rule, the
+ADR-100 (Accepted for SPY daily research) partially amends ADR-095: one series per reviewed rule, the
 =composite= source, may join two published trade-price series of an instrument at
 a verified cutover; nothing else merges or splices sources. ADR-095's remaining
 decisions are unchanged.

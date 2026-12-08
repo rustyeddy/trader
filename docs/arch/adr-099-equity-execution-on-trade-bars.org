@@ -272,7 +272,7 @@ research-only in its request (section 8a, #790).
   Alpaca's corporate-action record omits at least two SPY dividends that Stooq
   applies, so a combined series must first pass #789's overlap validation at the
   cutover, and its evidence names that series, not either source alone. ADR-100
-  (Proposed) is that series, =composite=, on this SPY market with the reason
+  (Accepted for SPY daily research) is that series, =composite=, on this SPY market with the reason
   =composed-sources= added.
 
 * Alternatives considered
