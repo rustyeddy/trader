@@ -220,5 +220,5 @@ func TestBacktest_AStooqRunNeedsResearchOnlyAndSaysItIs(t *testing.T) {
 	assert.Contains(t, refused.Error(), "a research-only run was not accepted")
 	require.NoError(t, err)
 	assert.Contains(t, out, "stooq SPY d1 [2024-03-28T00:00:00Z, 2024-04-02T00:00:00Z): 2 bars\n")
-	assert.Contains(t, out, "  evidence: research-only (adjusted-prices, no-quotes, costs-none)\n")
+	assert.Contains(t, out, "  evidence: research-only (adjusted-prices, no-bid-or-ask, costs-none)\n")
 }

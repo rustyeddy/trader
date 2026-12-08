@@ -170,3 +170,16 @@ func TestReadMessage_ResearchOnlyMustBeABoolean(t *testing.T) {
 		assert.False(t, in.Run.ResearchOnly, v)
 	}
 }
+
+// A research_only of JSON null is no acknowledgment, the same as leaving it out:
+// it decodes and leaves the field false, so the service's check refuses a
+// research-only run (ADR-099 section 8a).
+func TestReadMessage_ANullResearchOnlyIsNoAcknowledgment(t *testing.T) {
+	body := `{"run":{"source":"stooq","research_only":null,"instruments":["SPY"],"interval":"d1","from":"2024-01-01T00:00:00Z","to":"2024-04-01T00:00:00Z"}}`
+	frame := append(binary.BigEndian.AppendUint32(nil, uint32(len(body))), body...)
+
+	var in runMessage
+	require.NoError(t, readMessage(bytes.NewReader(frame), &in))
+
+	assert.False(t, in.Run.ResearchOnly)
+}

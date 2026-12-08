@@ -159,7 +159,7 @@ is the opening time of the bar it was decided or filled on, as for FX.
 ** 8. A research-only run is accepted explicitly and says so
 
 - A catalog built for adjusted trade data carries the reasons it is
-  research-only. =stooqCatalog= carries =adjusted-prices=, =no-quotes= and
+  research-only. =stooqCatalog= carries =adjusted-prices=, =no-bid-or-ask= and
   =costs-none=. =trader.RunEvidence(source)= returns
   ={"class": "research-only", "reasons": [...]}=, or nothing for an FX run, and
   =trader.RunSettingsFor(source)= the settings of a run on that source's markets.
@@ -196,7 +196,9 @@ Proposed with the rest of this ADR, for the owner's approval.
   =service.RunBacktest= check, so there is one rule: a run whose source's markets
   are research-only (=trader.RunEvidence=) and whose request does not accept that
   is refused before a run exists, with =trader.ErrResearchOnly= (no RunID, no
-  directory). A non-boolean value is refused by the protocol's decoder.
+  directory). A non-boolean value is refused by the protocol's decoder; JSON
+  =null= is no acknowledgment, the same as leaving the field out (Go's decoder
+  leaves it =false=), so such a request is refused by the check above.
 - *Only an acknowledgment.* Which runs are research-only is Trader's to say, from
   the source, never from the request. Accepting changes no market, sizing, risk
   limit, fill or cost: the engine's =RunOptions.ResearchOnly= only lets the run
@@ -264,7 +266,7 @@ research-only in its request (section 8a, #790).
   Alpaca's SIP daily bars (ADR-098, Proposed, #793, PR #796) and the Stooq/Alpaca
   series of #789. Alpaca's bars are requested with =adjustment=split,dividend=
   and recorded as =total-return=, the same basis as Stooq's, so they too are
-  =adjusted-prices= (and =no-quotes=); but they are rounded to the cent and
+  =adjusted-prices= (and =no-bid-or-ask=); but they are rounded to the cent and
   Alpaca's corporate-action record omits at least two SPY dividends that Stooq
   applies, so a combined series must first pass #789's overlap validation at the
   cutover, and its evidence names that series, not either source alone.

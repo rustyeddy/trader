@@ -543,7 +543,7 @@ unless `--research-only` (or a strategy client's `"research_only": true`) accept
 - no commission, spread, slippage or financing is charged. Results are optimistic.
 
 `run.json` says so in `evidence` (`{"class": "research-only", "reasons":
-["adjusted-prices", "no-quotes", "costs-none"]}`), from the start, and records the
+["adjusted-prices", "no-bid-or-ask", "costs-none"]}`), from the start, and records the
 bars' `data` (adjustment, calendar, snapshot fingerprint and date, coverage, and the
 warm-up's bar count and coverage); the text
 summary ends with an `evidence:` line. Execution: the strategy decides at a session's

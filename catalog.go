@@ -497,6 +497,6 @@ func stooqCatalog() (*catalog, error) {
 	}
 	// Stooq's daily prices are dividend-adjusted trade prices (ADR-073, ADR-095),
 	// and no commission, spread or slippage is charged on them.
-	c.researchOnly = []string{ReasonAdjustedPrices, ReasonNoQuotes, ReasonCostsNone}
+	c.researchOnly = []string{ReasonAdjustedPrices, ReasonNoBidOrAsk, ReasonCostsNone}
 	return c, nil
 }

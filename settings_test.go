@@ -225,7 +225,7 @@ func TestRunSettingsForAndEvidence_OfAStooqRun(t *testing.T) {
 
 	evidence, err := RunEvidence("stooq")
 	require.NoError(t, err)
-	assert.Equal(t, &Evidence{Class: "research-only", Reasons: []string{"adjusted-prices", "no-quotes", "costs-none"}}, evidence)
+	assert.Equal(t, &Evidence{Class: "research-only", Reasons: []string{"adjusted-prices", "no-bid-or-ask", "costs-none"}}, evidence)
 
 	for _, source := range []string{"", "oanda"} {
 		evidence, err := RunEvidence(source)

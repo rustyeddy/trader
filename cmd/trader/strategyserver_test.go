@@ -293,7 +293,7 @@ func TestServe_AClientAcceptsAResearchOnlyRunAndOnlyThenIsAStooqRunMade(t *testi
 		res, err := strategy.Run(context.Background(), addr, spy, idle)
 		require.Error(t, err)
 		assert.Nil(t, res)
-		assert.ErrorContains(t, err, "the trader refused the run: backtest: a research-only run was not accepted: a stooq run is research-only (adjusted-prices, no-quotes, costs-none)")
+		assert.ErrorContains(t, err, "the trader refused the run: backtest: a research-only run was not accepted: a stooq run is research-only (adjusted-prices, no-bid-or-ask, costs-none)")
 	})
 	for name, mutate := range map[string]func(*strategy.RunRequest){
 		"an unknown source":                  func(r *strategy.RunRequest) { r.Source = "nosuch" },
@@ -314,6 +314,9 @@ func TestServe_AClientAcceptsAResearchOnlyRunAndOnlyThenIsAStooqRunMade(t *testi
 		t.Run("research_only "+v, func(t *testing.T) {
 			msg := refusal(t, addr, `{"run":{"source":"stooq","research_only":`+v+`,"instruments":["SPY"],"interval":"d1","from":"2024-03-28T00:00:00Z","to":"2024-04-02T00:00:00Z"}}`)
 			assert.NotEmpty(t, msg, "a research_only that is not true does not accept the run")
+			if v == `null` {
+				assert.Contains(t, msg, "a research-only run was not accepted", "null decodes as no acknowledgment and the opt-in check refuses it")
+			}
 		})
 	}
 	assert.Empty(t, runDirs(t, results), "a refused request makes no run")
@@ -323,7 +326,7 @@ func TestServe_AClientAcceptsAResearchOnlyRunAndOnlyThenIsAStooqRunMade(t *testi
 	res, err := strategy.Run(context.Background(), addr, accepted, idle)
 	require.NoError(t, err)
 	assert.Equal(t, strategy.StatusCompleted, res.Status)
-	researchOnly := map[string]any{"class": "research-only", "reasons": []any{"adjusted-prices", "no-quotes", "costs-none"}}
+	researchOnly := map[string]any{"class": "research-only", "reasons": []any{"adjusted-prices", "no-bid-or-ask", "costs-none"}}
 	var summary map[string]any
 	require.NoError(t, json.Unmarshal(res.Summary, &summary))
 	assert.Equal(t, researchOnly, summary["evidence"])

@@ -898,7 +898,7 @@ func TestRunSeriesWith_SPYTradeBarsScenario(t *testing.T) {
   trades: closed 1, wins 0, losses 1, break-even 0
   money: realized -$112.00, unrealized $0.00, balance $9888.00, equity $9888.00
   open: none
-  evidence: research-only (adjusted-prices, no-quotes, costs-none)
+  evidence: research-only (adjusted-prices, no-bid-or-ask, costs-none)
 `, out.String())
 
 	lines := journalLines(t, journal)
@@ -943,7 +943,7 @@ func TestRunSeriesWith_SPYTradeBarsScenario(t *testing.T) {
 	assert.Equal(t, "fill price outside the entry bound: SPY would fill at 113, the bound is 112.71", byOrder(5, "rejected")["reason"])
 
 	s := res.Summary()
-	assert.Equal(t, &Evidence{Class: EvidenceResearchOnly, Reasons: []string{"adjusted-prices", "no-quotes", "costs-none"}}, s.Evidence)
+	assert.Equal(t, &Evidence{Class: EvidenceResearchOnly, Reasons: []string{"adjusted-prices", "no-bid-or-ask", "costs-none"}}, s.Evidence)
 	assert.Equal(t, 1, s.Orders.OutsideBound)
 	assert.Equal(t, []PriceSeries{{Instrument: "SPY", Bars: 17, QuotedBars: 0}}, s.PriceSeries)
 	// Equity peaked at 10080 (32 x (107 - 104.5)) on 15 March and fell to 9888.
@@ -979,7 +979,7 @@ func TestRunSeriesWith_AStooqRunMustBeAcceptedAsResearchOnly(t *testing.T) {
 	_, err := RunSeriesWith(context.Background(), RunOptions{Journal: &journal}, "spy", time.Time{}, spyScenario)
 
 	require.ErrorIs(t, err, ErrResearchOnly)
-	assert.Contains(t, err.Error(), "adjusted-prices, no-quotes, costs-none")
+	assert.Contains(t, err.Error(), "adjusted-prices, no-bid-or-ask, costs-none")
 	assert.Empty(t, journal.String(), "nothing is traded")
 }
 

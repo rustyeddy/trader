@@ -263,9 +263,13 @@ const (
 	// ReasonAdjustedPrices: the prices were adjusted after the fact (for
 	// dividends), so past prices, share counts and notionals are not what traded.
 	ReasonAdjustedPrices = "adjusted-prices"
-	// ReasonNoQuotes: the bars hold trade prices only, with no bid or ask, so no
-	// fill paid a spread.
-	ReasonNoQuotes = "no-quotes"
+	// ReasonNoBidOrAsk: the bars hold trade prices only, with no bid or ask, so
+	// no fill paid a spread.
+	ReasonNoBidOrAsk = "no-bid-or-ask"
+	// ReasonNoQuotes is the former name of ReasonNoBidOrAsk.
+	//
+	// Deprecated: use ReasonNoBidOrAsk.
+	ReasonNoQuotes = ReasonNoBidOrAsk
 	// ReasonCostsNone: no commission, spread or slippage was charged.
 	ReasonCostsNone = "costs-none"
 )
