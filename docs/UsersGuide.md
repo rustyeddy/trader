@@ -425,8 +425,10 @@ To run it nightly, install the systemd user units in `etc/systemd/`:
 mkdir -p ~/.config/systemd/user ~/.config/trader
 cp etc/systemd/trader-refresh.{service,timer} ~/.config/systemd/user/
 # ~/.config/trader/root.env: TRADER_DATA_ROOT=/srv/data (no secrets; checks share it)
-# ~/.config/trader/refresh.env (chmod 600): TRADER_OANDA_TOKEN=...,
-# TRADER_ALPACA_KEY_ID=..., TRADER_ALPACA_SECRET_KEY=...
+# ~/.config/oanda/pat.txt (chmod 600): the OANDA token alone; the unit reads it at
+#   start and sets TRADER_OANDA_TOKEN for that run (OANDA_TOKEN_FILE in the unit)
+# ~/.config/trader/refresh.env (optional, chmod 600): TRADER_ALPACA_KEY_ID=...,
+#   TRADER_ALPACA_SECRET_KEY=...
 systemctl --user daemon-reload && systemctl --user enable --now trader-refresh.timer
 loginctl enable-linger "$USER"   # run while logged out
 journalctl --user -u trader-refresh   # each night's plan and results
