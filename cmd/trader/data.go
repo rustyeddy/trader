@@ -54,6 +54,7 @@ func newDataCmd(a *app) *cobra.Command {
 	}
 	data.AddCommand(newDownloadCmd(a))
 	data.AddCommand(newBuildCmd(a))
+	data.AddCommand(newRebuildCmd(a))
 	data.AddCommand(newStatusCmd(a))
 	data.AddCommand(newVerifyCmd(a))
 	data.AddCommand(newAuditCmd(a))

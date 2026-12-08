@@ -312,9 +312,9 @@ func TestSeries_AVersionsMonthsAreItsManifests(t *testing.T) {
 	assert.Equal(t, []Key{files[0].Key, files[1].Key}, months, "January is listed though its file is gone")
 	_, err = s.Read(context.Background(), files[0].Key)
 	assert.ErrorIs(t, err, ErrNotFound)
-	snapshot, err := s.Snapshot()
+	snapshots, err := s.RecordedSnapshots()
 	require.NoError(t, err)
-	assert.Equal(t, "sha256:aaaaaaaaaaaaaaaa", snapshot)
+	assert.Equal(t, []string{"sha256:aaaaaaaaaaaaaaaa"}, snapshots, "from the manifest, though a file is gone")
 
 	require.NoError(t, os.WriteFile(filepath.Join(root, "oanda", "versions", "EURUSD", "h1", pub.Version, manifestName), []byte("{"), 0o644))
 	_, err = s.Months()

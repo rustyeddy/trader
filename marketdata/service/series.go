@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/rustyeddy/trader/marketdata"
@@ -121,6 +122,16 @@ type Snapshot struct {
 	// gap); any other is archived and ErrNotPublished, and the series on disk
 	// stays as it was.
 	Strict bool
+	// Rebuild rebuilds the published series from the archived input it was
+	// built from, under the builder, calendar and policies in force: the way to
+	// republish a series after an upgrade has made its months unreadable, which a
+	// Strict build refuses to compare with. Data must be an archived snapshot
+	// (ArchivedSnapshot), every month of the series on disk must record that
+	// same snapshot (canonical.Series.RecordedSnapshots), and the rebuilt series
+	// must have no bad record and keep every bar of the months that can still be
+	// read; otherwise it is ErrNotPublished and the series stays as it was. It is
+	// published as a new version, keeping the previous one. Not with Strict.
+	Rebuild bool
 }
 
 // Changes compares a snapshot's bars with the bars on disk it replaces, by the
@@ -226,6 +237,9 @@ func BuildSeries(ctx context.Context, s Snapshot, builtAt time.Time) (SeriesBuil
 		return SeriesBuild{}, err
 	}
 	if !archived {
+		if s.Rebuild {
+			return SeriesBuild{Fingerprint: fingerprint}, fmt.Errorf("%w: %s is not an archived snapshot; a rebuild takes only the input a series was built from", ErrNotPublished, fingerprint)
+		}
 		asOf = s.AsOf
 	}
 	files, last, err := convertSeries(ctx, id, profile.policy, s.Partitions)
@@ -260,6 +274,11 @@ func BuildSeries(ctx context.Context, s Snapshot, builtAt time.Time) (SeriesBuil
 	previous, changes, err := compareOnDisk(ctx, from, files)
 	if err != nil {
 		return SeriesBuild{}, err
+	}
+	if s.Rebuild {
+		if err := rebuildRefusal(from, fingerprint, files, changes); err != nil {
+			return SeriesBuild{Fingerprint: fingerprint, AsOf: asOf, Previous: previous, Changes: changes, LastBar: lastBar(files)}, err
+		}
 	}
 
 	rec := canonical.SnapshotRecord{AsOf: asOf, File: s.File, Member: s.Member, ArchiveSHA256: s.ArchiveSHA256, URL: s.URL}
@@ -309,6 +328,9 @@ func checkSnapshot(s Snapshot) (seriesID, seriesProfile, error) {
 	var none seriesID
 	if len(s.Data) == 0 || len(s.Partitions) == 0 {
 		return none, seriesProfile{}, fmt.Errorf("%w: a snapshot needs its bytes and its partitions", ErrInvalidRequest)
+	}
+	if s.Rebuild && s.Strict {
+		return none, seriesProfile{}, fmt.Errorf("%w: a rebuild has its own checks; it is not also Strict", ErrInvalidRequest)
 	}
 	first := s.Partitions[0]
 	id := seriesID{first.Source, first.Instrument, first.Interval}
@@ -517,4 +539,43 @@ func lastBar(files []canonical.File) time.Time {
 		}
 	}
 	return last
+}
+
+// rebuildRefusal is ErrNotPublished, with the reason, when a Rebuild of archived
+// bytes must not publish files: the series on disk is not one
+// built from them (or there is none), or the rebuilt months have a bad record or
+// lack a bar of a month on disk that can still be read. nil means publish.
+func rebuildRefusal(from canonical.Series, fingerprint string, files []canonical.File, c Changes) error {
+	recorded, err := from.RecordedSnapshots()
+	if err != nil {
+		return fmt.Errorf("%w: the series on disk does not say what it was built from: %s", ErrNotPublished, firstLine(err))
+	}
+	switch {
+	case len(recorded) == 0:
+		return fmt.Errorf("%w: there is no published series to rebuild; build it", ErrNotPublished)
+	case len(recorded) > 1 || recorded[0] != fingerprint:
+		return fmt.Errorf("%w: the series on disk was built from %s, not %s", ErrNotPublished, strings.Join(recorded, " and "), fingerprint)
+	}
+	bad := 0
+	for _, f := range files {
+		bad += len(f.Bad)
+	}
+	switch {
+	case bad > 0:
+		return fmt.Errorf("%w: it has %d bad records", ErrNotPublished, bad)
+	case c.Removed > 0:
+		return fmt.Errorf("%w: it lacks %d bars the series on disk has", ErrNotPublished, c.Removed)
+	}
+	return nil
+}
+
+// ArchivedSnapshot returns the bytes of the archived snapshot fingerprint
+// ("sha256:<hex>") of a source's instrument, verified against the fingerprint,
+// and where they are, relative to the data root: the pinned input of a Rebuild.
+func ArchivedSnapshot(source, instrument, fingerprint string) ([]byte, string, error) {
+	if !strings.HasPrefix(fingerprint, "sha256:") {
+		fingerprint = "sha256:" + fingerprint
+	}
+	data, _, path, err := canonical.ReadSnapshot(source, instrument, fingerprint)
+	return data, path, err
 }

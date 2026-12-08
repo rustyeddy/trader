@@ -273,14 +273,70 @@ func (s Series) Months() ([]Key, error) {
 	return keys, nil
 }
 
-// Snapshot is the fingerprint of the input the series' version was built from,
-// as its manifest records it; empty for a series with no version.
-func (s Series) Snapshot() (string, error) {
-	if s.Version == "" {
-		return "", nil
+// RecordedSnapshots returns, in order and without repeats, the fingerprints of
+// the inputs the series' months record they were built from: a version's
+// manifest, or for a series with no version the snapshot_fingerprint of each
+// month's meta line, read leniently so that a month the codec no longer reads (a
+// retired calendar or policy) still names its input. A month whose meta line
+// names none adds "". This is what a rebuild is pinned to.
+func (s Series) RecordedSnapshots() ([]string, error) {
+	if s.Version != "" {
+		m, err := s.manifest()
+		if err != nil {
+			return nil, err
+		}
+		if m.Snapshot != "" {
+			return []string{m.Snapshot}, nil
+		}
 	}
-	m, err := s.manifest()
-	return m.Snapshot, err
+	months, err := s.Months()
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, k := range months {
+		fp, err := s.metaSnapshot(k)
+		if err != nil {
+			return nil, err
+		}
+		if !seen[fp] {
+			seen[fp] = true
+			out = append(out, fp)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// metaSnapshot is the snapshot_fingerprint a month's meta line names, "" when
+// it names none or the file has no meta line in its first lines.
+func (s Series) metaSnapshot(k Key) (string, error) {
+	path, err := s.Path(k)
+	if err != nil {
+		return "", err
+	}
+	file, err := store.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("canonical: %w", err)
+	}
+	defer func() { _ = file.Close() }() // read only
+	sc := bufio.NewScanner(file)
+	sc.Buffer(make([]byte, 0, 4096), 1<<20)
+	for n := 0; n < 8 && sc.Scan(); n++ {
+		line, ok := strings.CutPrefix(sc.Text(), "# meta ")
+		if !ok {
+			continue
+		}
+		var m struct {
+			SnapshotFingerprint string `json:"snapshot_fingerprint"`
+		}
+		if json.Unmarshal([]byte(line), &m) != nil {
+			return "", nil
+		}
+		return m.SnapshotFingerprint, nil
+	}
+	return "", sc.Err()
 }
 
 // manifest reads the version's manifest.

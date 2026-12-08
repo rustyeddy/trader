@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"strings"
 	"time"
 
 	"github.com/rustyeddy/trader/internal/marketdata/layout"
@@ -177,4 +178,30 @@ func Partitions(dir string) (parts []layout.Partition, others []string, err erro
 		parts = append(parts, p)
 	}
 	return parts, others, nil
+}
+
+// ReadSnapshot returns the archived bytes of the snapshot fingerprint
+// ("sha256:<hex>") of the source's symbol and their record. The bytes must hash
+// to the fingerprint and the record must be there (ErrSnapshot otherwise); a
+// snapshot never archived is an error satisfying errors.Is(err, fs.ErrNotExist).
+func ReadSnapshot(source, symbol, fingerprint string) ([]byte, SnapshotRecord, string, error) {
+	rawPath, recPath, err := layout.Snapshot(source, symbol, strings.TrimPrefix(fingerprint, "sha256:"))
+	if err != nil {
+		return nil, SnapshotRecord{}, "", fmt.Errorf("canonical: %w", err)
+	}
+	data, err := store.Read(rawPath)
+	if err != nil {
+		return nil, SnapshotRecord{}, "", fmt.Errorf("canonical: snapshot: %w", err)
+	}
+	if got := Fingerprint(data); got != fingerprint {
+		return nil, SnapshotRecord{}, "", fmt.Errorf("%w: %s hashes to %s", ErrSnapshot, rawPath, got)
+	}
+	rec, found, err := readSnapshotRecord(recPath, fingerprint)
+	if err != nil {
+		return nil, SnapshotRecord{}, "", err
+	}
+	if !found {
+		return nil, SnapshotRecord{}, "", fmt.Errorf("%w: %s has no record", ErrSnapshot, rawPath)
+	}
+	return data, rec, rawPath, nil
 }
