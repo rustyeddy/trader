@@ -6,10 +6,10 @@ read, and SPY can be backtested as a research-only run (#736, ADR-099): see
 `trader backtest --source stooq` in the [User's Guide](UsersGuide.md#trader-backtest).
 QQQ has no market in the engine yet.
 
-Stooq is the **historical** source. Current equity data is to come from Alpaca, with Stooq
-supplying the sessions before a verified cutover; Alpaca acquisition, the overlap
-validation at the cutover and the freshness of the combined series are tracked in #789
-(the Alpaca download in #793). While live Stooq downloads are unavailable (see below),
+Stooq is the **historical** source. Current equity data comes from Alpaca, with Stooq
+supplying the sessions before a verified cutover: the `composite` source (ADR-100, #789;
+see the [UsersGuide](UsersGuide.md#the-composed-spy-series)) joins the published Stooq
+series, rebased, with Alpaca's SIP bars (#793) from 2022-07-05. While live Stooq downloads are unavailable (see below),
 the archived bundle `stooq/raw/d_us_txt.zip` is the input of the historical baseline.
 
 ## Input

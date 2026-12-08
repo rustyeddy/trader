@@ -197,7 +197,9 @@ by the build, never inferred by a reader.
   recorded =snapshot_as_of=. The archived bytes, builder version and calendar
   are enough to rebuild the series.
 - Alpaca (split-adjusted by its levels, setting unrecorded, IEX volume) is a
-  different source and series. Nothing merges or splices sources.
+  different source and series. Nothing merges or splices sources. (ADR-100,
+  Proposed, would partially amend this: one reviewed series per rule, the
+  =composite= source, joins two published series at a verified cutover.)
 - The loader returns these fields alongside the *unchanged*
   =marketdata.Bar= values. =run.json= and the REST bars response gain an
   additive =data= object with them and the availability policy. Record the

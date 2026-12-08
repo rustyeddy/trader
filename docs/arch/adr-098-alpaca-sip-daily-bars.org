@@ -11,7 +11,8 @@ dividend revision published as one version with the previous one kept. It extend
 ADR-095 to a second trade-price source; it does not combine sources (that is #789's
 decision, and ADR-095's rule that nothing splices sources stands until then). #789
 also stays responsible for validating the Stooq cutover and resolving material
-price discrepancies before the combined series is used for buy-and-hold.
+price discrepancies before the combined series is used for buy-and-hold: ADR-100
+(Proposed) records both.
 
 The owner's second review of #796 (2026-12-07) accepted the versioned
 publication (section 6), the interim 04:15 cutoff (section 4) and the rebuild
