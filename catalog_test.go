@@ -772,7 +772,7 @@ func TestStooqCatalog_HoldsSPY(t *testing.T) {
 	require.NotNil(t, spy.rules.entryBufferRate)
 	assert.Equal(t, num.MustParseRate("0.02"), *spy.rules.entryBufferRate)
 	assert.True(t, spy.listing.Tradable())
-	assert.Equal(t, []string{ReasonAdjustedPrices, ReasonNoQuotes, ReasonCostsNone}, c.researchOnly)
+	assert.Equal(t, []string{ReasonAdjustedPrices, ReasonNoBidOrAsk, ReasonCostsNone}, c.researchOnly)
 	assert.Empty(t, testMarkets().researchOnly, "an FX run is not research-only by its markets")
 }
 

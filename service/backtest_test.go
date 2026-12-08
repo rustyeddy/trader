@@ -1009,7 +1009,7 @@ func spyRequest(t *testing.T) BacktestRequest {
 		From: utc(2024, 3, 1, 0), To: utc(2024, 4, 1, 0), ResearchOnly: true, ResultsRoot: t.TempDir()}
 }
 
-var researchOnly = map[string]any{"class": "research-only", "reasons": []any{"adjusted-prices", "no-quotes", "costs-none"}}
+var researchOnly = map[string]any{"class": "research-only", "reasons": []any{"adjusted-prices", "no-bid-or-ask", "costs-none"}}
 
 // A Stooq SPY run (ADR-095) trades the trade series, records that it is
 // research-only from the start, and records the snapshot its bars came from.

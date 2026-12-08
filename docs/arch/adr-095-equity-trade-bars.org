@@ -373,7 +373,7 @@ Such a run is marked, and cannot be started by accident:
 - The engine, from the data metadata and market rules, records
   ="evidence": {"class": "research-only", "reasons": [...]}= in =run.json= from
   run creation, so failed runs keep it, and in the run result returned over
-  REST. The reasons for this scope are =adjusted-prices=, =no-quotes= and
+  REST. The reasons for this scope are =adjusted-prices=, =no-bid-or-ask= and
   =costs-none=. A caller cannot set or clear it.
 - Consumers, Investor included, must not rank or compare a research-only result
   as equivalent to a run on quote data. Trader cannot enforce that downstream,

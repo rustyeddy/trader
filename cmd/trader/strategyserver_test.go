@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -198,8 +199,8 @@ func TestServe_ABadClientEndsOnlyItsRunAndTheNextRunSucceeds(t *testing.T) {
 // A client names the source its run trades. Naming oanda is naming none; a source
 // Trader cannot backtest is refused before a run exists, with an error that says
 // which sources it can, and the server goes on to the next client. A Stooq run is
-// research-only (ADR-099) and the protocol has no way to accept that yet (#790),
-// so it too is refused before a run exists.
+// research-only (ADR-099), and one whose request does not accept that is refused
+// before a run exists too.
 func TestServe_AClientNamesTheSourceAndAnUnsupportedOneIsRefusedBeforeARunExists(t *testing.T) {
 	root := storetest.Root(t)
 	putWave(t, root, "EURUSD", 110000)
@@ -245,6 +246,120 @@ func TestServe_AClientNamesTheSourceAndAnUnsupportedOneIsRefusedBeforeARunExists
 		recs = append(recs, normalized(rec))
 	}
 	assert.Equal(t, recs[0], recs[1], "naming oanda is naming no source")
+	require.NoError(t, stop())
+}
+
+// refusal sends a raw run request to the server and returns its answer's error,
+// for a request strategy.Run cannot write.
+func refusal(t *testing.T, addr, body string) string {
+	t.Helper()
+	conn, err := net.Dial("tcp", addr)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	_, err = conn.Write(append(binary.BigEndian.AppendUint32(nil, uint32(len(body))), body...))
+	require.NoError(t, err)
+	var size [4]byte
+	_, err = io.ReadFull(conn, size[:])
+	require.NoError(t, err)
+	reply := make([]byte, binary.BigEndian.Uint32(size[:]))
+	_, err = io.ReadFull(conn, reply)
+	require.NoError(t, err)
+	var answer struct {
+		Accepted any    `json:"accepted"`
+		Error    string `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(reply, &answer))
+	assert.Nil(t, answer.Accepted, "no run")
+	return answer.Error
+}
+
+// A client runs Stooq's SPY only by accepting the run as research-only, as
+// `trader backtest --research-only` does (ADR-099, #790). Without that, or with a
+// request that cannot be run, nothing is made; with it, the run completes and its
+// run.json and summary say it is research-only. Accepting it on an OANDA run
+// changes nothing: the run records no evidence class and is the run it was.
+func TestServe_AClientAcceptsAResearchOnlyRunAndOnlyThenIsAStooqRunMade(t *testing.T) {
+	root := storetest.Root(t)
+	buildSPY(t, root, spyAroundEaster)
+	putWave(t, root, "EURUSD", 110000)
+	results := t.TempDir()
+	_, out, stop := startServerOutput(t, nil, "--config", writeConfig(t, ""), "--data-root", root, "--listen", "127.0.0.1:0", "--results-root", results)
+	addr := strategyAddr(t, out)
+	idle := func([]marketdata.Bar, []strategy.Event) ([]strategy.Order, error) { return nil, nil }
+	spy := strategy.RunRequest{Source: "stooq", Instruments: []string{"SPY"}, Interval: "d1",
+		From: utc(2024, 3, 28, 0), To: utc(2024, 4, 2, 0)}
+
+	t.Run("not accepted", func(t *testing.T) {
+		res, err := strategy.Run(context.Background(), addr, spy, idle)
+		require.Error(t, err)
+		assert.Nil(t, res)
+		assert.ErrorContains(t, err, "the trader refused the run: backtest: a research-only run was not accepted: a stooq run is research-only (adjusted-prices, no-bid-or-ask, costs-none)")
+	})
+	for name, mutate := range map[string]func(*strategy.RunRequest){
+		"an unknown source":                  func(r *strategy.RunRequest) { r.Source = "nosuch" },
+		"a series Stooq does not serve":      func(r *strategy.RunRequest) { r.Interval = "h1" },
+		"an instrument Stooq does not serve": func(r *strategy.RunRequest) { r.Instruments = []string{"EURUSD"} },
+	} {
+		t.Run("accepted, with "+name, func(t *testing.T) {
+			bad := spy
+			bad.ResearchOnly = true
+			mutate(&bad)
+			res, err := strategy.Run(context.Background(), addr, bad, idle)
+			require.Error(t, err)
+			assert.Nil(t, res)
+			assert.ErrorContains(t, err, "the trader refused the run: backtest: ")
+		})
+	}
+	for _, v := range []string{`"true"`, `1`, `null`} {
+		t.Run("research_only "+v, func(t *testing.T) {
+			msg := refusal(t, addr, `{"run":{"source":"stooq","research_only":`+v+`,"instruments":["SPY"],"interval":"d1","from":"2024-03-28T00:00:00Z","to":"2024-04-02T00:00:00Z"}}`)
+			assert.NotEmpty(t, msg, "a research_only that is not true does not accept the run")
+			if v == `null` {
+				assert.Contains(t, msg, "a research-only run was not accepted", "null decodes as no acknowledgment and the opt-in check refuses it")
+			}
+		})
+	}
+	assert.Empty(t, runDirs(t, results), "a refused request makes no run")
+
+	accepted := spy
+	accepted.ResearchOnly = true
+	res, err := strategy.Run(context.Background(), addr, accepted, idle)
+	require.NoError(t, err)
+	assert.Equal(t, strategy.StatusCompleted, res.Status)
+	researchOnly := map[string]any{"class": "research-only", "reasons": []any{"adjusted-prices", "no-bid-or-ask", "costs-none"}}
+	var summary map[string]any
+	require.NoError(t, json.Unmarshal(res.Summary, &summary))
+	assert.Equal(t, researchOnly, summary["evidence"])
+	assert.Equal(t, "stooq", summary["settings"].(map[string]any)["source"])
+	dirs := runDirs(t, results)
+	require.Len(t, dirs, 1)
+	rec, _ := runRecord(t, results, dirs[0])
+	assert.Equal(t, res.RunID, rec["run_id"])
+	assert.Equal(t, "completed", rec["status"])
+	assert.Equal(t, "stooq", rec["source"])
+	assert.Equal(t, researchOnly, rec["evidence"], "run.json records the evidence class")
+	assert.Equal(t, researchOnly, rec["result"].(map[string]any)["evidence"])
+	assert.Equal(t, "tcp", rec["strategy"].(map[string]any)["transport"], "a strategy client accepted it")
+	require.Len(t, rec["data"], 1, "and what the bars were")
+	assert.Equal(t, "SPY", rec["data"].([]any)[0].(map[string]any)["instrument"])
+
+	fx := strategy.RunRequest{Instruments: []string{"EURUSD"}, Interval: "h1", From: utc(2024, 1, 1, 0), To: utc(2024, 2, 1, 0)}
+	fxRecs := map[bool]map[string]any{}
+	for _, accept := range []bool{false, true} {
+		req := fx
+		req.ResearchOnly = accept
+		res, err := strategy.Run(context.Background(), addr, req, idle)
+		require.NoError(t, err)
+		assert.Equal(t, strategy.StatusCompleted, res.Status)
+		var summary map[string]any
+		require.NoError(t, json.Unmarshal(res.Summary, &summary))
+		assert.NotContains(t, summary, "evidence", "accepted: %v", accept)
+		rec, _ := runRecord(t, results, res.RunID)
+		assert.NotContains(t, rec, "evidence", "accepted: %v", accept)
+		assert.NotContains(t, rec, "data", "accepted: %v", accept)
+		fxRecs[accept] = normalized(rec)
+	}
+	assert.Equal(t, fxRecs[false], fxRecs[true], "accepting a research-only result changes nothing on an OANDA run")
 	require.NoError(t, stop())
 }
 

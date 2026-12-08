@@ -27,12 +27,31 @@
 //	        "from":"2024-01-01T00:00:00Z","to":"2025-01-01T00:00:00Z"}}
 //
 // Trader refuses a source it cannot backtest before it makes a run, with an error
-// that names the source and the ones it can, so the client gets no RunID. A Stooq
-// run is research-only (ADR-099), which a request cannot accept yet (#790), so
-// Trader refuses it too, before a run exists. Servers
+// that names the source and the ones it can, so the client gets no RunID. Servers
 // before #790 refuse "source" as a field they do not define, so a request that
 // names one is never silently run on OANDA's bars. A request without it means
 // what it always did on any server.
+//
+// Some sources' runs are research-only (ADR-099): a Stooq run trades adjusted
+// trade prices, with no quotes and no costs, so its result is not evidence of
+// executable performance. Trader runs one only if the request accepts that (see
+// RunRequest.ResearchOnly), as `trader backtest --research-only` does:
+//
+//	{"run":{"source":"stooq","research_only":true,"instruments":["SPY"],
+//	        "interval":"d1","from":"2024-01-01T00:00:00Z","to":"2025-01-01T00:00:00Z"}}
+//
+// Without it Trader refuses such a run before it makes one. With it the run's
+// run.json, and the result's summary, carry
+// "evidence":{"class":"research-only","reasons":[...]} from Trader's own
+// description of the source, not from the request. Accepting changes nothing
+// else: the account, sizing, risk and fills are Trader's, as for any run. On a run
+// that is not research-only, such as an OANDA one, it changes nothing at all and
+// the run records no evidence class: a request can neither make a run
+// research-only nor make a research-only run anything else. A server that does
+// not define "research_only" (one before #790's field) refuses it as a field it
+// does not define, so a request that sends it never runs without the field being
+// understood, and on such a server a Stooq run is refused either way. A request
+// without it means what it always did on any server.
 //
 // Then, for every group of bars, Trader sends
 //
@@ -142,7 +161,8 @@ type acceptedRun struct {
 }
 
 // RunRequest is the backtest a strategy asks for: the source, the instruments, the
-// interval (the lower-case token, h1 or d1) and the range [From, To) to trade.
+// interval (the lower-case token, h1 or d1) and the range [From, To) to trade, and
+// whether it accepts a research-only result.
 // Trader loads the bars, with the month before From as warm-up, exactly as for
 // `trader backtest --source`. Nothing else is chosen by the strategy.
 type RunRequest struct {
@@ -150,11 +170,19 @@ type RunRequest struct {
 	// it ("oanda", "stooq"). Empty means "oanda", and is left off the wire, so a
 	// request without a source is the request it always was. Which sources can be
 	// backtested is Trader's to say: it refuses another before the run exists.
-	Source      string    `json:"source,omitempty"`
-	Instruments []string  `json:"instruments"`
-	Interval    string    `json:"interval"`
-	From        time.Time `json:"from"`
-	To          time.Time `json:"to"`
+	Source string `json:"source,omitempty"`
+	// ResearchOnly accepts that the run's result may be research-only: not evidence
+	// of executable performance (ADR-099). Which runs are is Trader's to say, from
+	// the source: it refuses one that the request does not accept, before the run
+	// exists. Accepting only acknowledges the evidence class, which run.json then
+	// records; it changes no sizing, risk or fill, and on a run that is not
+	// research-only it changes nothing. False is left off the wire, so a request
+	// that does not accept is the request it always was.
+	ResearchOnly bool      `json:"research_only,omitempty"`
+	Instruments  []string  `json:"instruments"`
+	Interval     string    `json:"interval"`
+	From         time.Time `json:"from"`
+	To           time.Time `json:"to"`
 }
 
 // Validate reports a request that cannot describe a run, so Trader can refuse it
