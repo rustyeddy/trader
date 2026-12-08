@@ -119,6 +119,7 @@ type result struct {
 
 	settings    Settings      // what the run was sized and admitted under (RunSeriesWith)
 	priceSeries []PriceSeries // how each instrument's traded bars were priced (RunSeriesWith)
+	evidence    *Evidence     // what the result is evidence of, when limited (RunSeriesWith)
 
 	submitted, filled, rejected, cancelled, pending int
 	outsideBound                                    int // of rejected, for the entry price bound
@@ -241,6 +242,9 @@ func (r *result) write(w io.Writer) error {
 	for _, p := range r.open {
 		fmt.Fprintf(&b, "  open: %s %s %s from %s, marked %s\n",
 			p.direction, p.units, p.instrument, formatPrice(p.entryPrice), formatPrice(p.markPrice))
+	}
+	if e := r.evidence; e != nil {
+		fmt.Fprintf(&b, "  evidence: %s (%s)\n", e.Class, strings.Join(e.Reasons, ", "))
 	}
 	_, err = io.WriteString(w, b.String())
 	return err

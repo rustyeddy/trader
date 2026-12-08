@@ -198,3 +198,27 @@ func TestBacktestCommand_IsTransportOnly(t *testing.T) {
 		}
 	}
 }
+
+// spyBacktestArgs backtests SPY from Stooq over 28 March to 2 April 2024, with a
+// config file whose instruments and interval describe the OANDA data and are not
+// used: the interval is d1.
+func spyBacktestArgs(t *testing.T, root string, extra ...string) []string {
+	t.Helper()
+	config := writeConfig(t, "marketdata:\n  instruments: [EURUSD]\n  interval: h1\n")
+	return append([]string{"backtest", "--config", config, "--data-root", root, "--source", "stooq",
+		"--instrument", "SPY", "--from", "2024-03-28", "--to", "2024-04-02", "--results-root", t.TempDir()}, extra...)
+}
+
+func TestBacktest_AStooqRunNeedsResearchOnlyAndSaysItIs(t *testing.T) {
+	root := storetest.Root(t)
+	buildSPY(t, root, spyAroundEaster)
+
+	_, _, refused := runData(t, map[string]string{}, spyBacktestArgs(t, root)...)
+	out, _, err := runData(t, map[string]string{}, spyBacktestArgs(t, root, "--research-only")...)
+
+	require.Error(t, refused)
+	assert.Contains(t, refused.Error(), "a research-only run was not accepted")
+	require.NoError(t, err)
+	assert.Contains(t, out, "stooq SPY d1 [2024-03-28T00:00:00Z, 2024-04-02T00:00:00Z): 2 bars\n")
+	assert.Contains(t, out, "  evidence: research-only (adjusted-prices, no-quotes, costs-none)\n")
+}

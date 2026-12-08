@@ -71,6 +71,11 @@ var errNoRiskLimit = errors.New("no aggregate risk limit set")
 // instrument with no entry buffer set, so its entry price cannot be bounded.
 var errNoEntryBuffer = errors.New("no entry buffer set")
 
+// errShortSale is an expected outcome: an open short of an equity or an ETF,
+// which the engine does not allow because it models no borrow, locate or
+// dividend (ADR-095).
+var errShortSale = errors.New("short sale of a share")
+
 // errPriceBound is an expected outcome: an open would fill at a worse price than
 // the bound it was sized with. It is never resized.
 var errPriceBound = errors.New("fill price outside the entry bound")

@@ -1,6 +1,11 @@
 package trader
 
-import "github.com/rustyeddy/trader/num"
+import (
+	"errors"
+	"slices"
+
+	"github.com/rustyeddy/trader/num"
+)
 
 // The values of Settings.MarginPolicy.
 const (
@@ -135,6 +140,10 @@ type InstrumentLimits struct {
 	// sizing price. "0" allows none. Absent under EntryPolicyPriceBound means
 	// unset: such entries are refused. A limit entry's buffer is always zero.
 	EntryBuffer *num.Price `json:"entry_buffer,omitempty"`
+	// EntryBufferRate is the entry buffer of a market that sets it as a fraction
+	// of the sizing price ("0.02" is 2%; ADR-099) instead of a price distance.
+	// Absent for a market with an EntryBuffer.
+	EntryBufferRate *num.Rate `json:"entry_buffer_rate,omitempty"`
 	// QuoteCurrency is the currency the instrument's prices are in, and
 	// Conversion how the account values them: ConversionNone when it is the
 	// account's currency, ConversionInverseOwnQuotes for a pair whose base is
@@ -148,13 +157,21 @@ type InstrumentLimits struct {
 	StopSpreadAllowance *num.Price `json:"stop_spread_allowance,omitempty"`
 }
 
-// RunSettings returns the settings of a RunSeries run, read from a broker and
-// account built as the run builds its own. It needs no bars, so a caller can
-// record them before a run starts, and keep them if it fails or is cancelled.
-// Source is left empty: it is the bars' source, which the caller resolves and
-// sets, as the run's summary does from the series it replays.
+// RunSettings returns the settings of a RunSeries run on the FX markets (an
+// OANDA run), read from a broker and account built as the run builds its own. It
+// needs no bars, so a caller can record them before a run starts, and keep them if
+// it fails or is cancelled. Source is left empty: it is the bars' source, which the
+// caller resolves and sets, as the run's summary does from the series it replays.
+// RunSettingsFor is the same for a run on another source's markets.
 func RunSettings() (Settings, error) {
-	br, act, err := newRunBroker()
+	return RunSettingsFor("")
+}
+
+// RunSettingsFor is RunSettings for a run on bars from source: a Stooq run trades
+// SPY (ADR-099), and any other run the FX markets. Like RunSettings it leaves
+// Source empty for the caller to set.
+func RunSettingsFor(source string) (Settings, error) {
+	br, act, err := newRunBroker(source)
 	if err != nil {
 		return Settings{}, err
 	}
@@ -210,6 +227,11 @@ func settingsOf(br *broker, act *account) Settings {
 			copied := *b // a caller cannot change the catalog through the settings
 			buffer = &copied
 		}
+		var bufferRate *num.Rate
+		if b := m.rules.entryBufferRate; b != nil {
+			copied := *b
+			bufferRate = &copied
+		}
 		var allowance *num.Price
 		if a := m.rules.stopSpreadAllowance; a != nil && m.converted(act.currency) {
 			copied := *a
@@ -223,10 +245,58 @@ func settingsOf(br *broker, act *account) Settings {
 			MaxUnits:   m.rules.maxUnits,
 
 			EntryBuffer:         buffer,
+			EntryBufferRate:     bufferRate,
 			QuoteCurrency:       m.quote,
 			Conversion:          m.conversionOf(act.currency),
 			StopSpreadAllowance: allowance,
 		})
 	}
 	return s
+}
+
+// EvidenceResearchOnly is the class of a run whose result is not evidence of
+// executable performance (ADR-095): a pipeline check or a study of returns.
+const EvidenceResearchOnly = "research-only"
+
+// Why a run is research-only (Evidence.Reasons).
+const (
+	// ReasonAdjustedPrices: the prices were adjusted after the fact (for
+	// dividends), so past prices, share counts and notionals are not what traded.
+	ReasonAdjustedPrices = "adjusted-prices"
+	// ReasonNoQuotes: the bars hold trade prices only, with no bid or ask, so no
+	// fill paid a spread.
+	ReasonNoQuotes = "no-quotes"
+	// ReasonCostsNone: no commission, spread or slippage was charged.
+	ReasonCostsNone = "costs-none"
+)
+
+// ErrResearchOnly reports a run whose result can only be research-only
+// (RunEvidence) that its caller did not accept as such (RunOptions.ResearchOnly).
+var ErrResearchOnly = errors.New("a research-only run was not accepted")
+
+// Evidence is what a run's result is evidence of, when the engine knows it is
+// limited (ADR-095). The engine sets it from the markets of the run; no caller
+// sets or clears it. A run without it is not thereby certified executable.
+type Evidence struct {
+	Class   string   `json:"class"`   // EvidenceResearchOnly
+	Reasons []string `json:"reasons"` // in a fixed order
+}
+
+// RunEvidence returns the Evidence of a RunSeries run on bars from source, or nil
+// when the engine records none (an FX run). It needs no bars, so a caller can
+// record it as a run starts and keep it if the run fails.
+func RunEvidence(source string) (*Evidence, error) {
+	markets, err := catalogFor(source)
+	if err != nil {
+		return nil, err
+	}
+	return markets.evidence(), nil
+}
+
+// evidence is the Evidence of a run on c, or nil.
+func (c *catalog) evidence() *Evidence {
+	if len(c.researchOnly) == 0 {
+		return nil
+	}
+	return &Evidence{Class: EvidenceResearchOnly, Reasons: slices.Clone(c.researchOnly)}
 }

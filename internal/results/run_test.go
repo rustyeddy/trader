@@ -238,3 +238,34 @@ func TestFinish(t *testing.T) {
 		assert.ElementsMatch(t, []string{RunFile, EventsFile, AccountFile}, names)
 	})
 }
+
+// The evidence given to Start is in run.json from the start and however the run
+// ends; the data set while it runs is written with the outcome. A record with
+// neither has neither key.
+func TestRun_KeepsTheEvidenceAndWritesTheDataWithTheOutcome(t *testing.T) {
+	for name, runErr := range map[string]error{Completed: nil, Failed: errors.New("boom")} {
+		t.Run(name, func(t *testing.T) {
+			rec := newRecord(t)
+			rec.Evidence = map[string]any{"class": "research-only"}
+			want := map[string]any{"class": "research-only"}
+
+			run, err := Start(t.TempDir(), rec)
+			require.NoError(t, err)
+			assert.Equal(t, want, readRecord(t, run.Dir())["evidence"])
+			assert.NotContains(t, readRecord(t, run.Dir()), "data")
+
+			run.SetData([]map[string]string{{"instrument": "SPY"}})
+			require.ErrorIs(t, run.Finish(runErr, nil), runErr)
+			m := readRecord(t, run.Dir())
+			assert.Equal(t, want, m["evidence"])
+			assert.Equal(t, []any{map[string]any{"instrument": "SPY"}}, m["data"])
+		})
+	}
+
+	run, err := Start(t.TempDir(), newRecord(t))
+	require.NoError(t, err)
+	require.NoError(t, run.Finish(nil, nil))
+	m := readRecord(t, run.Dir())
+	assert.NotContains(t, m, "evidence")
+	assert.NotContains(t, m, "data")
+}

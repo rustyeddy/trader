@@ -3,7 +3,9 @@
 
 * Status
 
-Accepted. Issue #597, after the owner's review comments on it. Builds on #593
+Accepted. Issue #597, after the owner's review comments on it. Its "Supported valuation
+contract" is partially amended by ADR-099 (Proposed, #736): an equity or an ETF
+with a multiplier of 1 is valued in its settlement currency. Builds on #593
 (the =instrument= core) and ADR-087 (the valuation contract), and replaces the
 package-level =instruments= map of the root engine.
 

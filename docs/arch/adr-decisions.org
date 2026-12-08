@@ -36,7 +36,7 @@ the MCP server, the Alpaca and Stooq providers, account activity, the strategy
 protocol and process manager, the public SDK surface, and similar) may name
 packages, commands or paths that exist only in the archive. Their reasoning still
 informs the design; where an ADR names a path, check the tree. ADR-004, ADR-078,
-ADR-086 to ADR-093 and ADR-095 to ADR-097 describe the live tree (ADR-090, ADR-091 and ADR-092 are
+ADR-086 to ADR-093, ADR-095 to ADR-097 and ADR-099 describe the live tree (ADR-090, ADR-091 and ADR-092 are
 Accepted; ADR-093 is Accepted). Whether an archived-code ADR is
 superseded when its code is ported is decided when it is ported.
 
@@ -223,6 +223,7 @@ the original decided, use full supersession instead.
 | 096 | Valuing a USD-base currency pair in a USD account from its own quotes (in adr-096-usd-base-pair-conversion.org) | Accepted (owner approval, #771); partial amendment of 087; extended to USDCHF and USDJPY by #775 (settings approved on #775: https://github.com/rustyeddy/trader/issues/775#issuecomment-7377114638) |
 | 097 | A long equity open with the strategy's quantity and no stop (in adr-097-stopless-equity-open.org) | Accepted (owner decision, discussion #742); implemented by #784; partially amends 093 |
 | 098 | Alpaca SIP daily equity bars (in adr-098-alpaca-sip-daily-bars.org) | Proposed (#793); extends 095 with a second trade source, a =feed= field, the =us-equity-overnight-v1= policy (verification open) and versioned publication of every trade-price series, rebuild from the pinned archived input; #799's equity-execution ADR is 099 |
+| 099 | Executing SPY on Stooq's daily trade bars (in adr-099-equity-execution-on-trade-bars.org) | Proposed (#736); partial amendment of 088 |
 
 ADR-065 partially amends public-boundary sub-decisions in ADR-002, 007, 008,
 015, 017, 019, 020, 022, 023, 031, 035, 036, 038, 039, 043, 058, and 062.
@@ -235,6 +236,10 @@ remaining decisions are unchanged.
 ADR-096 partially amends ADR-087: a pair whose base is the account currency is
 valued at its own quotes, where ADR-087 required the quote currency to be the
 account's. ADR-087's remaining decisions are unchanged.
+
+ADR-099 (Proposed) partially amends ADR-088: an equity or an ETF with a multiplier
+of 1 is valued in its settlement currency, and a market's entry buffer may be a
+fraction of its price. ADR-088's remaining decisions are unchanged.
 
 ADR-097 partially amends ADR-093: a long open of an equity or an ETF may carry the
 strategy's quantity and no stop, and is admitted on margin, the unit limits and

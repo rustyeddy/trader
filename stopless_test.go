@@ -20,8 +20,8 @@ import (
 var spyPrice = num.MustParsePrice("500")
 
 // withEquity is testMarkets with SPY, a cash equity (a margin rate of 1, ADR-095)
-// with a 0.01 tick. The catalog does not value equities yet (#736), so the test
-// builds it as a pair and then makes its instrument an equity.
+// with a 0.01 tick. The test builds it as a pair and then makes its instrument an
+// equity, so it has the test markets' unbounded entries.
 func withEquity(t *testing.T, kind instr.Kind) *catalog {
 	t.Helper()
 	spy := testInstrument("SPY")

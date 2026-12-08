@@ -31,7 +31,8 @@ type rawMarket struct {
 	step         num.Quantity
 	tradable     bool
 	rules        tradingRules
-	equityTicker string // when set, the instrument is this equity instead of a pair
+	equityTicker string           // when set, the instrument is this equity instead of a pair
+	other        instr.Instrument // when set, the instrument instead of a pair or an equity
 }
 
 func goodRaw(key string) rawMarket {
@@ -44,9 +45,12 @@ func (r rawMarket) config(t *testing.T) marketConfig {
 	t.Helper()
 	var ins instr.Instrument
 	var err error
-	if r.equityTicker != "" {
+	switch {
+	case !r.other.ID().IsZero():
+		ins = r.other
+	case r.equityTicker != "":
 		ins, err = instr.NewEquity("NASDAQ", r.equityTicker)
-	} else {
+	default:
 		ins, err = instr.NewCurrencyPair(num.MustParseCurrency(r.base), num.MustParseCurrency(r.quote))
 	}
 	require.NoError(t, err)
@@ -118,8 +122,11 @@ func TestNewCatalog_RejectsWhatIsInconsistent(t *testing.T) {
 	symbolClash := other
 	symbolClash.symbol = "EURUSD" // another entry's key
 
-	equity := goodRaw("AAPL")
-	equity.equityTicker = "AAPL"
+	future := goodRaw("ESZ6")
+	future.other = must1(instr.NewFuture("ES", time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)))
+
+	equityTimesTwo := goodRaw("AAPL")
+	equityTimesTwo.equityTicker, equityTimesTwo.multiplier = "AAPL", rt(2_000_000)
 
 	settlesElsewhere := good
 	settlesElsewhere.settle = "EUR"
@@ -147,7 +154,8 @@ func TestNewCatalog_RejectsWhatIsInconsistent(t *testing.T) {
 		{"one instrument under two keys", []marketConfig{good.config(t), sameIDOtherKey.config(t)}, errCatalog},
 		{"one key twice", []marketConfig{good.config(t), good.config(t)}, errCatalog},
 		{"a symbol claimed by two entries", []marketConfig{good.config(t), symbolClash.config(t)}, errCatalog},
-		{"an equity", []marketConfig{equity.config(t)}, errUnsupportedInstrument},
+		{"a future", []marketConfig{future.config(t)}, errUnsupportedInstrument},
+		{"an equity with a contract multiplier other than 1", []marketConfig{equityTimesTwo.config(t)}, errUnsupportedInstrument},
 		{"settlement is not the quote currency", []marketConfig{settlesElsewhere.config(t)}, errUnsupportedInstrument},
 		{"a contract multiplier other than 1", []marketConfig{timesTwo.config(t)}, errUnsupportedInstrument},
 		{"no margin rate", []marketConfig{noMargin.config(t)}, errCatalog},
@@ -687,5 +695,91 @@ func TestMarket_CheckOrderPrices_AtTheJPYTick(t *testing.T) {
 			require.ErrorIs(t, err, errInvalidOrder)
 			assert.Contains(t, err.Error(), "0.001")
 		})
+	}
+}
+
+// An equity or an ETF is valued in its settlement currency, with a multiplier of 1
+// (ADR-099): it has no base currency, so it is never converted, and an account in
+// another currency cannot value it.
+func TestNewCatalog_ValuesAnEquityOrAnETFInItsSettlementCurrency(t *testing.T) {
+	for _, ins := range []instr.Instrument{must1(instr.NewEquity("NASDAQ", "AAPL")), must1(instr.NewETF("ARCX", "SPY"))} {
+		t.Run(ins.Kind().String(), func(t *testing.T) {
+			r := goodRaw("X")
+			r.other = ins
+
+			c, err := newCatalog(r.config(t))
+
+			require.NoError(t, err)
+			m := c.byKey["X"]
+			assert.True(t, m.isEquity())
+			assert.Equal(t, usdCurrency, m.quote)
+			assert.Equal(t, num.Currency{}, m.base, "a share has no base currency")
+			assert.True(t, m.valuedIn(usdCurrency))
+			assert.False(t, m.converted(usdCurrency))
+			assert.False(t, m.valuedIn(num.MustParseCurrency("EUR")))
+		})
+	}
+	assert.False(t, testMarkets().byKey["EURUSD"].isEquity())
+}
+
+// An entry buffer rate (ADR-099) is in [0, 1); a market sets it or a price buffer,
+// not both, and cannot set it and bypass the bound.
+func TestNewCatalog_ChecksTheEntryBufferRate(t *testing.T) {
+	two := num.MustParsePrice("0.0002")
+	for _, tc := range []struct {
+		name      string
+		rate      string
+		buffer    *num.Price
+		unbounded bool
+		ok        bool
+	}{
+		{"two percent", "0.02", nil, false, true},
+		{"zero", "0", nil, false, true},
+		{"negative", "-0.01", nil, false, false},
+		{"one hundred percent", "1", nil, false, false},
+		{"with a price buffer", "0.02", &two, false, false},
+		{"with a bypass", "0.02", nil, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := goodRaw("EURUSD")
+			rate := num.MustParseRate(tc.rate)
+			r.rules.entryBufferRate, r.rules.entryBuffer, r.rules.unbounded = &rate, tc.buffer, tc.unbounded
+
+			_, err := newCatalog(r.config(t))
+
+			if tc.ok {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, errCatalog)
+		})
+	}
+}
+
+// A Stooq run's one market (ADR-095, ADR-099).
+func TestStooqCatalog_HoldsSPY(t *testing.T) {
+	c := must1(stooqCatalog())
+
+	assert.Equal(t, []string{"SPY"}, c.keys())
+	spy := c.byKey["SPY"]
+	assert.Equal(t, instr.ETFID("ARCX", "SPY"), spy.instrument.ID())
+	assert.Equal(t, num.MustParsePrice("0.00000001"), spy.tick, "adjusted prices are never rounded")
+	assert.Equal(t, oneUnit, spy.unitStep, "whole shares")
+	assert.Equal(t, oneUnit, spy.minUnits())
+	assert.Equal(t, rateOne, spy.rules.marginRate, "a cash account")
+	assert.Equal(t, usdCurrency, spy.quote)
+	assert.Nil(t, spy.rules.entryBuffer)
+	require.NotNil(t, spy.rules.entryBufferRate)
+	assert.Equal(t, num.MustParseRate("0.02"), *spy.rules.entryBufferRate)
+	assert.True(t, spy.listing.Tradable())
+	assert.Equal(t, []string{ReasonAdjustedPrices, ReasonNoQuotes, ReasonCostsNone}, c.researchOnly)
+	assert.Empty(t, testMarkets().researchOnly, "an FX run is not research-only by its markets")
+}
+
+// A Stooq run trades SPY; any other source the FX markets, as before.
+func TestCatalogFor_ChoosesTheMarketsByTheSource(t *testing.T) {
+	assert.Equal(t, []string{"SPY"}, must1(catalogFor("stooq")).keys())
+	for _, source := range []string{"", "oanda", "test"} {
+		assert.Equal(t, testMarkets().keys(), must1(catalogFor(source)).keys(), source)
 	}
 }

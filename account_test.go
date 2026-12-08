@@ -2211,3 +2211,75 @@ func TestAccount_ApplyFill_TheRiskAtTheBoundIsACeilingForUSDCHFAndUSDJPY(t *test
 		})
 	}
 }
+
+// spyOpen is a market open of SPY at 500 with a stop 1% away on its losing side.
+func spyOpen(d direction) *order {
+	stop := num.MustParsePrice("495")
+	if d == short {
+		stop = num.MustParsePrice("505")
+	}
+	return &order{Time: testStart, accountID: "a", instrument: "SPY", direction: d, action: open,
+		orderType: marketOrder, price: num.MustParsePrice("500"), stopLoss: stop}
+}
+
+// A share is never sold short (ADR-095): the open is a recorded rejection, a
+// trading outcome, not a strategy bug, so a strategy that trades both sides runs.
+func TestAccount_Size_RefusesAShortSaleOfAShare(t *testing.T) {
+	act := newAccount("a", usd(10000), must1(stooqCatalog()))
+	o := spyOpen(short)
+
+	err := act.size(o, noOthers())
+
+	require.ErrorIs(t, err, errShortSale)
+	assert.True(t, isRejection(err))
+	assert.Equal(t, stateRejected, o.state)
+	assert.True(t, o.units.IsZero())
+}
+
+// SPY's entry buffer is 2% of the sizing price (ADR-099): at 500 the bound is 510,
+// and 1% of 10,000 over the 5 stop distance plus the 10 buffer is 6 whole shares.
+func TestAccount_Size_AnEntryBufferRateBoundsTheEntryByItsPrice(t *testing.T) {
+	act := newAccount("a", usd(10000), must1(stooqCatalog()))
+	o := spyOpen(long)
+
+	require.NoError(t, act.size(o, noOthers()))
+
+	assert.Equal(t, num.MustParsePrice("10"), o.entryBuffer)
+	assert.Equal(t, num.MustParsePrice("510"), o.priceBound)
+	assert.Equal(t, qty(6), o.units)
+	assert.Equal(t, "risk", o.risk.bindingLimit)
+	assert.Equal(t, usd(30), o.risk.planned)
+	assert.Equal(t, usd(90), o.risk.atBound)
+}
+
+// The buffer of a price off the rate's grid is rounded up to the tick, so it only
+// widens the bound; a limit entry has none, as in any market.
+func TestEntryBound_ARateIsRoundedUpToTheTickAndALimitHasNone(t *testing.T) {
+	m := goodRaw("EURUSD")
+	rate := num.MustParseRate("0.0001")
+	m.rules.entryBufferRate, m.rules.unbounded = &rate, false
+	c := must1(newCatalog(m.config(t)))
+	o := &order{direction: long, orderType: marketOrder, price: num.MustParsePrice("1.23456")}
+
+	buffer, bound, bounded, err := entryBound(o, c.byKey["EURUSD"])
+
+	require.NoError(t, err)
+	assert.True(t, bounded)
+	assert.Equal(t, num.MustParsePrice("0.00013"), buffer, "0.000123456 rounds up to 0.00013")
+	assert.Equal(t, num.MustParsePrice("1.23469"), bound)
+
+	o.orderType = limitOrder
+	buffer, _, _, err = entryBound(o, c.byKey["EURUSD"])
+	require.NoError(t, err)
+	assert.True(t, buffer.IsZero())
+}
+
+// An account in another currency cannot value SPY, which settles in USD.
+func TestAccount_Size_SPYInAnAccountOfAnotherCurrencyIsRefused(t *testing.T) {
+	act := newAccount("a", num.MustParseMoney("10000", num.MustParseCurrency("EUR")), must1(stooqCatalog()))
+
+	err := act.size(spyOpen(long), noOthers())
+
+	require.ErrorIs(t, err, num.ErrCurrencyMismatch)
+	assert.False(t, isRejection(err), "a configuration error stops the run")
+}

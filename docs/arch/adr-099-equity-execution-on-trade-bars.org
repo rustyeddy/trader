@@ -1,0 +1,257 @@
+#+TITLE: ADR-099: Executing SPY on Stooq's daily trade bars
+#+STARTUP: overview indent
+
+* Status
+
+Proposed (#736). Every decision below that affects trading or risk is listed in
+"Owner decisions" and waits for the owner's approval; none is Accepted.
+
+It implements the engine rules of ADR-095 section 5 (Accepted) for Stooq SPY
+d1, and decides what that section left open: how a share is valued in the
+catalog, the entry buffer of a market whose prices are adjusted, and how a
+caller accepts a research-only run. It partially amends ADR-088's "Supported
+valuation contract", which valued currency pairs only. ADR-093, ADR-096 and
+ADR-097 are unchanged. Nothing about an FX run changes: its markets, settings,
+fills and the EMAX scenario checksum are as before.
+
+* Context
+
+ADR-095 accepted dividend-adjusted Stooq SPY daily bars for a first backtest, as
+an explicitly requested, research-only run, with these engine rules: SPY an ETF
+in USD with a multiplier of 1; =Trade= preserved and never relabelled =Mid=; a
+tick of 0.00000001; whole shares, at least one; a margin rate of 1; opening
+shorts rejected; the existing fill rules. It added SPY to the catalog only for
+Stooq runs. Four things were still undecided or missing:
+
+- =newMarket= refused any instrument that is not a currency pair, so SPY could
+  not be a market at all.
+- Every market or stop entry needs an entry buffer (#754), a fixed price
+  distance today. The Stooq prices are total-return adjusted: every earlier
+  price is scaled down by the dividends paid since, by a factor that changes
+  with every new snapshot. SPY's adjusted close runs from about 52 (March 2009) to
+  about 778 over 2005-2026. A fixed distance would admit a different share of entries in
+  each year and in each snapshot. ADR-095 also asks for no dollar thresholds.
+- ADR-095 requires a research-only run to be refused unless the request accepts
+  it, and the run to record its evidence class from its creation. Nothing did.
+- Nothing defined what the trade-only fill path means for a share: spread,
+  commission, market hours, sizing, currency.
+
+The engine already fills a bar without both quotes on its own series
+(=seriesFor=, #761): a trade bar trades on =Trade=, the journal says
+=price_basis: "trade"=, and no spread is recorded. That part needs no change.
+
+* Decision
+
+** 1. A share is valued in its settlement currency
+
+An =instr.KindEquity= or =instr.KindETF= catalog entry is supported when its
+multiplier is 1. Its prices and profit are in its listing's settlement currency
+(=market.quote=); it has no base currency, so it is never converted (ADR-096
+does not apply). An account in another currency cannot value it: sizing refuses
+the order with =num.ErrCurrencyMismatch=, a configuration error that stops the
+run. A future, a continuous series, an index, a multiplier other than 1, and a
+pair settling outside its quote currency are still refused
+(=errUnsupportedInstrument=).
+
+** 2. A Stooq run trades SPY alone
+
+The engine chooses a run's markets by its bars' source
+(=marketdata.Series.Source=, =catalogFor=): =stooq= gets =stooqCatalog=, any
+other source the FX markets as before. One run has one source; bars from two
+are refused. =stooqCatalog= holds one market:
+
+| Rule           | SPY                                                          |
+|----------------+--------------------------------------------------------------|
+| Instrument     | ETF =ARCX:SPY= (NYSE Arca), settling in USD, multiplier 1     |
+| Tick           | 0.00000001: no adjusted price is rounded                     |
+| Unit step, min | 1 share, 1 share; no maximum                                 |
+| Margin rate    | 1: a cash account, no leverage                               |
+| Entry buffer   | 2% of the sizing price (section 4)                           |
+| Short          | an opening short is rejected (section 6)                     |
+
+QQQ, which Stooq also serves, has no market: a QQQ run is refused as an unknown
+instrument. It needs its own review (its venue history, ADR-095's v2 amendment).
+
+** 3. Fills, stops and costs on trade bars
+
+- *Fill price.* Every order trades on =Trade=: there is no side to choose. A
+  market entry or a strategy close decided on a bar (at its =AvailableAt=, the
+  16:00 New York close) fills at the *next session's* trade open. A stop or a
+  target triggers on that session's trade range and fills at its level, or at the
+  open when the open is already through it (a gap). The broker's intrabar order
+  (entries, then stops, then targets) is unchanged. The journal says
+  =price_basis: "trade"= and records no spread. Fills are not rounded (the tick
+  is the prices' own scale).
+- *Adjusted prices are not executable prices.* An adjusted close is what the
+  vendor's arithmetic made of a historical price, not a price anyone traded at
+  on that day. The fills are therefore research numbers: share counts and
+  notionals are not historical, percentage moves are approximately right
+  (ADR-095 section 5).
+- *Costs.* No commission, no spread and no slippage are charged, and no
+  financing. Results are optimistic by those costs. The reason =costs-none= says
+  so in every such run.
+- *Dividends.* They are in the adjusted prices; none is credited.
+
+** 4. The entry buffer is a fraction of the price
+
+A market's trading rules may set =entryBufferRate= instead of =entryBuffer=: the
+buffer of a market or stop entry is its sizing price times the rate, rounded
+*up* to the tick, so rounding only widens the bound. A limit entry still has
+none. A market sets one or the other, a rate is in [0, 1), and a rate cannot be
+combined with a bypass of the bound. The bound, the sizing over stop distance
+plus buffer, and the rejection of a fill past the bound (=errPriceBound=) are
+those of #754, unchanged. The run settings record it as
+=entry_buffer_rate= on the instrument; =entry_policy= stays =price_bound=.
+
+SPY's rate is *2%*: the smallest whole percent that covers 99% of next-session
+opens of the Stooq SPY series on the side a long buys, measured on the canonical
+series of snapshot =sha256:54b64bba…= (2005-02-25 to 2026-09-10, 5,417
+close-to-next-open pairs; an open at or below its prior close counts as
+covered):
+
+| Rate  | 2005-2026 | 2011-2018 | 2025-2026 |
+|-------+-----------+-----------+-----------|
+| 0.5%  | 84.33%    | 87.17%    | 83.69%    |
+| 1%    | 95.40%    | 96.62%    | 95.74%    |
+| 1.5%  | 98.32%    | 98.96%    | 98.58%    |
+| *2%*  | *99.06%*  | 99.70%    | 99.05%    |
+| 3%    | 99.70%    | 99.95%    | 99.53%    |
+
+A rate is invariant to the adjustment: scaling every price by one factor scales
+the buffer with it, so the same entries are admitted whichever snapshot is used.
+The calibration uses the same years as the first run, as #775 did for FX; it is
+an execution setting, not a strategy parameter, and is not tuned to a result.
+
+Consequence for sizing: with a 1% risk per trade and a stop 1% away, an entry is
+sized over a 3% distance (1% + 2%), so a position is about a third of equity.
+
+** 5. Sizing and risk: Trader's, unchanged
+
+An open with a stop is sized by Trader as every other (ADR-093): 1% of equity at
+risk over the stop distance plus the buffer, capped by margin (a margin rate of
+1: never more than the margin available, so never leveraged), the order notional
+limit and the leverage caps, rounded down to whole shares, rejected below one
+share. The aggregate risk limit applies. A stopless long with the strategy's
+quantity is admitted on margin alone, as ADR-097 decided. A cash position cannot
+be margin-closed-out while it is held without borrowing: its margin level is at
+least 1, above the 0.5 closeout level.
+
+** 6. An opening short of a share is rejected
+
+There is no borrow, locate, borrow fee or dividend-on-short model (ADR-095). An
+open short of an equity or an ETF with a stop is a *recorded rejection*
+(=errShortSale=: "short sale of a share"), a trading outcome, not a strategy
+bug: a strategy that trades both sides, such as EMAX, runs long only, and every
+refused short is in the journal. (A stopless short was already an invalid order,
+ADR-097.)
+
+** 7. Market hours
+
+A bar exists only for a session of the US equity calendar (ADR-095 section 4):
+=Time= is 09:30 New York and =AvailableAt= the scheduled close (16:00, 13:00 on
+a listed early close, 15 minutes later before 2009-03-01). The strategy decides
+at =AvailableAt=; an order fills no earlier than the next session's open.
+Weekends, holidays and unscheduled closures have no bar, and nothing fills on
+them. Pre-market, after-hours and intraday prices are not modelled; a stop
+cannot fill overnight, only at the next open. The journal's =time= of an order
+is the opening time of the bar it was decided or filled on, as for FX.
+
+** 8. A research-only run is accepted explicitly and says so
+
+- A catalog built for adjusted trade data carries the reasons it is
+  research-only. =stooqCatalog= carries =adjusted-prices=, =no-quotes= and
+  =costs-none=. =trader.RunEvidence(source)= returns
+  ={"class": "research-only", "reasons": [...]}=, or nothing for an FX run, and
+  =trader.RunSettingsFor(source)= the settings of a run on that source's markets.
+  =trader.RunSettings()= keeps its signature and is an FX run's; as with #798,
+  both leave =Settings.Source= for =service.RunBacktest= to set.
+- =trader.RunOptions.ResearchOnly= accepts such a run; without it
+  =RunSeriesWith= refuses it with =trader.ErrResearchOnly= before anything is
+  traded. =service.BacktestRequest.ResearchOnly= and =trader backtest
+  --research-only= carry it; the service refuses an unaccepted request before a
+  run exists (no RunID, no directory).
+- =run.json= holds =evidence= from the run's creation, so a failed run keeps it,
+  and the summary (=result.evidence=, and the text summary's =evidence:= line)
+  repeats it. No caller sets or clears it. Accepting it on an FX run changes
+  nothing.
+- =run.json= also holds =data=: per instrument, the price basis, currency,
+  volume unit, adjustment, availability policy, calendar, snapshot fingerprint
+  and date, and the bar count and coverage, once the bars loaded, with the
+  warm-up's bar count and coverage. The warm-up must be of the same data as the
+  range (the same description, snapshot fingerprint included, and so any version
+  a later publication scheme adds to it): a snapshot published between the two
+  reads fails the run (=service.ErrDataChanged=), so a run never trades on one
+  snapshot after warming up on another.
+
+** 9. The first run's strategy
+
+The built-in EMAX, unchanged and with its fixed settings (EMAs of 2 and 4 bars,
+a stop 1% from the decision close, market entries, a 10,000 USD account): no
+parameter was chosen for SPY. Its stops are a percentage distance, as ADR-095
+asks. Its shorts are refused (section 6), so it trades long only. It is a
+capability check of the pipeline, not a strategy proposal. A buy-and-hold
+baseline needs a strategy client to run on Stooq, which waits for the protocol to
+accept a research-only run (#790).
+
+** Where no convention is defensible, the engine refuses
+
+- a QQQ or any other equity run (no market: =errUnknownInstrument=);
+- an account in a currency other than USD (=num.ErrCurrencyMismatch=);
+- a run mixing sources, or a Stooq run with an FX instrument;
+- an opening short of a share (a recorded rejection);
+- a run on Stooq bars that is not accepted as research-only (=ErrResearchOnly=);
+- an equity future or a multiplier other than 1 (=errUnsupportedInstrument=).
+
+* Consequences
+
+- SPY can be backtested on Stooq d1 through =trader backtest --source stooq
+  --research-only= and the service (=stooq= is in =backtestSources=, #798). A
+  strategy client can name =stooq= as its run's source (#798), but the protocol
+  has no way yet to accept a research-only run, so such a request is refused with
+  =trader.ErrResearchOnly= before a run exists; how a client accepts it is #790's.
+- Results are optimistic: no costs, no spread, entries and stops at adjusted
+  opens. Investor must not rank them with quote-data runs (ADR-095).
+- A third of equity per EMAX position, from the 2% buffer, so returns and
+  drawdowns are smaller than an all-in long would show.
+- The SPY market is not in an FX run's settings; FX settings, journals and the
+  EMAX checksum are unchanged.
+- A later source with SPY needs its own catalog entry and evidence reasons:
+  Alpaca's SIP daily bars (ADR-098, Proposed, #793, PR #796) and the Stooq/Alpaca
+  series of #789. Alpaca's bars are requested with =adjustment=split,dividend=
+  and recorded as =total-return=, the same basis as Stooq's, so they too are
+  =adjusted-prices= (and =no-quotes=); but they are rounded to the cent and
+  Alpaca's corporate-action record omits at least two SPY dividends that Stooq
+  applies, so a combined series must first pass #789's overlap validation at the
+  cutover, and its evidence names that series, not either source alone.
+
+* Alternatives considered
+
+- *A fixed price buffer for SPY.* Rejected: on adjusted prices it admits a
+  different share of entries per year and per snapshot, and is a dollar
+  threshold ADR-095 rules out.
+- *No bound (=unbounded=).* Rejected: it exists for the engine's tests; a run
+  would record =entry_policy: custom= and size with no room for the gap.
+- *A zero buffer.* 55% of next-session opens are above the prior close, so about
+  half of all long entries would be rejected.
+- *A long-only EMAX variant.* Rejected for this issue: it changes a strategy to
+  fit an instrument; the engine's short rule already makes it long only, and
+  records it.
+- *Refuse a short as an invalid order.* Rejected: it would stop any two-sided
+  strategy's run on SPY at its first short signal.
+- *Choose the markets by a run option rather than the bars' source.* Rejected:
+  a second, separately set name for the same fact, which could disagree with the
+  bars.
+
+* Owner decisions (requested)
+
+1. Equities and ETFs are valued in their settlement currency with a multiplier
+   of 1 (section 1).
+2. SPY's market for Stooq runs as tabled in section 2.
+3. Fills on trade bars at the trade price, next-session open for market orders,
+   gap-through stops at the open; no commission, spread, slippage or financing
+   (section 3).
+4. An entry buffer as a rate, and SPY's rate of 2% (section 4).
+5. Sizing as for every stopped open, on a cash account (section 5).
+6. A short of a share is a recorded rejection (section 6).
+7. The research-only acceptance and records (section 8).
+8. The built-in EMAX, unchanged, for the first SPY run (section 9).

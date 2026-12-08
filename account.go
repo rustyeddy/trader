@@ -342,6 +342,12 @@ func (act *account) size(o *order, reserved reservation) error {
 		if err := m.checkStopless(o); err != nil {
 			return fmt.Errorf("size %s: %w", o.action, err)
 		}
+		// No borrow, locate or dividend is modelled (ADR-095), so a share is never
+		// sold short. A trading outcome, not a strategy bug: a strategy that trades
+		// both sides runs, long only.
+		if o.direction == short && m.isEquity() {
+			return reject(o, o.Time, "%w: %s", errShortSale, m.key)
+		}
 	}
 
 	switch o.action {
@@ -365,16 +371,26 @@ func (act *account) size(o *order, reserved reservation) error {
 // entryBound is the buffer and price bound o is sized with in m. bounded is false
 // for a market that bypasses the bound. A limit entry cannot fill worse than its
 // price, so its buffer is zero whatever the market's is. A market or stop entry
-// of a market with no buffer is rejected.
+// of a market with no buffer is rejected. A market with a buffer rate (ADR-099)
+// buffers o by its price times the rate, rounded up to the tick.
 func entryBound(o *order, m *market) (buffer, bound num.Price, bounded bool, err error) {
 	if m.rules.unbounded {
 		return num.Price{}, num.Price{}, false, nil
 	}
 	if o.orderType != limitOrder {
-		if m.rules.entryBuffer == nil {
+		switch {
+		case m.rules.entryBuffer != nil:
+			buffer = *m.rules.entryBuffer
+		case m.rules.entryBufferRate != nil:
+			if buffer, err = o.price.MulRate(*m.rules.entryBufferRate); err == nil {
+				buffer, err = buffer.RoundUp(m.tick)
+			}
+			if err != nil {
+				return num.Price{}, num.Price{}, false, fmt.Errorf("entry buffer of %s: %w", m.key, err)
+			}
+		default:
 			return num.Price{}, num.Price{}, false, reject(o, o.Time, "%w: %s", errNoEntryBuffer, m.key)
 		}
-		buffer = *m.rules.entryBuffer
 	}
 	if o.direction == long {
 		bound, err = o.price.Add(buffer)

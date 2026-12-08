@@ -67,6 +67,13 @@ type Record struct {
 	// Settings are the risk and account settings the run is sized and admitted under,
 	// the engine's, copied as they came to Start: every run has them, however it ends.
 	Settings any `json:"settings,omitempty"`
+	// Evidence, the engine's, says what the run's result is evidence of when that is
+	// limited (a research-only run, ADR-095). Like Settings it is there from Start.
+	Evidence any `json:"evidence,omitempty"`
+	// Data describes the bars the run loaded, from their files (the snapshot,
+	// adjustment and calendar of a trade-price series, ADR-095), once they are
+	// loaded (SetData). Absent for quote data and for a run that loaded nothing.
+	Data any `json:"data,omitempty"`
 
 	// Status is Running from the start, so a crash leaves a run that says so, and
 	// then Completed, Failed or Cancelled. Error says why for the last two.
@@ -144,6 +151,10 @@ func Start(root string, rec Record) (*Run, error) {
 	}
 	return r, nil
 }
+
+// SetData records what the run's bars were (Record.Data). It is written to
+// run.json with the outcome, by Finish.
+func (r *Run) SetData(data any) { r.rec.Data = data }
 
 // Dir is the run's directory.
 func (r *Run) Dir() string { return r.dir }

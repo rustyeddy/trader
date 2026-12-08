@@ -233,8 +233,10 @@ account and broker (`replay.go`, `backtest.go`):
   the broker's exits included, is written as it happens. `service.RunBacktest` is the
   application service that joins the two and journals every run: it makes the RunID
   and the run directory (`internal/results`, the one package that opens those files),
-  records `trader.RunSettings` (read from a broker and account built as the run builds
-  its own), with the source it resolved as `settings.source`, in `run.json`,
+  records `trader.RunSettingsFor` of the source it resolved (read from a broker and
+  account built as the run builds its own; `trader.RunSettings()` is an FX run's), with
+  that source as `settings.source`, and `trader.RunEvidence` of a research-only run
+  (ADR-099), in `run.json`,
   then `LoadSeries` (the market-data service's policy for missing, bad and stale
   months), then `RunSeriesWith`, then finalizes `run.json`; `trader backtest` only
   parses flags and prints. `RunOptions.Remote` swaps the built-in strategy
@@ -267,7 +269,11 @@ account and broker (`replay.go`, `backtest.go`):
   bars of the UTC month before `From` when they can be loaded: it uses the loader
   and the run's `AllowBad`, treats a missing month as simply absent, and runs an
   instrument without warm-up (logged) when its earlier months are stale or bad.
-  Only the traded range is strict. A remote strategy is a `warmer` too: each
+  Only the traded range is strict. The range and the warm-up are two loads, so a
+  warm-up whose data description (`SeriesData`, snapshot fingerprint included)
+  differs from the range's fails the run with `ErrDataChanged`: data published
+  between the reads never mix into one run. `run.json`'s `data` records the warm-up
+  bars too. A remote strategy is a `warmer` too: each
   warm-up group is sent over the same connection as `{"bars":..., "events":[],
   "warmup":true}` (`Client.Warm`), the client's `strategy.WithWarmup` function learns
   from it, and it answers with no orders; an order in that answer fails the run.

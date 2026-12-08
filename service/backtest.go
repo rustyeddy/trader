@@ -31,7 +31,8 @@ var runIDs = id.NewGenerator(clock.Clock, id.Random{})
 // is missing or has bad records fails the run, and a stale month always does.
 type BacktestRequest struct {
 	// Source is the provider the bars come from, one of backtestSources (empty
-	// means SourceOANDA).
+	// means SourceOANDA). A SourceStooq run (SPY d1 trade bars) is research-only
+	// (ADR-095, ADR-099): it runs only when ResearchOnly accepts that.
 	Source      string
 	Instruments []string
 	// Interval is the lower-case token, h1 or d1: one interval per run.
@@ -39,6 +40,10 @@ type BacktestRequest struct {
 	From, To     time.Time
 	AllowBad     bool
 	AllowMissing bool
+	// ResearchOnly accepts a run whose result can only be research-only
+	// (trader.RunEvidence): a Stooq run. Without it such a request is refused
+	// before a run exists, with trader.ErrResearchOnly.
+	ResearchOnly bool
 
 	// Remote, when not nil, is a strategy client connected to Trader that asked for
 	// this run and trades it instead of the built-in EMAX (see
@@ -79,13 +84,17 @@ type BacktestRun struct {
 // first, is the engine's.
 //
 // Every run is journaled. A run exists from the moment the request is well formed
-// enough to describe (the source is supported and there is a results root): it gets
+// enough to describe (the source is supported, a research-only run is accepted as
+// such, and there is a results root): it gets
 // a RunID and a directory under req.ResultsRoot with run.json (which holds the
 // engine's settings from the start), events.jsonl and
 // account.jsonl, and it ends there with a status, completed, failed or cancelled, whatever happened
 // after: bars that cannot be loaded, a request the engine refuses, a cancellation.
-// Only an unsupported source, a missing results root or a directory that cannot be
-// made stop it before a run exists, since there is then nowhere to record it.
+// Only an unsupported source, an unaccepted research-only run, a missing results
+// root or a directory that cannot be made stop it before a run exists, since there
+// is then nowhere to record it. run.json also holds the engine's evidence class of
+// a research-only run from the start, and what the loaded bars were (RunData) once
+// they loaded.
 //
 // A request that cannot be run, or an instrument that cannot be loaded as asked,
 // is an error that names the source, instrument, interval and range (and, for a
@@ -100,11 +109,22 @@ func RunBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest) (*B
 	if err != nil {
 		return nil, fmt.Errorf("backtest: %w", err)
 	}
+	if _, err := readableSource(source, req.Instruments, req.Interval); err != nil {
+		return nil, fmt.Errorf("backtest: %w", err)
+	}
+	evidence, err := trader.RunEvidence(source)
+	if err != nil {
+		return nil, fmt.Errorf("backtest: %w", err)
+	}
+	if evidence != nil && !req.ResearchOnly {
+		return nil, fmt.Errorf("backtest: %w: a %s run is %s (%s); accept it as such to run it",
+			trader.ErrResearchOnly, source, evidence.Class, strings.Join(evidence.Reasons, ", "))
+	}
 	runID, err := runIDs.RunID()
 	if err != nil {
 		return nil, fmt.Errorf("backtest: run id: %w", err)
 	}
-	settings, err := trader.RunSettings()
+	settings, err := trader.RunSettingsFor(source)
 	if err != nil {
 		return nil, fmt.Errorf("backtest: settings: %w", err)
 	}
@@ -113,6 +133,9 @@ func RunBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest) (*B
 		RunID: runID, Kind: "backtest", Source: source, Interval: req.Interval,
 		Instruments: req.Instruments, From: req.From.UTC(), To: req.To.UTC(), StartedAt: clock.Clock(),
 		Settings: settings,
+	}
+	if evidence != nil { // a nil *Evidence in the interface would be written as null
+		rec.Evidence = evidence
 	}
 	rec.Strategy.Name, rec.Strategy.Transport = trader.StrategyEMAX, "in-process"
 	if req.Remote != nil {
@@ -128,7 +151,11 @@ func RunBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest) (*B
 		err = req.OnStart(runID.String())
 	}
 	if err == nil {
-		res, err = runBacktest(ctx, log, req, source, run.Journal(), run.AccountJournal())
+		var data []RunData
+		res, data, err = runBacktest(ctx, log, req, source, run.Journal(), run.AccountJournal())
+		if len(data) > 0 {
+			run.SetData(data)
+		}
 	}
 	var summary any
 	if res != nil {
@@ -143,9 +170,10 @@ func RunBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest) (*B
 }
 
 // backtestSources are the sources a backtest can trade, in the order an error
-// lists them: those whose canonical bars the engine has markets for. This is the
+// lists them: those whose canonical bars the engine has markets for (a Stooq run is
+// research-only, ADR-099). This is the
 // one place a source is enabled for `trader backtest` and the strategy protocol.
-var backtestSources = []string{SourceOANDA}
+var backtestSources = []string{SourceOANDA, SourceStooq}
 
 // backtestSource is the source a backtest of source trades (empty means
 // SourceOANDA), or why it cannot: a source not in backtestSources.
@@ -159,8 +187,56 @@ func backtestSource(source string) (string, error) {
 	return source, nil
 }
 
-// runBacktest loads and replays, writing the engine's journal to journal.
-func runBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest, source string, journal, account io.Writer) (*trader.Result, error) {
+// RunData is what one instrument's bars in a run were, from their files: the data
+// object of run.json (ADR-095). Only a trade-price series (a Stooq one) has it.
+type RunData struct {
+	Instrument string `json:"instrument"`
+	SeriesData
+	// Bars counts the loaded bars of the range, warm-up not included; FirstBar and
+	// LastBar are when the first and last of them open.
+	Bars     int       `json:"bars"`
+	FirstBar time.Time `json:"first_bar"`
+	LastBar  time.Time `json:"last_bar"`
+	// WarmupBars counts the warm-up bars the strategy was prefilled with (zero when
+	// there were none); WarmupFirstBar and WarmupLastBar are when the first and last
+	// of them open. They are of the same data as the range (warmupBars).
+	WarmupBars     int        `json:"warmup_bars"`
+	WarmupFirstBar *time.Time `json:"warmup_first_bar,omitempty"`
+	WarmupLastBar  *time.Time `json:"warmup_last_bar,omitempty"`
+}
+
+// runData is the RunData of every loaded series that describes its data.
+func runData(loaded []SeriesResult) []RunData {
+	var data []RunData
+	for _, r := range loaded {
+		if d := seriesData(r.Data); d != nil {
+			data = append(data, RunData{Instrument: r.Instrument, SeriesData: *d, Bars: len(r.Series.Bars),
+				FirstBar: r.FirstBar.UTC(), LastBar: r.LastBar.UTC()})
+		}
+	}
+	return data
+}
+
+// withWarmup adds to data the warm-up bars of each instrument.
+func withWarmup(data []RunData, warm map[string][]marketdata.Bar) {
+	for i := range data {
+		w := warm[data[i].Instrument]
+		if len(w) == 0 {
+			continue
+		}
+		first, last := w[0].Time.UTC(), w[len(w)-1].Time.UTC()
+		data[i].WarmupBars, data[i].WarmupFirstBar, data[i].WarmupLastBar = len(w), &first, &last
+	}
+}
+
+// betweenLoads, when not nil, runs after the range is loaded and before the
+// warm-up is: a test publishes new data there.
+var betweenLoads func()
+
+// runBacktest loads and replays, writing the engine's journal to journal. It
+// returns what the loaded bars were (runData) whenever they loaded, also when the
+// replay then fails.
+func runBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest, source string, journal, account io.Writer) (*trader.Result, []RunData, error) {
 	what := fmt.Sprintf("%s %s %s [%s, %s)", source, strings.Join(req.Instruments, ","), req.Interval,
 		req.From.UTC().Format(time.RFC3339), req.To.UTC().Format(time.RFC3339))
 
@@ -174,22 +250,27 @@ func runBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest, sou
 			}
 		}
 		if len(causes) == 0 {
-			return nil, fmt.Errorf("backtest %s: %w", what, err)
+			return nil, nil, fmt.Errorf("backtest %s: %w", what, err)
 		}
-		return nil, fmt.Errorf("backtest %s: %w: %w", what, err, errors.Join(causes...))
+		return nil, nil, fmt.Errorf("backtest %s: %w: %w", what, err, errors.Join(causes...))
 	}
+	data := runData(results)
 
 	bars := 0
 	for _, r := range results {
 		bars += len(r.Series.Bars)
 	}
 	if bars == 0 {
-		return nil, fmt.Errorf("backtest %s: no bars in the range", what)
+		return nil, data, fmt.Errorf("backtest %s: no bars in the range", what)
 	}
-	warm, err := warmupBars(ctx, log, req, source)
+	if betweenLoads != nil {
+		betweenLoads()
+	}
+	warm, err := warmupBars(ctx, log, req, source, results)
 	if err != nil {
-		return nil, err
+		return nil, data, fmt.Errorf("backtest %s: %w", what, err)
 	}
+	withWarmup(data, warm)
 	series := make([]marketdata.Series, 0, len(results))
 	for _, r := range results {
 		s := r.Series
@@ -198,11 +279,34 @@ func runBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest, sou
 		}
 		series = append(series, s)
 	}
-	res, err := trader.RunSeriesWith(ctx, trader.RunOptions{Journal: journal, Account: account, Remote: req.Remote}, what, req.From, series...)
+	res, err := trader.RunSeriesWith(ctx, trader.RunOptions{Journal: journal, Account: account, Remote: req.Remote,
+		ResearchOnly: req.ResearchOnly}, what, req.From, series...)
 	if err != nil {
-		return nil, fmt.Errorf("backtest %s: %w", what, err)
+		return nil, data, fmt.Errorf("backtest %s: %w", what, err)
 	}
-	return res, nil
+	return res, data, nil
+}
+
+// ErrDataChanged reports a run whose warm-up was read from other data than its
+// range: the data were published again between the two reads. Running it again
+// reads one publication for both.
+var ErrDataChanged = errors.New("the data changed while the run loaded them")
+
+// sameData reports whether two loads read the same data: both quote data (nil),
+// or trade data with the same description, snapshot fingerprint included.
+func sameData(a, b *SeriesData) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// describeData names the data a load read, for an error.
+func describeData(d *SeriesData) string {
+	if d == nil {
+		return "quote data"
+	}
+	return fmt.Sprintf("snapshot %s as of %s", d.SnapshotFingerprint, d.SnapshotAsOf)
 }
 
 // warmupLookback is how far before From the warm-up looks for bars.
@@ -215,9 +319,15 @@ const warmupLookback = 1 // months
 // Warm-up is best effort, "when it is available". It uses the same loader and the
 // same policy as the run, except that a missing month is simply not there; an
 // instrument whose earlier months cannot be loaded (stale, or bad when bad is not
-// allowed) is run without a warm-up, and the log says so. Only cancellation is an
-// error.
-func warmupBars(ctx context.Context, log *slog.Logger, req BacktestRequest, source string) (map[string][]marketdata.Bar, error) {
+// allowed) is run without a warm-up, and the log says so.
+//
+// The range and the warm-up are two loads, so the data can be published again
+// between them (a new Stooq snapshot, or a new version of it). A warm-up is used
+// only when its data are the range's (sameData: the same description, snapshot
+// fingerprint included); otherwise the run fails with ErrDataChanged, since its
+// warm-up would be of data run.json does not name and could not be replayed.
+// Only that and cancellation are errors.
+func warmupBars(ctx context.Context, log *slog.Logger, req BacktestRequest, source string, loaded []SeriesResult) (map[string][]marketdata.Bar, error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
@@ -229,11 +339,19 @@ func warmupBars(ctx context.Context, log *slog.Logger, req BacktestRequest, sour
 	if err != nil && !errors.Is(err, ErrNotLoadable) {
 		return nil, err
 	}
+	ranged := make(map[string]*DataInfo, len(loaded))
+	for _, r := range loaded {
+		ranged[r.Instrument] = r.Data
+	}
 	warm := make(map[string][]marketdata.Bar, len(results))
 	for _, r := range results {
 		if r.Err != nil {
 			log.Warn("no warm-up: the months before the range cannot be loaded", "symbol", r.Instrument, "error", r.Err)
 			continue
+		}
+		if len(r.Series.Bars) > 0 && !sameData(seriesData(r.Data), seriesData(ranged[r.Instrument])) {
+			return nil, fmt.Errorf("%w: %s warm-up is %s, the range %s", ErrDataChanged, r.Instrument,
+				describeData(seriesData(r.Data)), describeData(seriesData(ranged[r.Instrument])))
 		}
 		warm[r.Instrument] = r.Series.Bars
 		log.Info("warm-up bars", "symbol", r.Instrument, "bars", len(r.Series.Bars))

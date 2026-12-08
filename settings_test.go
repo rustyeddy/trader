@@ -210,3 +210,32 @@ func TestSettings_APreConversionRecordRoundTrips(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, legacy, string(got))
 }
+
+// A Stooq run records SPY's limits and is research-only; an FX run records
+// neither SPY nor any evidence.
+func TestRunSettingsForAndEvidence_OfAStooqRun(t *testing.T) {
+	settings, err := RunSettingsFor("stooq")
+	require.NoError(t, err)
+	assert.Empty(t, settings.Source, "the source is the caller's to set")
+	got, err := json.Marshal(settings.Instruments)
+	require.NoError(t, err)
+	assert.JSONEq(t, `[{"instrument": "SPY", "margin_rate": "1", "min_units": "1", "unit_step": "1",
+		"entry_buffer_rate": "0.02", "quote_currency": "USD", "conversion": "none"}]`, string(got))
+	assert.Equal(t, EntryPolicyPriceBound, settings.EntryPolicy)
+
+	evidence, err := RunEvidence("stooq")
+	require.NoError(t, err)
+	assert.Equal(t, &Evidence{Class: "research-only", Reasons: []string{"adjusted-prices", "no-quotes", "costs-none"}}, evidence)
+
+	for _, source := range []string{"", "oanda"} {
+		evidence, err := RunEvidence(source)
+		require.NoError(t, err)
+		assert.Nil(t, evidence, source)
+		fx, err := RunSettingsFor(source)
+		require.NoError(t, err)
+		assert.Len(t, fx.Instruments, 7, "no SPY in an FX run's settings")
+		plain, err := RunSettings()
+		require.NoError(t, err)
+		assert.Equal(t, plain, fx, "RunSettings is an FX run's")
+	}
+}
