@@ -3,8 +3,10 @@
 
 * Status
 
-Proposed (#736). Every decision below that affects trading or risk is listed in
-"Owner decisions" and waits for the owner's approval; none is Accepted.
+Accepted (owner approval, 2026-12-08, of every decision in "Owner decisions",
+section 8a included; the evidence reason for trade-only bars is =no-bid-or-ask=,
+renamed from =no-quotes= by owner decision on #800). Implemented by #736 (PR
+#799) and #790 (PR #800).
 
 It implements the engine rules of ADR-095 section 5 (Accepted) for Stooq SPY
 d1, and decides what that section left open: how a share is valued in the
@@ -188,7 +190,7 @@ is the opening time of the bar it was decided or filled on, as for FX.
 
 ** 8a. A strategy client accepts a research-only run in its request (#790)
 
-Proposed with the rest of this ADR, for the owner's approval.
+Accepted with the rest of this ADR (owner decision 9).
 
 - *The field.* =strategy.RunRequest= has =research_only= (=omitempty=): =true=
   accepts that the run's result may be research-only. It is the CLI's
@@ -300,7 +302,7 @@ research-only in its request (section 8a, #790).
   it).* Rejected: ADR-095 asks for an explicit acceptance, and a client could
   then run research-only evidence without saying so.
 
-* Owner decisions (requested)
+* Owner decisions (approved 2026-12-08)
 
 1. Equities and ETFs are valued in their settlement currency with a multiplier
    of 1 (section 1).

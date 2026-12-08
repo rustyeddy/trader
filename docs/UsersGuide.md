@@ -531,7 +531,7 @@ trader backtest --data-root /srv/data --source stooq --instrument SPY \
     --from 2011-03-01 --to 2026-09-01 --research-only
 ```
 
-`--source stooq` backtests Stooq's SPY daily trade bars (ADR-095, ADR-099 *Proposed*).
+`--source stooq` backtests Stooq's SPY daily trade bars (ADR-095, ADR-099).
 `--instrument` is required, `--interval` defaults to `d1` and the config file's
 instruments and interval are not used. The run is **research-only**, and is refused
 unless `--research-only` (or a strategy client's `"research_only": true`) accepts it:
