@@ -1,12 +1,13 @@
 # Market-data REST API
 
-A read-only HTTP API over Trader's canonical historical bars (#680) and its corpus
+An HTTP API over Trader's canonical historical bars (#680) and its corpus
 manifest (#806), for programs
 such as `investor` that need the data without reading Trader's files, importing its
 packages or talking to a provider. It is a transport only: the same
 `service.ReadBars` the rest of Trader uses reads the canonical files, and nothing is
-fetched from a provider when you call it. Getting new history into Trader stays a
-separate, explicit workflow (`trader data download`, then `build`).
+fetched from a provider when you read bars. Getting new history into Trader is the
+enrolled series' refresh ([below](#enrolled-series-and-refresh), ADR-101), or `trader
+data download` and `build` by hand.
 
 ```sh
 trader serve                                  # listens on 127.0.0.1:8080
@@ -240,6 +241,26 @@ The manifest audits every dataset, so it is not instant: about 25 seconds for a 
 root of some fifty OANDA `h1` and `d1` series from 2005. It therefore has its own
 deadline, `trader serve --manifest-timeout` (default 5 minutes), apart from the bars'
 `--request-timeout` (default 30 seconds); past it the response is `504 timeout`.
+## Enrolled series and refresh
+
+The server also keeps the enrolled-series store and starts refreshes (ADR-101), as
+`trader data enroll`, `withdraw` and `refresh` do. These endpoints change the data root.
+
+| Method and path | Body | Answer |
+|---|---|---|
+| `POST /v1/marketdata/enrollments` | `{"source", "instrument", "interval", "from"}` | `201` (enrolled or reactivated) or `200` (already active from that start): `{"enrollment": {...}, "changed": true}` |
+| `POST /v1/marketdata/enrollments/withdraw` | `{"source", "instrument", "interval"}` | `200`: the entry, now `inactive`. Nothing is deleted |
+| `POST /v1/marketdata/refresh` | none | `202`: `{"job_id", "state": "running", "plan": {"as_of", "items": [...]}}`, once the download plan is known |
+| `GET /v1/marketdata/refresh/<job_id>` | none | `200`: the job: `state` (`running`, `done`, `failed`), `started`, `ended`, `plan`, `results` and `error` |
+
+Bodies are JSON and strict: an unknown field is `400`. A plan item is a series with its
+`action` (`download`, `none`, `skip`), `state`, `last_bar`, `expected`, the window
+`from` and `to`, and a `reason` when skipped. A result is a series with its `record`:
+`started`, `ended`, `result` (`ok`, `failed`, `skipped`), `error`, `last_bar` and
+`state`. Only one refresh runs at a time: a second `POST` while one runs, here or in
+another process (the nightly timer), is `409` with the running job's id when it is this
+server's. The server remembers its last twenty jobs; each series' last attempt is also
+recorded in the store.
 
 ## Errors
 
@@ -253,7 +274,10 @@ Every error is `{"error": {"code": "...", "message": "..."}}`, and `no_data` and
 | 400 | `invalid_cursor` | a cursor this API did not issue, or one that belongs to a different query |
 | 401 | `unauthorized` | a token is required and missing or wrong |
 | 404 | `no_data` / `not_found` | no canonical file exists for any month of the range; or no such endpoint |
-| 405 | `method_not_allowed` | anything but `GET` |
+| 404 | `not_enrolled` | withdraw of a series that is not enrolled |
+| 405 | `method_not_allowed` | a method the endpoint does not take (bars take only `GET`) |
+| 409 | `refresh_running` | a refresh is already running |
+| 422 | `unsupported` | enroll of a series no source supplies |
 | 422 | `incomplete` | `partial=false` and the range is not complete |
 | 422 | `mixed_series` | months of the range come from different snapshots or descriptions; rebuild the series |
 | 499 | `cancelled` | the request was cancelled |
@@ -266,8 +290,10 @@ The server is local-only by default: it listens on `127.0.0.1:8080`. Listening o
 other address is refused unless `TRADER_API_TOKEN` is set in the environment; then every
 request, including a 404, must carry `Authorization: Bearer <token>` (compared in
 constant time; the token is never logged or returned). There is no TLS: put the server
-behind a TLS-terminating proxy before it leaves the machine. It is read-only and holds no
-provider credentials. Set the data root with `--data-root`, `TRADER_DATA_ROOT` or
+behind a TLS-terminating proxy before it leaves the machine. The bars endpoint is read-only. The
+enrollment and refresh endpoints change the data root, and a refresh needs the provider
+credentials in the server's environment (`TRADER_OANDA_TOKEN`, the Alpaca keys), as `trader
+data refresh` does. Set the data root with `--data-root`, `TRADER_DATA_ROOT` or
 `marketdata.root` in the config file (see the user guide's Configuration). `Ctrl-C` stops it after the requests in flight.
 
 ## Examples

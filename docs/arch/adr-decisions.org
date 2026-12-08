@@ -225,6 +225,7 @@ the original decided, use full supersession instead.
 | 098 | Alpaca SIP daily equity bars (in adr-098-alpaca-sip-daily-bars.org) | Proposed (#793); extends 095 with a second trade source, a =feed= field, the =us-equity-overnight-v1= policy (verification open) and versioned publication of every trade-price series, rebuild from the pinned archived input; #799's equity-execution ADR is 099 |
 | 099 | Executing SPY on Stooq's daily trade bars (in adr-099-equity-execution-on-trade-bars.org) | Accepted (owner approval, 2026-12-08; #736, #790); partial amendment of 088; section 8a (#790): a strategy client accepts a research-only run with =research_only= |
 | 100 | A trade-price series composed from two providers at a verified cutover (in adr-100-composed-trade-series.org) | Accepted for SPY daily research (owner approval, 2026-12-08; #789); partial amendment of 095 ("nothing splices sources"): the =composite= source, SPY d1 from Stooq before 2022-07-05 (rebased) and Alpaca SIP from it |
+| 101 | The enrolled-series store and the nightly refresh (in adr-101-enrolled-series-and-refresh.org) | Proposed (#805): =<data root>/enrolled.yml= as Trader state; withdraw deletes nothing; refresh from each watermark, one at a time, with a download plan; REST jobs; one nightly systemd timer |
 
 ADR-065 partially amends public-boundary sub-decisions in ADR-002, 007, 008,
 015, 017, 019, 020, 022, 023, 031, 035, 036, 038, 039, 043, 058, and 062.

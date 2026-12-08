@@ -66,7 +66,7 @@ func TestRefresh_BackfillsANewSeriesFromItsStartAndRecordsTheAttempt(t *testing.
 	f := &dlFetcher{series: dlHourly(utc(2024, 1, 2, 0), 36)} // through 2024-01-03 11:00
 
 	var plan RefreshPlan
-	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), refreshNow, func(p RefreshPlan) { plan = p }, nil)
+	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", refreshNow, func(p RefreshPlan) { plan = p }, nil)
 	require.NoError(t, err)
 
 	require.Len(t, plan.Items, 1)
@@ -94,7 +94,7 @@ func TestRefresh_FetchesFromTheWatermarkAndLeavesACurrentSeriesAlone(t *testing.
 	storetest.Root(t)
 	enroll(t, refreshEURUSD, "2024-01-02")
 	f := &dlFetcher{series: dlHourly(utc(2024, 1, 2, 0), 30)} // through 2024-01-03 05:00
-	_, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), refreshNow, nil, nil)
+	_, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", refreshNow, nil, nil)
 	require.NoError(t, err)
 
 	plan, err := PlanRefresh(context.Background(), refreshNow)
@@ -106,14 +106,14 @@ func TestRefresh_FetchesFromTheWatermarkAndLeavesACurrentSeriesAlone(t *testing.
 
 	f.series = dlHourly(utc(2024, 1, 2, 0), 36)
 	f.reqs = nil
-	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), refreshNow, nil, nil)
+	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", refreshNow, nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, utc(2024, 1, 3, 11), report.Results[0].Record.LastBar)
 	require.NotEmpty(t, f.reqs)
 	assert.False(t, f.reqs[0].From.Before(utc(2024, 1, 3, 5)), "nothing before the watermark is fetched again")
 
 	f.reqs = nil
-	report, err = refreshEnrolled(context.Background(), nil, oandaOnly(f), refreshNow, nil, nil)
+	report, err = refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", refreshNow, nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, ActionNone, report.Results[0].Action)
 	assert.Equal(t, RefreshOK, report.Results[0].Record.Result)
@@ -124,18 +124,18 @@ func TestRefresh_AFailureKeepsTheLastSnapshotAndTheOthersGoOn(t *testing.T) {
 	storetest.Root(t)
 	enroll(t, refreshEURUSD, "2024-01-02")
 	f := &dlFetcher{series: dlHourly(utc(2024, 1, 2, 0), 30)}
-	_, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), refreshNow, nil, nil)
+	_, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", refreshNow, nil, nil)
 	require.NoError(t, err)
 
 	enroll(t, SeriesKey{Source: SourceStooq, Instrument: "SPY", Interval: "d1"}, "2011-01-01")
 	f.err = errors.New("provider down")
-	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), refreshNow, nil, nil)
+	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", refreshNow, nil, nil)
 	require.ErrorIs(t, err, ErrSeriesRefreshFailed)
 	require.Len(t, report.Results, 2)
 
 	got := map[string]RefreshRecord{}
 	for _, r := range report.Results {
-		got[r.SeriesKey.String()] = r.Record
+		got[r.String()] = r.Record
 	}
 	oa := got[refreshEURUSD.String()]
 	assert.Equal(t, RefreshFailed, oa.Result)
@@ -148,7 +148,7 @@ func TestRefresh_AFailureKeepsTheLastSnapshotAndTheOthersGoOn(t *testing.T) {
 func TestRefresh_AMissingCredentialFailsOnlyItsSeries(t *testing.T) {
 	storetest.Root(t)
 	enroll(t, SeriesKey{Source: SourceComposite, Instrument: "SPY", Interval: "d1"}, "2011-03-01")
-	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(nil), refreshNow, nil, nil)
+	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(nil), "test", refreshNow, nil, nil)
 	require.ErrorIs(t, err, ErrSeriesRefreshFailed)
 	require.Len(t, report.Results, 1)
 	assert.Equal(t, RefreshFailed, report.Results[0].Record.Result)
@@ -170,20 +170,20 @@ func TestRefresh_OneAtATimeAndAStaleLockIsTakenOver(t *testing.T) {
 	root := storetest.Root(t)
 	enroll(t, refreshEURUSD, "2024-01-02")
 	lockAt := func(started time.Time) {
-		data, err := json.Marshal(refreshLock{PID: 42, Host: "elsewhere", Started: started})
+		data, err := json.Marshal(mdservice.RefreshLock{Owner: "pid 42 on elsewhere", Started: started})
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(filepath.Join(root, layout.RefreshLockPath), data, 0o644))
 	}
 	f := &dlFetcher{series: dlHourly(utc(2024, 1, 2, 0), 36)}
 
 	lockAt(refreshNow.Add(-time.Hour))
-	_, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), refreshNow, nil, nil)
+	_, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", refreshNow, nil, nil)
 	require.ErrorIs(t, err, ErrRefreshRunning)
 	assert.Contains(t, err.Error(), "pid 42 on elsewhere")
 	assert.Empty(t, f.reqs)
 
 	lockAt(refreshNow.Add(-staleRefreshLock - time.Minute))
-	_, err = refreshEnrolled(context.Background(), nil, oandaOnly(f), refreshNow, nil, nil)
+	_, err = refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", refreshNow, nil, nil)
 	require.NoError(t, err, "a lock left by a crash is taken over")
 	_, err = os.Stat(filepath.Join(root, layout.RefreshLockPath))
 	assert.ErrorIs(t, err, os.ErrNotExist)

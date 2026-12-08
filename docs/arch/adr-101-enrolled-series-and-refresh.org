@@ -1,0 +1,71 @@
+#+TITLE: ADR-101: The enrolled-series store and the nightly refresh
+#+STARTUP: overview indent
+
+* Status
+
+Proposed (#805). The owner decided the store's format and place, the refresh
+job over REST and the single timer on #805 (2026-12-08); the rest awaits review.
+
+* Context
+
+Investor (rustyeddy/strategies) is the authority on which datasets research
+wants; Trader acquires, derives, validates, stores, refreshes and serves them
+(strategies =docs/market-data.org=). Until now nothing kept a series current: an
+operator ran =trader data download= and =build= by hand, and there was no record
+of which series should be maintained or whether last night's update worked.
+
+* Decision
+
+1. *Store.* The series Trader keeps current are Trader's state, in one file,
+   =<data root>/enrolled.yml= (YAML, =version: 1=), read and written only through
+   =store= with a locked read-modify-write, and decoded strictly (unknown fields,
+   duplicates, a bad state or date are errors). Each entry is a series (source,
+   instrument, interval), the first day of the history wanted, its state
+   (=active= or =inactive=), when it was enrolled or withdrawn, and its last
+   refresh attempt. It is changed by =trader data enroll= and =withdraw= and the
+   matching REST endpoints, not by hand and not by the configuration file.
+2. *Withdraw deletes nothing.* A withdrawn series is =inactive=: it is no longer
+   refreshed, and its data stays published and readable. Enroll reactivates it.
+3. *Refresh.* =trader data refresh= (and =POST /v1/marketdata/refresh=) plans
+   every active series from its watermark, the latest canonical bar (or the
+   enrollment's start when there is none), and then downloads, builds, validates
+   and publishes it with the existing use cases: OANDA h1 and d1 by range, Alpaca
+   and composite series whole (ADR-098, ADR-100). Stooq is historical (#792) and
+   is skipped. A current series is left alone. A failing series keeps its last
+   usable snapshot (each use case already publishes whole or not at all); the
+   others go on, and the attempt (times, result, error, last bar, state) is
+   recorded in the store.
+4. *One refresh at a time.* =<data root>/refresh.lock= is created atomically
+   (=store.Create=) and removed at the end, so the timer and a REST request never
+   refresh at once, across processes. A lock older than six hours was left by a
+   crash and is taken over.
+5. *Download plan.* Before downloading, the refresh reports its plan: per series,
+   its state, last and expected bar, the action and the window. =--dry-run= prints
+   only the plan; over REST the plan is in the 202 answer with the job id.
+6. *Jobs over REST.* =POST /v1/marketdata/refresh= returns a job id once the plan
+   is known; =GET /v1/marketdata/refresh/<id>= reports the job, and the series'
+   results are also in the store (and the corpus manifest, #806). The server
+   remembers its last twenty jobs.
+7. *Schedule.* One systemd timer runs =trader data refresh= nightly. Per-market
+   timers only if a market's data turns out to be late.
+
+* Consequences
+
+- The REST API is no longer read-only: enroll, withdraw and refresh change the
+  data root, and a refresh over REST needs the provider credentials in the
+  server's environment. A non-loopback server still requires a bearer token.
+- The domain service gains the store's rules (=marketdata/service/enroll.go=) and
+  the refresh lock; the application service coordinates the existing download and
+  build use cases; the transport stays thin (architecture tests).
+- Requests from Investor to acquire new datasets (#807) enroll through the same
+  store.
+
+* Alternatives considered
+
+- *A maintained-series list in the configuration file.* Rejected: it would make
+  Trader the authority on what is wanted, and it cannot record per-series refresh
+  results.
+- *Deleting a withdrawn series.* Rejected by the owner: withdrawal stops refresh
+  only.
+- *A synchronous REST refresh.* Rejected: a refresh of every series can take
+  longer than any request timeout.

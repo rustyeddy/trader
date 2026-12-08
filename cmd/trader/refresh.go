@@ -222,7 +222,8 @@ func (a *app) runRefresh(cmd *cobra.Command, f refreshFlags) error {
 // does, Alpaca with the keys from the environment. A credential that is not set
 // leaves its provider without one, so only its series fail.
 func (a *app) refreshConfig(cfg fileConfig) service.RefreshConfig {
-	rc := service.RefreshConfig{Now: a.now()}
+	host, _ := os.Hostname()
+	rc := service.RefreshConfig{Now: a.now(), Owner: fmt.Sprintf("pid %d on %s", os.Getpid(), host)}
 	baseURL := strings.TrimSpace(cfg.Marketdata.BaseURL)
 	if baseURL == "" {
 		baseURL = defaultBaseURL

@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -86,8 +87,14 @@ type Enrolled struct {
 	Series  []Enrollment `yaml:"series" json:"series"`
 }
 
-// ErrNotEnrolled reports a series the store has no entry for.
-var ErrNotEnrolled = errors.New("service: series is not enrolled")
+var (
+	// ErrNotEnrolled reports a series the store has no entry for.
+	ErrNotEnrolled = errors.New("service: series is not enrolled")
+	// ErrInvalidEnrollment reports a series or history start of the wrong form.
+	ErrInvalidEnrollment = errors.New("service: invalid enrollment")
+	// ErrRefreshRunning reports that another refresh holds the refresh lock.
+	ErrRefreshRunning = errors.New("service: a refresh is already running")
+)
 
 // ReadEnrolled returns the enrolled-series store. A data root with no store has
 // no enrolled series: Version is EnrolledVersion and Series is empty.
@@ -255,14 +262,47 @@ func encodeEnrolled(s Enrolled) ([]byte, error) {
 func validEnrollment(k SeriesKey, from string) error {
 	for _, c := range []struct{ what, v string }{{"source", k.Source}, {"instrument", k.Instrument}, {"interval", k.Interval}} {
 		if c.v == "" {
-			return fmt.Errorf("enrollment: no %s", c.what)
+			return fmt.Errorf("%w: no %s", ErrInvalidEnrollment, c.what)
 		}
 		if strings.ContainsAny(c.v, "/\\ \t") {
-			return fmt.Errorf("enrollment: %s %q", c.what, c.v)
+			return fmt.Errorf("%w: %s %q", ErrInvalidEnrollment, c.what, c.v)
 		}
 	}
 	if _, err := time.Parse(time.DateOnly, from); err != nil {
-		return fmt.Errorf("enrollment %s: from %q is not YYYY-MM-DD", k, from)
+		return fmt.Errorf("%w: %s: from %q is not YYYY-MM-DD", ErrInvalidEnrollment, k, from)
 	}
 	return nil
+}
+
+// RefreshLock is who holds the refresh lock, and since when.
+type RefreshLock struct {
+	Owner   string    `json:"owner"`
+	Started time.Time `json:"started"`
+}
+
+// LockRefresh takes the refresh lock, a file created atomically, so two
+// processes (the nightly timer and a REST request, say) never refresh at once;
+// another holder is ErrRefreshRunning. A lock older than stale was left by a
+// crash and is taken over: took is then the lock it replaced. release removes
+// the lock, even after ctx is done.
+func LockRefresh(ctx context.Context, owner string, now time.Time, stale time.Duration) (release func() error, took *RefreshLock, err error) {
+	data, err := json.Marshal(RefreshLock{Owner: owner, Started: now.UTC()})
+	if err != nil {
+		return nil, nil, err
+	}
+	err = store.Create(ctx, layout.RefreshLockPath, data)
+	if errors.Is(err, fs.ErrExist) {
+		var held RefreshLock
+		old, rerr := store.Read(layout.RefreshLockPath)
+		if rerr != nil || json.Unmarshal(old, &held) != nil || now.Sub(held.Started) < stale {
+			return nil, nil, fmt.Errorf("%w: %s since %s (lock %s)", ErrRefreshRunning,
+				held.Owner, held.Started.Format(time.RFC3339), layout.RefreshLockPath)
+		}
+		took = &held
+		err = store.Write(ctx, layout.RefreshLockPath, data)
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("refresh lock: %w", err)
+	}
+	return func() error { return store.Remove(context.WithoutCancel(ctx), layout.RefreshLockPath) }, took, nil
 }

@@ -117,7 +117,7 @@ func TestEnrolled_FileIsSortedYAML(t *testing.T) {
 	require.NoError(t, err)
 	var keys []string
 	for _, e := range s.Series {
-		keys = append(keys, e.SeriesKey.String())
+		keys = append(keys, e.String())
 	}
 	assert.Equal(t, []string{"oanda EURUSD h1", "oanda EURUSD d1", "oanda USDJPY d1", "stooq SPY d1"}, keys,
 		"by source, then interval (shortest first), then instrument")

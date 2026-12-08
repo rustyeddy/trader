@@ -2,16 +2,11 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
-	"os"
 	"time"
 
-	"github.com/rustyeddy/trader/internal/marketdata/layout"
-	"github.com/rustyeddy/trader/internal/store"
 	mdservice "github.com/rustyeddy/trader/marketdata/service"
 	"github.com/rustyeddy/trader/provider/oanda"
 )
@@ -39,10 +34,12 @@ const (
 var (
 	// ErrNotEnrolled reports a series the store has no entry for.
 	ErrNotEnrolled = mdservice.ErrNotEnrolled
+	// ErrInvalidEnrollment reports a series or history start of the wrong form.
+	ErrInvalidEnrollment = mdservice.ErrInvalidEnrollment
 	// ErrUnsupportedSeries reports a series no configured source can supply.
 	ErrUnsupportedSeries = errors.New("service: no source supplies the series")
 	// ErrRefreshRunning reports that another refresh holds the refresh lock.
-	ErrRefreshRunning = errors.New("service: a refresh is already running")
+	ErrRefreshRunning = mdservice.ErrRefreshRunning
 	// ErrSeriesRefreshFailed reports that one or more enrolled series failed
 	// to refresh.
 	ErrSeriesRefreshFailed = errors.New("service: series failed to refresh")
@@ -183,6 +180,9 @@ type RefreshConfig struct {
 	Alpaca AlpacaConfig
 	// Now is when the refresh runs and freshness is judged; zero means now.
 	Now time.Time
+	// Owner names the process in the refresh lock, such as "pid 4242 on host";
+	// the transport knows it.
+	Owner string
 }
 
 // SeriesRefresh is what refreshing one series came to.
@@ -219,7 +219,7 @@ func Refresh(ctx context.Context, log *slog.Logger, cfg RefreshConfig, plan func
 		}
 		return alpacaClient(cfg.Alpaca)
 	}}
-	return refreshEnrolled(ctx, log, f, cfg.Now, plan, report)
+	return refreshEnrolled(ctx, log, f, cfg.Owner, cfg.Now, plan, report)
 }
 
 // refreshers build each provider's client when a series first needs it, so a
@@ -229,7 +229,7 @@ type refreshers struct {
 	alpaca func() (AlpacaFetcher, error)
 }
 
-func refreshEnrolled(ctx context.Context, log *slog.Logger, f refreshers, now time.Time, planned func(RefreshPlan), report func(SeriesRefresh)) (RefreshReport, error) {
+func refreshEnrolled(ctx context.Context, log *slog.Logger, f refreshers, owner string, now time.Time, planned func(RefreshPlan), report func(SeriesRefresh)) (RefreshReport, error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
@@ -237,7 +237,7 @@ func refreshEnrolled(ctx context.Context, log *slog.Logger, f refreshers, now ti
 		now = time.Now()
 	}
 	now = now.UTC()
-	release, err := lockRefresh(ctx, log, now)
+	release, err := lockRefresh(ctx, log, owner, now)
 	if err != nil {
 		return RefreshReport{}, err
 	}
@@ -289,7 +289,7 @@ func refreshEnrolled(ctx context.Context, log *slog.Logger, f refreshers, now ti
 			}
 			rec.Result, rec.Error = RefreshFailed, stepErr.Error()
 			failed++
-			log.Warn("refresh failed", "series", it.SeriesKey.String(), "err", stepErr)
+			log.Warn("refresh failed", "series", it.String(), "err", stepErr)
 		}
 		after, err := mdservice.InventorySeries(ctx, it.Source, it.Instrument, it.Interval, now)
 		if err != nil {
@@ -336,38 +336,18 @@ func refreshTrade(ctx context.Context, log *slog.Logger, c AlpacaFetcher, it Ref
 	return err
 }
 
-// refreshLock is the content of the refresh lock: who holds it, since when.
-type refreshLock struct {
-	PID     int       `json:"pid"`
-	Host    string    `json:"host"`
-	Started time.Time `json:"started"`
-}
-
-// lockRefresh takes the refresh lock, a file created atomically, so two
-// processes (the nightly timer and a REST request, say) never refresh at once.
-// A lock older than staleRefreshLock was left by a crash and is taken over.
-func lockRefresh(ctx context.Context, log *slog.Logger, now time.Time) (func(), error) {
-	host, _ := os.Hostname()
-	data, err := json.Marshal(refreshLock{PID: os.Getpid(), Host: host, Started: now})
+// lockRefresh takes the refresh lock (mdservice.LockRefresh) for owner, and
+// logs when it took over a lock a crash left.
+func lockRefresh(ctx context.Context, log *slog.Logger, owner string, now time.Time) (func(), error) {
+	release, stale, err := mdservice.LockRefresh(ctx, owner, now, staleRefreshLock)
 	if err != nil {
 		return nil, err
 	}
-	err = store.Create(ctx, layout.RefreshLockPath, data)
-	if errors.Is(err, fs.ErrExist) {
-		old, rerr := store.Read(layout.RefreshLockPath)
-		var held refreshLock
-		if rerr != nil || json.Unmarshal(old, &held) != nil || now.Sub(held.Started) < staleRefreshLock {
-			return nil, fmt.Errorf("%w: pid %d on %s since %s (lock %s)", ErrRefreshRunning,
-				held.PID, held.Host, held.Started.Format(time.RFC3339), layout.RefreshLockPath)
-		}
-		log.Warn("taking over a stale refresh lock", "pid", held.PID, "host", held.Host, "started", held.Started)
-		err = store.Write(ctx, layout.RefreshLockPath, data)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("refresh lock: %w", err)
+	if stale != nil {
+		log.Warn("took over a stale refresh lock", "owner", stale.Owner, "started", stale.Started)
 	}
 	return func() {
-		if err := store.Remove(context.WithoutCancel(ctx), layout.RefreshLockPath); err != nil {
+		if err := release(); err != nil {
 			log.Warn("refresh lock not removed", "err", err)
 		}
 	}, nil
