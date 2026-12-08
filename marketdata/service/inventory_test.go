@@ -139,7 +139,37 @@ func TestInventory_LaterMonthsAndTheLastBarOfAnyMonthCount(t *testing.T) {
 	got := stateOf(t, inventory(t, utc(2024, 2, 1, 1)), "oanda", "EURUSD", "h1")
 	assert.Equal(t, Current, got.State)
 	assert.Equal(t, 2, got.Months)
+	assert.Equal(t, utc(2024, 1, 31, 22), got.FirstBar, "the earliest bar of the earliest month")
 	assert.Equal(t, utc(2024, 2, 1, 0), got.LastBar)
+}
+
+// TestInventory_ASeriesThatNeedsAttentionStillSaysWhichBarIsExpected keeps freshness
+// apart from soundness (#806): a month with bad records does not hide how far the
+// series reaches.
+func TestInventory_ASeriesThatNeedsAttentionStillSaysWhichBarIsExpected(t *testing.T) {
+	storetest.Root(t)
+	bad := row(2, utc(2024, 1, 10, 9))
+	bad.Complete = false
+	_, err := Build(context.Background(), h1Source(row(1, utc(2024, 1, 10, 8)), bad), builtAt)
+	require.NoError(t, err)
+
+	got := stateOf(t, inventory(t, wednesdayNoon), "oanda", "EURUSD", "h1")
+
+	assert.Equal(t, NeedsAttention, got.State)
+	assert.Equal(t, "2024-01 bad: 1 bad records", got.Reason, "the reason is the soundness one, not overwritten")
+	assert.Equal(t, utc(2024, 1, 10, 8), got.LastBar)
+	assert.Equal(t, utc(2024, 1, 10, 11), got.Expected)
+}
+
+func TestInventory_AnUnreadableSeriesExpectsNothing(t *testing.T) {
+	storetest.Root(t)
+	putFile(t, "oanda/canonical/EURUSD/2024/01/EURUSD-2024-01-h1.csv")
+
+	got := stateOf(t, inventory(t, wednesdayNoon), "oanda", "EURUSD", "h1")
+
+	assert.Equal(t, NeedsAttention, got.State)
+	assert.Zero(t, got.Expected)
+	assert.Zero(t, got.FirstBar)
 }
 
 func TestInventory_NeedsAttention(t *testing.T) {

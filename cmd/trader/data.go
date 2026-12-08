@@ -59,6 +59,7 @@ func newDataCmd(a *app) *cobra.Command {
 	data.AddCommand(newVerifyCmd(a))
 	data.AddCommand(newAuditCmd(a))
 	data.AddCommand(newSummaryCmd(a))
+	data.AddCommand(newManifestCmd(a))
 	data.AddCommand(newMigrateCmd(a))
 	return data
 }

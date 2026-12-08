@@ -18,7 +18,7 @@ import (
 	"github.com/rustyeddy/trader/service"
 )
 
-// BarsPath is the one endpoint.
+// BarsPath is the endpoint of the canonical bars.
 const BarsPath = "/v1/marketdata/bars"
 
 // DefaultTimeout bounds one request when Config names none.
@@ -32,11 +32,16 @@ type ReadBarsFunc func(ctx context.Context, req service.BarsRequest) (service.Ba
 // flags and environment; nothing here reads either.
 type Config struct {
 	ReadBars ReadBarsFunc
+	// Manifest builds the corpus manifest (ManifestPath).
+	Manifest ManifestFunc
 	// Token, when not empty, is the bearer token every request must present. Empty
 	// means no authentication: only for a server that listens on loopback.
 	Token string
 	// Timeout bounds one request; zero is DefaultTimeout.
 	Timeout time.Duration
+	// ManifestTimeout bounds one manifest request, which audits every dataset;
+	// zero is DefaultManifestTimeout.
+	ManifestTimeout time.Duration
 	// Log receives one line per failed request; nil is silent. It never receives a
 	// token or a header.
 	Log *slog.Logger
@@ -47,14 +52,18 @@ func NewHandler(cfg Config) http.Handler {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = DefaultTimeout
 	}
+	if cfg.ManifestTimeout <= 0 {
+		cfg.ManifestTimeout = DefaultManifestTimeout
+	}
 	if cfg.Log == nil {
 		cfg.Log = slog.New(slog.DiscardHandler)
 	}
 	h := &handler{cfg: cfg}
 	mux := http.NewServeMux()
 	mux.HandleFunc(BarsPath, h.bars)
+	mux.HandleFunc(ManifestPath, h.manifest)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		writeError(w, http.StatusNotFound, "not_found", "no such endpoint; the API has "+BarsPath, nil)
+		writeError(w, http.StatusNotFound, "not_found", "no such endpoint; the API has "+BarsPath+" and "+ManifestPath, nil)
 	})
 	return h.authenticated(mux)
 }

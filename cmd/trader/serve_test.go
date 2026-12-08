@@ -52,6 +52,13 @@ func startServerOutput(t *testing.T, env map[string]string, args ...string) (bas
 	t.Helper()
 	a := newApp()
 	a.getenv = func(k string) string { return env[k] }
+	return startAppServer(t, a, args...)
+}
+
+// startAppServer is startServerOutput for an app the test has set up (its clock,
+// say).
+func startAppServer(t *testing.T, a *app, args ...string) (base string, out *syncBuffer, stop func() error) {
+	t.Helper()
 	out = &syncBuffer{}
 	a.cmd.SetOut(out)
 	a.cmd.SetErr(io.Discard)
@@ -166,6 +173,7 @@ func TestServe_RefusesWhatItShouldNotStartWith(t *testing.T) {
 		"a LAN address without a token":          {nil, []string{"--listen", "192.168.1.5:0"}, envAPIToken},
 		"not an address":                         {nil, []string{"--listen", "nonsense"}, "--listen"},
 		"a zero timeout":                         {nil, []string{"--request-timeout", "0s"}, "--request-timeout"},
+		"a zero manifest timeout":                {nil, []string{"--manifest-timeout", "0s"}, "--manifest-timeout"},
 		"a strategy listener off the machine":    {nil, []string{"--listen", "127.0.0.1:0", "--strategy-listen", "0.0.0.0:0"}, "--strategy-listen"},
 		"a LAN strategy listener":                {nil, []string{"--listen", "127.0.0.1:0", "--strategy-listen", "192.168.1.5:0"}, "loopback"},
 		"a strategy listener that is no address": {nil, []string{"--listen", "127.0.0.1:0", "--strategy-listen", "nonsense"}, "--strategy-listen"},
@@ -207,4 +215,23 @@ func TestServeCommand_IsTransportOnly(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestServe_TheManifestIsTheOneTheCommandLinePrints is #806's acceptance: the CLI
+// and REST return the same manifest for the same state.
+func TestServe_TheManifestIsTheOneTheCommandLinePrints(t *testing.T) {
+	root := storetest.Root(t)
+	summaryStore(t, root)
+	cli, err := runManifest(t, root, "--format", "json")
+	require.NoError(t, err)
+	a := newApp()
+	a.getenv = func(string) string { return "" }
+	a.now = func() time.Time { return summaryNow }
+	base, _, _ := startAppServer(t, a, "--config", writeConfig(t, ""), "--data-root", root, "--listen", "127.0.0.1:0")
+
+	code, body := httpGet(t, base+"/v1/marketdata/manifest")
+
+	require.Equal(t, http.StatusOK, code, body)
+	assert.JSONEq(t, cli, body)
+	assert.Contains(t, body, `"state":"current"`)
 }
