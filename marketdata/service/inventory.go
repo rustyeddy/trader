@@ -113,13 +113,8 @@ func Inventory(ctx context.Context, now time.Time) ([]SeriesInventory, error) {
 		}
 	}
 	slices.SortStableFunc(out, func(a, b SeriesInventory) int {
-		if c := strings.Compare(a.Source, b.Source); c != 0 {
-			return c
-		}
-		if c := compareIntervals(a.Interval, b.Interval); c != 0 {
-			return c
-		}
-		return strings.Compare(a.Instrument, b.Instrument)
+		return CompareSeries(SeriesKey{Source: a.Source, Instrument: a.Instrument, Interval: a.Interval},
+			SeriesKey{Source: b.Source, Instrument: b.Instrument, Interval: b.Interval})
 	})
 	return out, nil
 }

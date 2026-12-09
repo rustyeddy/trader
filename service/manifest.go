@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	mdservice "github.com/rustyeddy/trader/marketdata/service"
@@ -67,8 +68,31 @@ type ManifestDataset struct {
 	// Validation is what the audit of the canonical bars found; absent when there
 	// are none.
 	Validation *ManifestValidation `json:"validation,omitempty"`
-	// Enrollment and the last refresh are added here once the enrolled-series
-	// store and its refresh records exist (#805).
+	// Default is true for the dataset a read that names no source reads
+	// (DefaultSource), so a client can match an unqualified request without
+	// guessing among rows.
+	Default bool `json:"default"`
+	// Enrollment is the dataset's entry in the enrolled-series store (ADR-101),
+	// reported for every dataset: not_enrolled when it has none.
+	Enrollment ManifestEnrollment `json:"enrollment"`
+}
+
+// EnrollmentNone is the enrollment state of a dataset the store has no entry for.
+const EnrollmentNone = "not_enrolled"
+
+// ManifestEnrollment is a dataset's enrollment as the store records it.
+type ManifestEnrollment struct {
+	// State is active, inactive (withdrawn: no longer refreshed, nothing deleted)
+	// or not_enrolled.
+	State string `json:"state"`
+	// From is the first day of the history wanted, YYYY-MM-DD.
+	From        string     `json:"from,omitempty"`
+	EnrolledAt  *time.Time `json:"enrolled_at,omitempty"`
+	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
+	// LastRefresh is the last refresh attempt: its start and end, result (ok,
+	// failed, skipped or incomplete), error, the last bar and state after it, and
+	// its cutoff, the latest bar it aimed for. Absent before the first attempt.
+	LastRefresh *RefreshRecord `json:"last_refresh,omitempty"`
 }
 
 // ManifestCoverage is the coverage of a dataset's canonical bars, as trader data
@@ -179,7 +203,109 @@ func buildManifest(ctx context.Context, log *slog.Logger, now time.Time, audit a
 		}
 		m.Datasets = append(m.Datasets, d)
 	}
+	// The store is read after the data, so a refresh record is never older than
+	// the publication its row describes. A row whose recorded refresh reached a
+	// later bar than the row's own audit (a refresh landed after that row was
+	// read) is read again, data then store, until the two agree.
+	enrolled, err := mdservice.ReadEnrolled()
+	if err != nil {
+		return Manifest{}, err
+	}
+	m.Datasets = withEnrollment(m.Datasets, enrolled)
+	for i := range m.Datasets {
+		for attempt := 1; behindItsRefresh(m.Datasets[i]); attempt++ {
+			d := &m.Datasets[i]
+			if attempt > manifestAttempts {
+				if d.Validation == nil {
+					d.Validation = &ManifestValidation{}
+				}
+				d.Validation.OK = false
+				d.Validation.LoadError = fmt.Sprintf("the last refresh reached %s but the data read ends earlier, %d times; read the manifest again",
+					d.Enrollment.LastRefresh.LastBar.UTC().Format(time.RFC3339), manifestAttempts)
+				break
+			}
+			s, err := mdservice.InventorySeries(ctx, d.Source, d.Instrument, d.Interval, now)
+			if err != nil {
+				return Manifest{}, err
+			}
+			again, err := manifestDataset(ctx, log, s, now, audit)
+			if err != nil {
+				return Manifest{}, err
+			}
+			if enrolled, err = mdservice.ReadEnrolled(); err != nil {
+				return Manifest{}, err
+			}
+			attach(&again, enrolled.Series)
+			*d = again
+		}
+	}
 	return m, nil
+}
+
+// behindItsRefresh reports whether a row's recorded refresh reached a later bar
+// than the row's data: the record and the audit saw different publications, and
+// a check trusting the record would certify coverage the audit did not see. A row
+// ahead of its record (a build by hand after the refresh) is consistent.
+func behindItsRefresh(d ManifestDataset) bool {
+	r := d.Enrollment.LastRefresh
+	if r == nil || r.LastBar.IsZero() {
+		return false
+	}
+	last := d.Freshness.LastBar
+	if d.Coverage != nil && d.Coverage.LastBar != nil {
+		last = d.Coverage.LastBar
+	}
+	return last == nil || r.LastBar.After(*last)
+}
+
+// withEnrollment sets each row's enrollment and default, and adds a row for each
+// enrolled series that holds no data yet, so an enrollment never goes unreported.
+func withEnrollment(rows []ManifestDataset, enrolled Enrolled) []ManifestDataset {
+	seen := make(map[SeriesKey]bool, len(rows))
+	for i := range rows {
+		seen[SeriesKey{Source: rows[i].Source, Instrument: rows[i].Instrument, Interval: rows[i].Interval}] = true
+		attach(&rows[i], enrolled.Series)
+	}
+	added := false
+	for _, e := range enrolled.Series {
+		if seen[e.SeriesKey] {
+			continue
+		}
+		d := ManifestDataset{Source: e.Source, Instrument: e.Instrument, Interval: e.Interval,
+			State: SeriesUnknown, Reason: "enrolled; no data held yet", Freshness: Freshness{State: FreshUnknown}}
+		attach(&d, enrolled.Series)
+		rows = append(rows, d)
+		added = true
+	}
+	if added {
+		slices.SortStableFunc(rows, func(a, b ManifestDataset) int {
+			return mdservice.CompareSeries(SeriesKey{Source: a.Source, Instrument: a.Instrument, Interval: a.Interval},
+				SeriesKey{Source: b.Source, Instrument: b.Instrument, Interval: b.Interval})
+		})
+	}
+	return rows
+}
+
+// attach sets a row's enrollment from the store's series, and whether it is the
+// default dataset.
+func attach(d *ManifestDataset, series []Enrollment) {
+	k := SeriesKey{Source: d.Source, Instrument: d.Instrument, Interval: d.Interval}
+	var e Enrollment
+	if i := slices.IndexFunc(series, func(x Enrollment) bool { return x.SeriesKey == k }); i >= 0 {
+		e = series[i]
+	}
+	d.Enrollment = manifestEnrollment(e)
+	d.Default = k.Source == DefaultSource()
+}
+
+// manifestEnrollment is a store entry as the manifest reports it; the zero
+// Enrollment is not_enrolled.
+func manifestEnrollment(e Enrollment) ManifestEnrollment {
+	if e.State == "" {
+		return ManifestEnrollment{State: EnrollmentNone}
+	}
+	return ManifestEnrollment{State: string(e.State), From: e.From, EnrolledAt: timeOrNil(e.EnrolledAt),
+		WithdrawnAt: timeOrNil(e.WithdrawnAt), LastRefresh: e.LastRefresh}
 }
 
 // manifestDataset is the row of the series s, as listed at now. A series with

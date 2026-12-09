@@ -230,8 +230,34 @@ the same data root and time. It reads only, and fetches nothing from a provider.
   `bad_reasons`), lists only the `problem_months` and `raw_problems`, and gives
   `load_error` when the series could not be loaded. A trade-price series has no raw
   partitions; `raw_skipped` says so.
-- Enrollment and the last refresh are added to each dataset once the enrolled-series
-  store exists (#805).
+- **`default`** is `true` for the dataset a read that names no source reads (a REST
+  bars request, a backtest, a strategy run). Today that is always `oanda`, for every
+  instrument and interval, so an instrument OANDA does not hold (SPY) has no default
+  row. A client can match an unqualified request to the `default` row without guessing.
+- **`enrollment`** is reported for every dataset: its entry in the enrolled-series
+  store (ADR-101). `state` is `active`, `inactive` (withdrawn: no longer refreshed,
+  nothing deleted) or `not_enrolled`; `from` is the first day of the history wanted,
+  with `enrolled_at` and `withdrawn_at`. `last_refresh` is the last refresh attempt:
+  `started`, `ended`, `result` (`ok`, `failed`, `skipped`, `incomplete`), `error`,
+  `last_bar` and `state` after it, and `cutoff`, the latest bar it aimed for, so a
+  check judges the attempt against its own target rather than a later clock. It is
+  absent before the first attempt. An enrolled series that holds no data yet has a
+  row too, `state: "unknown"`, `reason: "enrolled; no data held yet"`.
+
+```json
+"default": true,
+"enrollment": {"state": "active", "from": "2005-01-03", "enrolled_at": "2026-12-09T16:00:13Z",
+  "last_refresh": {"started": "2026-12-09T16:00:29Z", "ended": "2026-12-09T16:00:29Z",
+    "result": "ok", "last_bar": "2026-12-09T15:00:00Z", "state": "current",
+    "cutoff": "2026-12-09T15:00:00Z"}}
+```
+
+The store is read after the data, so a `last_refresh` is never older than the
+publication its row describes. A row whose `last_refresh.last_bar` is later than its own
+coverage (a refresh landed after that row was audited) is read again, data then store,
+up to three times; if the two still disagree, its `validation.ok` is false with a
+`load_error` saying so, so a check fails closed rather than certify bars the audit did
+not see.
 
 Each row describes one publication: a series is judged again after its audit, and a
 row that a refresh changed in between is read again (at most three times; a series
