@@ -332,7 +332,8 @@ func refreshEnrolled(ctx context.Context, log *slog.Logger, f refreshers, owner 
 
 // refreshOANDA downloads the item's window into the raw store, then builds the
 // canonical months it touches staged (mdservice.BuildStaged): all of them are
-// converted first and published only if every one is clean, so a failure leaves
+// converted first and published only if every one is clean and no bar is missing
+// from the watermark on that the calendar does not explain, so a failure leaves
 // the published series unchanged. The raw archive only ever gains closed candles.
 func refreshOANDA(ctx context.Context, log *slog.Logger, c CandleFetcher, it RefreshItem, now time.Time) error {
 	req := DownloadRequest{Instruments: []string{it.Instrument}, Interval: it.Interval, From: it.From, To: it.To}
@@ -351,7 +352,7 @@ func refreshOANDA(ctx context.Context, log *slog.Logger, c CandleFetcher, it Ref
 		}
 		parts = append(parts, p)
 	}
-	if _, err := mdservice.BuildStaged(ctx, parts, now); err != nil {
+	if _, err := mdservice.BuildStaged(ctx, parts, now, it.From); err != nil {
 		return fmt.Errorf("build: %w", err)
 	}
 	return nil

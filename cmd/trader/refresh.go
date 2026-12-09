@@ -155,8 +155,10 @@ Alpaca and composite series are published whole, as data download does for them.
 It first prints the download plan: per series, its state, its last and expected
 bar, and what will be fetched. --dry-run prints only the plan and changes nothing.
 
-OANDA months are converted first and published only if every one is clean, so a
-failure leaves the published series unchanged. A series that fails keeps its last
+OANDA months are converted first and published only if every one is clean and no
+bar is missing from the watermark on that the calendar does not explain; a write
+that fails restores the months already written (best effort), so a failure leaves
+the published series as it was. A series that fails keeps its last
 usable snapshot, the others go on, and the command exits non-zero. A series whose
 steps all ran but which still ends before the latest bar the plan expected (the
 provider had not served it) is incomplete, which also exits non-zero. Only one

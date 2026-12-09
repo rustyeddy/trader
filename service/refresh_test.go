@@ -13,6 +13,7 @@ import (
 
 	"github.com/rustyeddy/trader/internal/store/storetest"
 	mdservice "github.com/rustyeddy/trader/marketdata/service"
+	"github.com/rustyeddy/trader/provider/oanda"
 )
 
 var (
@@ -259,4 +260,57 @@ func TestRefresh_AnEmptyFirstResponseIsIncomplete(t *testing.T) {
 	assert.Equal(t, RefreshIncomplete, rec.Result, "no published coverage after a due backfill is not ok")
 	assert.Equal(t, "no bars published: the provider served none from 2024-01-02T00:00:00Z", rec.Error)
 	assert.True(t, rec.LastBar.IsZero())
+}
+
+// without drops the bar opening at t.
+func without(series []oanda.Record, t time.Time) []oanda.Record {
+	var out []oanda.Record
+	for _, r := range series {
+		if !r.Time.Equal(t) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func TestRefresh_AnInteriorGapThatReachesTheCutoffPublishesNothing(t *testing.T) {
+	root := storetest.Root(t)
+	enroll(t, refreshEURUSD, "2024-01-02")
+	f := &dlFetcher{series: without(dlHourly(utc(2024, 1, 2, 0), 36), utc(2024, 1, 3, 10))} // through 11:00, no 10:00
+
+	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", refreshNow, nil, nil)
+	require.ErrorIs(t, err, ErrSeriesRefreshFailed)
+	rec := report.Results[0].Record
+	assert.Equal(t, RefreshFailed, rec.Result, "reaching the cutoff over a hole is not ok")
+	assert.Contains(t, rec.Error, "unexplained gap; nothing published: EURUSD h1: 1 bars missing from 2024-01-03T10:00:00Z")
+	assert.True(t, rec.LastBar.IsZero(), "nothing was published, so the watermark does not move past the hole")
+	_, err = os.Stat(filepath.Join(root, "oanda", "canonical", "EURUSD", "2024", "01", "EURUSD-2024-01-h1.csv"))
+	assert.ErrorIs(t, err, os.ErrNotExist)
+
+	// Once the provider serves the bar, the next run publishes the whole span.
+	f.series = dlHourly(utc(2024, 1, 2, 0), 36)
+	report, err = refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", refreshNow, nil, nil)
+	require.NoError(t, err)
+	assert.Equal(t, RefreshOK, report.Results[0].Record.Result)
+	assert.Equal(t, utc(2024, 1, 3, 11), report.Results[0].Record.LastBar)
+}
+
+func TestRefresh_AGapInTheNewSpanOfAnEstablishedSeriesLeavesItUnchanged(t *testing.T) {
+	root := storetest.Root(t)
+	enroll(t, refreshEURUSD, "2024-01-02")
+	f := &dlFetcher{series: dlHourly(utc(2024, 1, 2, 0), 30)} // through 2024-01-03 05:00
+	_, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", utc(2024, 1, 3, 6).Add(5*time.Minute), nil, nil)
+	require.NoError(t, err)
+	jan := filepath.Join(root, "oanda", "canonical", "EURUSD", "2024", "01", "EURUSD-2024-01-h1.csv")
+	before, err := os.ReadFile(jan)
+	require.NoError(t, err)
+
+	f.series = without(dlHourly(utc(2024, 1, 2, 0), 36), utc(2024, 1, 3, 8))
+	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", refreshNow, nil, nil)
+	require.ErrorIs(t, err, ErrSeriesRefreshFailed)
+	assert.Contains(t, report.Results[0].Record.Error, "1 bars missing from 2024-01-03T08:00:00Z")
+	assert.Equal(t, utc(2024, 1, 3, 5), report.Results[0].Record.LastBar, "the watermark stays before the hole")
+	after, err := os.ReadFile(jan)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
 }

@@ -87,20 +87,32 @@ func Build(ctx context.Context, p marketdata.SourcePartition, builtAt time.Time)
 	return publish(ctx, f, res)
 }
 
-// ErrBadRecords reports that BuildStaged published nothing because a month
-// had bad records.
-var ErrBadRecords = errors.New("service: bad records; nothing published")
+var (
+	// ErrBadRecords reports that BuildStaged published nothing because a month
+	// had bad records.
+	ErrBadRecords = errors.New("service: bad records; nothing published")
+	// ErrUnexplainedGap reports that BuildStaged published nothing because bars
+	// are missing in the new span that neither the calendar nor the known provider
+	// holes explain.
+	ErrUnexplainedGap = errors.New("service: unexplained gap; nothing published")
+)
 
 // BuildStaged converts every partition first and publishes them only when all
 // convert and none has a bad record; otherwise it publishes nothing and the
 // series on disk is unchanged (ErrBadRecords, or the conversion's error). It is
 // the refresh's build (ADR-101): an update either extends the published series
-// cleanly or leaves it as it was. The months are then published in order, each
-// atomically; if a write fails, every month already published is restored to the
-// bytes it had (or removed if it was new), so an error leaves the series exactly
-// as it was. Only a crash during publication can leave some months new and some
-// old, each whole and clean. The results come in the partitions' order.
-func BuildStaged(ctx context.Context, parts []marketdata.SourcePartition, builtAt time.Time) ([]Result, error) {
+// cleanly or leaves it as it was. Bars missing from newFrom on that neither the
+// calendar nor the known provider holes explain fail it too (ErrUnexplainedGap):
+// a refresh advances its watermark past what it publishes, so a skipped bar would
+// never be fetched again. Gaps that end before newFrom are in data already
+// published and are not this update's to judge. The months are then published in
+// order, each atomically; if a write fails, every month already published is
+// restored to the bytes it had (or removed if it was new). That restore is best
+// effort: when it fails too, its errors are joined to the write's and the series
+// may be left partly updated, as after a crash during publication; either way
+// each month on disk is whole and clean. The results come in the partitions'
+// order, which must be ascending.
+func BuildStaged(ctx context.Context, parts []marketdata.SourcePartition, builtAt, newFrom time.Time) ([]Result, error) {
 	files := make([]canonical.File, len(parts))
 	results := make([]Result, len(parts))
 	for i, p := range parts {
@@ -112,6 +124,9 @@ func BuildStaged(ctx context.Context, parts []marketdata.SourcePartition, builtA
 			return nil, fmt.Errorf("%w: %s %04d-%02d has %d", ErrBadRecords, p.Instrument, p.Year, int(p.Month), res.Bad)
 		}
 		files[i], results[i] = f, res
+	}
+	if err := checkNewSpan(files, newFrom); err != nil {
+		return nil, err
 	}
 	// What each target holds now, to restore if a later write fails.
 	prev := make([][]byte, len(files))
@@ -134,6 +149,30 @@ func BuildStaged(ctx context.Context, parts []marketdata.SourcePartition, builtA
 		results[i] = res
 	}
 	return results, nil
+}
+
+// checkNewSpan fails when the staged months, joined, miss bars from newFrom on
+// that the calendar and the known provider holes do not explain.
+func checkNewSpan(files []canonical.File, newFrom time.Time) error {
+	if len(files) == 0 {
+		return nil
+	}
+	var bars []marketdata.Bar
+	for _, f := range files {
+		bars = append(bars, f.Bars...)
+	}
+	k := files[0].Key
+	gaps, err := interiorGaps(k.Source, k.Symbol, k.Interval, false, bars)
+	if err != nil {
+		return err
+	}
+	for _, g := range gaps {
+		if g.Closure == canonical.Open && g.End.After(newFrom) {
+			return fmt.Errorf("%w: %s %s: %d bars missing from %s to %s", ErrUnexplainedGap, k.Symbol, k.Interval,
+				g.Bars, g.Start.UTC().Format(time.RFC3339), g.End.UTC().Format(time.RFC3339))
+		}
+	}
+	return nil
 }
 
 // restore puts each published month back as it was before BuildStaged: its old

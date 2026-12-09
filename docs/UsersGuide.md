@@ -409,8 +409,12 @@ last and expected bar, action and window. A current series is left alone; Stooq
 is historical and is skipped; Alpaca and composite series are published whole, as
 `data download` does for them. Each series' attempt (start and end, `ok`, `failed`
 or `skipped`, the error, the last bar and state afterwards) is recorded in the
-store. OANDA months are converted first and published only if every one is clean,
-so a failure leaves the published series unchanged. A series that fails keeps its
+store. OANDA months are converted first and published only if every one is clean
+and no bar is missing from the watermark on that the calendar and the known
+provider holes do not explain (the watermark would otherwise move past a hole that
+is never fetched again); a write that fails restores the months already written,
+best effort, so a failure leaves the published series as it was. Only a failed
+restore or a crash mid-publication can leave some months new, each whole and clean. A series that fails keeps its
 last usable snapshot, the others go on, and the command exits non-zero; so does a
 series that still ends before the latest bar the plan expected (`incomplete`: the
 provider had not served it). Only one refresh runs at a time across processes: it

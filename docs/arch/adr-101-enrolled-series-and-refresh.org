@@ -30,10 +30,13 @@ of which series should be maintained or whether last night's update worked.
    every active series from its watermark, the latest canonical bar (or the
    enrollment's start when there is none), and then downloads, builds, validates
    and publishes it: OANDA h1 and d1 by range, *staged* (every month the window
-   touches is converted first and published only if all are clean; if a write
-   then fails, the months already written are restored, so an error leaves the
-   published series unchanged, and only a crash mid-publication can leave some
-   months new, each whole and clean; =mdservice.BuildStaged=), and Alpaca and
+   touches is converted first and published only if all are clean and no bar is
+   missing from the watermark on that the calendar and the known provider holes
+   do not explain, since the watermark would otherwise move past a hole that is
+   never fetched again; if a write then fails, the months already written are
+   restored, best effort: a restore that fails too is reported with the write's
+   error and, like a crash mid-publication, can leave some months new and some
+   old, each whole and clean; =mdservice.BuildStaged=), and Alpaca and
    composite series whole with their existing use cases, which already publish
    whole or not at all (ADR-098, ADR-100). Stooq is historical (#792) and is
    skipped. A current series is left alone. A series whose steps all ran but which
