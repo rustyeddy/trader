@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,7 +66,7 @@ func TestRefresh_BackfillsANewSeriesFromItsStartAndRecordsTheAttempt(t *testing.
 	f := &dlFetcher{series: dlHourly(utc(2024, 1, 2, 0), 36)} // through 2024-01-03 11:00
 
 	var plan RefreshPlan
-	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", refreshNow, func(p RefreshPlan) { plan = p }, nil)
+	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", "run-1", refreshNow, func(p RefreshPlan) { plan = p }, nil)
 	require.NoError(t, err)
 
 	require.Len(t, plan.Items, 1)
@@ -80,6 +81,7 @@ func TestRefresh_BackfillsANewSeriesFromItsStartAndRecordsTheAttempt(t *testing.
 	assert.Equal(t, RefreshOK, rec.Result)
 	assert.Equal(t, utc(2024, 1, 3, 11), rec.LastBar)
 	assert.Equal(t, mdservice.Current, rec.State)
+	assert.Equal(t, "run-1", rec.Run, "the attempt names the run that made it")
 
 	enrolled, err := ReadEnrolled()
 	require.NoError(t, err)
@@ -94,7 +96,7 @@ func TestRefresh_FetchesFromTheWatermarkAndLeavesACurrentSeriesAlone(t *testing.
 	storetest.Root(t)
 	enroll(t, refreshEURUSD, "2024-01-02")
 	f := &dlFetcher{series: dlHourly(utc(2024, 1, 2, 0), 30)} // through 2024-01-03 05:00
-	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", refreshNow, nil, nil)
+	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", "run-1", refreshNow, nil, nil)
 	require.ErrorIs(t, err, ErrSeriesRefreshFailed, "a provider that stops short is not a successful refresh")
 	rec := report.Results[0].Record
 	assert.Equal(t, RefreshIncomplete, rec.Result)
@@ -111,14 +113,14 @@ func TestRefresh_FetchesFromTheWatermarkAndLeavesACurrentSeriesAlone(t *testing.
 
 	f.series = dlHourly(utc(2024, 1, 2, 0), 36)
 	f.reqs = nil
-	report, err = refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", refreshNow, nil, nil)
+	report, err = refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", "run-1", refreshNow, nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, utc(2024, 1, 3, 11), report.Results[0].Record.LastBar)
 	require.NotEmpty(t, f.reqs)
 	assert.False(t, f.reqs[0].From.Before(utc(2024, 1, 3, 5)), "nothing before the watermark is fetched again")
 
 	f.reqs = nil
-	report, err = refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", refreshNow, nil, nil)
+	report, err = refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", "run-1", refreshNow, nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, ActionNone, report.Results[0].Action)
 	assert.Equal(t, RefreshOK, report.Results[0].Record.Result)
@@ -129,12 +131,12 @@ func TestRefresh_AFailureKeepsTheLastSnapshotAndTheOthersGoOn(t *testing.T) {
 	storetest.Root(t)
 	enroll(t, refreshEURUSD, "2024-01-02")
 	f := &dlFetcher{series: dlHourly(utc(2024, 1, 2, 0), 30)}
-	_, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", refreshNow, nil, nil)
+	_, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", "run-1", refreshNow, nil, nil)
 	require.ErrorIs(t, err, ErrSeriesRefreshFailed, "incomplete: through 05:00 of 11:00")
 
 	enroll(t, SeriesKey{Source: SourceStooq, Instrument: "SPY", Interval: "d1"}, "2011-01-01")
 	f.err = errors.New("provider down")
-	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", refreshNow, nil, nil)
+	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", "run-1", refreshNow, nil, nil)
 	require.ErrorIs(t, err, ErrSeriesRefreshFailed)
 	require.Len(t, report.Results, 2)
 
@@ -153,7 +155,7 @@ func TestRefresh_AFailureKeepsTheLastSnapshotAndTheOthersGoOn(t *testing.T) {
 func TestRefresh_AMissingCredentialFailsOnlyItsSeries(t *testing.T) {
 	storetest.Root(t)
 	enroll(t, SeriesKey{Source: SourceComposite, Instrument: "SPY", Interval: "d1"}, "2011-03-01")
-	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(nil), "test", refreshNow, nil, nil)
+	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(nil), "test", "run-1", refreshNow, nil, nil)
 	require.ErrorIs(t, err, ErrSeriesRefreshFailed)
 	require.Len(t, report.Results, 1)
 	assert.Equal(t, RefreshFailed, report.Results[0].Record.Result)
@@ -178,13 +180,13 @@ func TestRefresh_OneAtATime(t *testing.T) {
 
 	release, err := mdservice.LockRefresh("pid 42 on elsewhere", refreshNow.Add(-time.Hour))
 	require.NoError(t, err)
-	_, err = refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", refreshNow, nil, nil)
+	_, err = refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", "run-1", refreshNow, nil, nil)
 	require.ErrorIs(t, err, ErrRefreshRunning)
 	assert.Contains(t, err.Error(), "pid 42 on elsewhere since 2024-01-03T11:05:00Z")
 	assert.Empty(t, f.reqs)
 
 	require.NoError(t, release())
-	_, err = refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", refreshNow, nil, nil)
+	_, err = refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", "run-1", refreshNow, nil, nil)
 	require.NoError(t, err, "free once the holder releases it")
 }
 
@@ -193,7 +195,7 @@ func TestRefresh_ABadLaterMonthPublishesNothing(t *testing.T) {
 	enroll(t, refreshEURUSD, "2024-01-30")
 	jan31 := utc(2024, 1, 31, 12).Add(5 * time.Minute)
 	f := &dlFetcher{series: dlHourly(utc(2024, 1, 30, 0), 36)} // through 2024-01-31 11:00
-	_, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", jan31, nil, nil)
+	_, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", "run-1", jan31, nil, nil)
 	require.NoError(t, err)
 	janFile := filepath.Join(root, "oanda", "canonical", "EURUSD", "2024", "01", "EURUSD-2024-01-h1.csv")
 	before, err := os.ReadFile(janFile)
@@ -205,7 +207,7 @@ func TestRefresh_ABadLaterMonthPublishesNothing(t *testing.T) {
 	bad.BidHigh, bad.BidLow = bad.BidLow, bad.BidHigh
 	f.series[50] = bad
 	feb1 := utc(2024, 2, 1, 12).Add(5 * time.Minute)
-	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", feb1, nil, nil)
+	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", "run-1", feb1, nil, nil)
 	require.ErrorIs(t, err, ErrSeriesRefreshFailed)
 	rec := report.Results[0].Record
 	assert.Equal(t, RefreshFailed, rec.Result)
@@ -223,7 +225,7 @@ func TestRefresh_APublishFailureRestoresTheSeries(t *testing.T) {
 	root := storetest.Root(t)
 	enroll(t, refreshEURUSD, "2024-01-30")
 	f := &dlFetcher{series: dlHourly(utc(2024, 1, 30, 0), 36)} // through 2024-01-31 11:00
-	_, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", utc(2024, 1, 31, 12).Add(5*time.Minute), nil, nil)
+	_, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", "run-1", utc(2024, 1, 31, 12).Add(5*time.Minute), nil, nil)
 	require.NoError(t, err)
 	janFile := filepath.Join(root, "oanda", "canonical", "EURUSD", "2024", "01", "EURUSD-2024-01-h1.csv")
 	before, err := os.ReadFile(janFile)
@@ -239,7 +241,7 @@ func TestRefresh_APublishFailureRestoresTheSeries(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root writes through a read-only directory")
 	}
-	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", utc(2024, 2, 1, 12).Add(5*time.Minute), nil, nil)
+	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", "run-1", utc(2024, 2, 1, 12).Add(5*time.Minute), nil, nil)
 	require.ErrorIs(t, err, ErrSeriesRefreshFailed)
 	rec := report.Results[0].Record
 	assert.Equal(t, RefreshFailed, rec.Result)
@@ -254,7 +256,7 @@ func TestRefresh_APublishFailureRestoresTheSeries(t *testing.T) {
 func TestRefresh_AnEmptyFirstResponseIsIncomplete(t *testing.T) {
 	storetest.Root(t)
 	enroll(t, refreshEURUSD, "2024-01-02")
-	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(&dlFetcher{}), "test", refreshNow, nil, nil)
+	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(&dlFetcher{}), "test", "run-1", refreshNow, nil, nil)
 	require.ErrorIs(t, err, ErrSeriesRefreshFailed)
 	rec := report.Results[0].Record
 	assert.Equal(t, RefreshIncomplete, rec.Result, "no published coverage after a due backfill is not ok")
@@ -278,7 +280,7 @@ func TestRefresh_AnInteriorGapThatReachesTheCutoffPublishesNothing(t *testing.T)
 	enroll(t, refreshEURUSD, "2024-01-02")
 	f := &dlFetcher{series: without(dlHourly(utc(2024, 1, 2, 0), 36), utc(2024, 1, 3, 10))} // through 11:00, no 10:00
 
-	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", refreshNow, nil, nil)
+	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", "run-1", refreshNow, nil, nil)
 	require.ErrorIs(t, err, ErrSeriesRefreshFailed)
 	rec := report.Results[0].Record
 	assert.Equal(t, RefreshFailed, rec.Result, "reaching the cutoff over a hole is not ok")
@@ -289,7 +291,7 @@ func TestRefresh_AnInteriorGapThatReachesTheCutoffPublishesNothing(t *testing.T)
 
 	// Once the provider serves the bar, the next run publishes the whole span.
 	f.series = dlHourly(utc(2024, 1, 2, 0), 36)
-	report, err = refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", refreshNow, nil, nil)
+	report, err = refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", "run-1", refreshNow, nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, RefreshOK, report.Results[0].Record.Result)
 	assert.Equal(t, utc(2024, 1, 3, 11), report.Results[0].Record.LastBar)
@@ -299,18 +301,24 @@ func TestRefresh_AGapInTheNewSpanOfAnEstablishedSeriesLeavesItUnchanged(t *testi
 	root := storetest.Root(t)
 	enroll(t, refreshEURUSD, "2024-01-02")
 	f := &dlFetcher{series: dlHourly(utc(2024, 1, 2, 0), 30)} // through 2024-01-03 05:00
-	_, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", utc(2024, 1, 3, 6).Add(5*time.Minute), nil, nil)
+	_, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", "run-1", utc(2024, 1, 3, 6).Add(5*time.Minute), nil, nil)
 	require.NoError(t, err)
 	jan := filepath.Join(root, "oanda", "canonical", "EURUSD", "2024", "01", "EURUSD-2024-01-h1.csv")
 	before, err := os.ReadFile(jan)
 	require.NoError(t, err)
 
 	f.series = without(dlHourly(utc(2024, 1, 2, 0), 36), utc(2024, 1, 3, 8))
-	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", refreshNow, nil, nil)
+	report, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", "run-1", refreshNow, nil, nil)
 	require.ErrorIs(t, err, ErrSeriesRefreshFailed)
 	assert.Contains(t, report.Results[0].Record.Error, "1 bars missing from 2024-01-03T08:00:00Z")
 	assert.Equal(t, utc(2024, 1, 3, 5), report.Results[0].Record.LastBar, "the watermark stays before the hole")
 	after, err := os.ReadFile(jan)
 	require.NoError(t, err)
 	assert.Equal(t, before, after)
+}
+
+func TestNewRefreshRun_IsUniquePerRun(t *testing.T) {
+	a, b := NewRefreshRun(refreshNow), NewRefreshRun(refreshNow)
+	assert.True(t, strings.HasPrefix(a, "refresh-20240103T120500Z-"), a)
+	assert.NotEqual(t, a, b)
 }

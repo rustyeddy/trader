@@ -408,8 +408,10 @@ canonical bar (or `--from` when the series has none), and prints the plan: state
 last and expected bar, action and window. A current series is left alone; Stooq
 is historical and is skipped; Alpaca and composite series are published whole, as
 `data download` does for them. Each series' attempt (start and end, `ok`, `failed`
-or `skipped`, the error, the last bar and state afterwards) is recorded in the
-store. OANDA months are converted first and published only if every one is clean
+or `skipped`, the error, the last bar and state afterwards, the cutoff it aimed for,
+and the run that made it) is recorded in the store. The run is systemd's
+`INVOCATION_ID` when the nightly unit runs the refresh, otherwise a generated id;
+`trader data refresh` prints it first. OANDA months are converted first and published only if every one is clean
 and no bar is missing from the watermark on that the calendar and the known
 provider holes do not explain (the watermark would otherwise move past a hole that
 is never fetched again); a write that fails restores the months already written,
