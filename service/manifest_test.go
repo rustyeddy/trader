@@ -303,3 +303,70 @@ func TestBuildManifest_ASeriesThatKeepsMovingIsReportedNotRetriedForever(t *test
 	assert.False(t, v.OK)
 	assert.Contains(t, v.LoadError, "republished while it was read")
 }
+
+func TestBuildManifest_ReportsEachDatasetsEnrollmentAndLastRefresh(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	buildHours(t, "EURUSD", utc(2024, 1, 10, 9), 3)
+	buildHours(t, "GBPUSD", utc(2024, 1, 10, 9), 3)
+	buildHours(t, "USDJPY", utc(2024, 1, 10, 9), 3)
+	eur := SeriesKey{Source: "oanda", Instrument: "EURUSD", Interval: "h1"}
+	jpy := SeriesKey{Source: "oanda", Instrument: "USDJPY", Interval: "h1"}
+	enrolledAt := utc(2024, 1, 9, 0)
+	for _, k := range []SeriesKey{eur, jpy} {
+		_, _, err := Enroll(ctx, Enrollment{SeriesKey: k, From: "2024-01-01"}, enrolledAt)
+		require.NoError(t, err)
+	}
+	rec := RefreshRecord{Started: utc(2024, 1, 10, 11), Ended: utc(2024, 1, 10, 11), Result: RefreshOK,
+		LastBar: utc(2024, 1, 10, 11), State: SeriesCurrent, Cutoff: utc(2024, 1, 10, 11)}
+	require.NoError(t, mdservice.RecordRefresh(ctx, eur, rec))
+	_, err := Withdraw(ctx, jpy, utc(2024, 1, 10, 0))
+	require.NoError(t, err)
+
+	m := manifestAt(t, manifestNow)
+
+	e := datasetOf(t, m, "oanda", "EURUSD", "h1")
+	assert.Equal(t, ManifestEnrollment{State: "active", From: "2024-01-01", EnrolledAt: ptr(enrolledAt), LastRefresh: &rec}, e.Enrollment)
+	assert.True(t, e.Default, "an unqualified read of EURUSD h1 reads OANDA")
+	j := datasetOf(t, m, "oanda", "USDJPY", "h1")
+	assert.Equal(t, "inactive", j.Enrollment.State)
+	assert.Equal(t, ptr(utc(2024, 1, 10, 0)), j.Enrollment.WithdrawnAt)
+	assert.Equal(t, ManifestEnrollment{State: EnrollmentNone}, datasetOf(t, m, "oanda", "GBPUSD", "h1").Enrollment)
+
+	data, err := json.Marshal(datasetOf(t, m, "oanda", "GBPUSD", "h1"))
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"default":true,"enrollment":{"state":"not_enrolled"}`, "every dataset reports enrollment")
+	data, err = json.Marshal(e)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"last_refresh":{"started":"2024-01-10T11:00:00Z","ended":"2024-01-10T11:00:00Z","result":"ok","last_bar":"2024-01-10T11:00:00Z","state":"current","cutoff":"2024-01-10T11:00:00Z"}`)
+}
+
+func TestBuildManifest_AnEnrolledSeriesWithNoDataIsListed(t *testing.T) {
+	storetest.Root(t)
+	buildHours(t, "EURUSD", utc(2024, 1, 10, 9), 3)
+	buildHours(t, "USDJPY", utc(2024, 1, 10, 9), 3)
+	_, _, err := Enroll(context.Background(), Enrollment{SeriesKey: SeriesKey{Source: "oanda", Instrument: "GBPUSD", Interval: "h1"}, From: "2024-01-01"}, manifestNow)
+	require.NoError(t, err)
+
+	m := manifestAt(t, manifestNow)
+
+	var order []string
+	for _, d := range m.Datasets {
+		order = append(order, d.Instrument)
+	}
+	assert.Equal(t, []string{"EURUSD", "GBPUSD", "USDJPY"}, order, "in the manifest's order")
+	g := datasetOf(t, m, "oanda", "GBPUSD", "h1")
+	assert.Equal(t, SeriesUnknown, g.State)
+	assert.Equal(t, "enrolled; no data held yet", g.Reason)
+	assert.Equal(t, FreshUnknown, g.Freshness.State)
+	assert.Nil(t, g.Coverage)
+	assert.Equal(t, "active", g.Enrollment.State)
+	assert.Nil(t, g.Enrollment.LastRefresh, "no attempt yet")
+}
+
+func TestBuildManifest_OnlyTheDefaultSourceIsMarkedDefault(t *testing.T) {
+	storetest.Root(t)
+	buildSPY(t, stooqRow("20240327", "10"), stooqRow("20240328", "20"))
+	m := manifestAt(t, utc(2024, 4, 2, 12))
+	assert.False(t, datasetOf(t, m, "stooq", "SPY", "d1").Default, "an unqualified read reads OANDA, which has no SPY")
+}

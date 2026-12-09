@@ -365,13 +365,18 @@ type SeriesResult struct {
 	Err error
 }
 
+// DefaultSource is the source a read that names none reads (a backtest, a REST
+// bars request, a strategy run): SourceOANDA, for every instrument and interval.
+// The manifest marks the dataset it resolves to as the default.
+func DefaultSource() string { return SourceOANDA }
+
 // readableSource is the source a read of the instruments names (empty means
-// SourceOANDA), or why they cannot be read from it: a source other than
+// DefaultSource), or why they cannot be read from it: a source other than
 // SourceOANDA, SourceStooq, SourceAlpaca and SourceComposite, or a trade-price series the source
 // does not have (mdservice.SupportsSeries).
 func readableSource(source string, instruments []string, interval string) (string, error) {
 	if source == "" {
-		source = SourceOANDA
+		source = DefaultSource()
 	}
 	switch {
 	case source == SourceOANDA:

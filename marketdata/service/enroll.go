@@ -216,15 +216,20 @@ func (s *Enrolled) index(k SeriesKey) int {
 }
 
 func (s *Enrolled) sort() {
-	slices.SortFunc(s.Series, func(a, b Enrollment) int {
-		if c := strings.Compare(a.Source, b.Source); c != 0 {
-			return c
-		}
-		if c := compareIntervals(a.Interval, b.Interval); c != 0 {
-			return c
-		}
-		return strings.Compare(a.Instrument, b.Instrument)
-	})
+	slices.SortFunc(s.Series, func(a, b Enrollment) int { return CompareSeries(a.SeriesKey, b.SeriesKey) })
+}
+
+// CompareSeries is the order every series list uses (Inventory, the
+// enrolled-series store, the manifest): by source, then interval (shortest
+// first, an empty one last), then instrument.
+func CompareSeries(a, b SeriesKey) int {
+	if c := strings.Compare(a.Source, b.Source); c != 0 {
+		return c
+	}
+	if c := compareIntervals(a.Interval, b.Interval); c != 0 {
+		return c
+	}
+	return strings.Compare(a.Instrument, b.Instrument)
 }
 
 func decodeEnrolled(data []byte) (Enrolled, error) {

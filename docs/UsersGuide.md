@@ -574,8 +574,11 @@ Each row describes one publication: a series a refresh republishes while the
 manifest reads it is read again.
 `--format json` prints the manifest as one object, the same one `trader serve` returns
 at `GET /v1/marketdata/manifest`; its fields are in [the REST API guide](rest-api.md#corpus-manifest).
-Enrollment and the last refresh will be added to each dataset with the
-enrolled-series store (#805). The command exits zero once it has read the data root:
+Each row also says whether its dataset is the default an unqualified read resolves to
+(today always OANDA), and its enrollment: `active`, `inactive` or `not_enrolled`, with
+the last refresh attempt (result, when it ended, the last bar and the cutoff it aimed
+for); the table shows the enrollment state and the last result and time. An enrolled
+series that holds no data yet is listed too. The command exits zero once it has read the data root:
 it reports, it does not gate.
 
 ### Auditing a range

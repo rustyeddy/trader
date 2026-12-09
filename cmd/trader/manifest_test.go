@@ -32,12 +32,12 @@ func TestDataManifest_PrintsOneRowPerDatasetWithoutAToken(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, strings.Join([]string{
 		"manifest v1 as of 2024-01-10T12:00:00Z, data root " + root,
-		"Source     Feed  Instrument  Interval  State            Freshness  First bar          Last bar           Latest expected    Bars  Unexplained gaps  Bad records  Audit",
-		"dukascopy  -     EURUSD      -         raw_only         unknown    -                  -                  -                  -     -                 -            -",
-		"oanda      -     EURUSD      m1        raw_only         unknown    -                  -                  -                  -     -                 -            -",
-		"oanda      -     EURUSD      h1        current          current    2024-01-10T10:00Z  2024-01-10T11:00Z  2024-01-10T11:00Z  2     0                 0            OK",
-		"oanda      -     GBPUSD      h1        raw_only         unknown    -                  -                  -                  -     -                 -            -",
-		"oanda      -     USDJPY      h1        needs_attention  unknown    -                  -                  -                  -     -                 -            -",
+		"Source     Feed  Instrument  Interval  State            Freshness  First bar          Last bar           Latest expected    Bars  Unexplained gaps  Bad records  Audit  Enrollment    Last refresh",
+		"dukascopy  -     EURUSD      -         raw_only         unknown    -                  -                  -                  -     -                 -            -      not_enrolled  -",
+		"oanda      -     EURUSD      m1        raw_only         unknown    -                  -                  -                  -     -                 -            -      not_enrolled  -",
+		"oanda      -     EURUSD      h1        current          current    2024-01-10T10:00Z  2024-01-10T11:00Z  2024-01-10T11:00Z  2     0                 0            OK     not_enrolled  -",
+		"oanda      -     GBPUSD      h1        raw_only         unknown    -                  -                  -                  -     -                 -            -      not_enrolled  -",
+		"oanda      -     USDJPY      h1        needs_attention  unknown    -                  -                  -                  -     -                 -            -      not_enrolled  -",
 		"",
 	}, "\n"), out)
 }

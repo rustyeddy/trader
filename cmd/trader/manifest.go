@@ -93,7 +93,7 @@ func (a *app) runManifest(cmd *cobra.Command, f manifestFlags) error {
 	}
 	_, err = fmt.Fprintf(out, "manifest v%d as of %s, data root %s\n", m.Version, m.AsOf.Format(time.RFC3339), store.Root())
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	_, werr := fmt.Fprintln(w, "Source\tFeed\tInstrument\tInterval\tState\tFreshness\tFirst bar\tLast bar\tLatest expected\tBars\tUnexplained gaps\tBad records\tAudit")
+	_, werr := fmt.Fprintln(w, "Source\tFeed\tInstrument\tInterval\tState\tFreshness\tFirst bar\tLast bar\tLatest expected\tBars\tUnexplained gaps\tBad records\tAudit\tEnrollment\tLast refresh")
 	err = errors.Join(err, werr)
 	for _, d := range m.Datasets {
 		first, bars, gaps, bad, audit := "-", "-", "-", "-", "-"
@@ -103,9 +103,14 @@ func (a *app) runManifest(cmd *cobra.Command, f manifestFlags) error {
 		if v := d.Validation; v != nil {
 			bad, audit = fmt.Sprint(v.BadRecords), okText(v.OK)
 		}
-		_, werr := fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+		refreshed := "-"
+		if r := d.Enrollment.LastRefresh; r != nil {
+			refreshed = string(r.Result) + " " + r.Ended.UTC().Format("2006-01-02T15:04Z")
+		}
+		_, werr := fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			d.Source, dash(d.Feed), d.Instrument, dash(d.Interval), d.State, d.Freshness.State, first,
-			barTime(d.Freshness.LastBar), barTime(d.Freshness.LatestExpected), bars, gaps, bad, audit)
+			barTime(d.Freshness.LastBar), barTime(d.Freshness.LatestExpected), bars, gaps, bad, audit,
+			d.Enrollment.State, refreshed)
 		err = errors.Join(err, werr)
 	}
 	return wrapManifestWrite(errors.Join(err, w.Flush()))
