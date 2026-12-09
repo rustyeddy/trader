@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -182,6 +184,9 @@ type RefreshConfig struct {
 	// Owner names the process in the refresh lock, such as "pid 4242 on host";
 	// the transport knows it.
 	Owner string
+	// Run identifies this refresh run in every attempt it records
+	// (RefreshRecord.Run); empty means one is generated.
+	Run string
 }
 
 // SeriesRefresh is what refreshing one series came to.
@@ -218,7 +223,11 @@ func Refresh(ctx context.Context, log *slog.Logger, cfg RefreshConfig, plan func
 		}
 		return alpacaClient(cfg.Alpaca)
 	}}
-	return refreshEnrolled(ctx, log, f, cfg.Owner, cfg.Now, plan, report)
+	run := cfg.Run
+	if run == "" {
+		run = NewRefreshRun(cfg.Now)
+	}
+	return refreshEnrolled(ctx, log, f, cfg.Owner, run, cfg.Now, plan, report)
 }
 
 // refreshers build each provider's client when a series first needs it, so a
@@ -228,7 +237,7 @@ type refreshers struct {
 	alpaca func() (AlpacaFetcher, error)
 }
 
-func refreshEnrolled(ctx context.Context, log *slog.Logger, f refreshers, owner string, now time.Time, planned func(RefreshPlan), report func(SeriesRefresh)) (RefreshReport, error) {
+func refreshEnrolled(ctx context.Context, log *slog.Logger, f refreshers, owner, run string, now time.Time, planned func(RefreshPlan), report func(SeriesRefresh)) (RefreshReport, error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
@@ -257,7 +266,7 @@ func refreshEnrolled(ctx context.Context, log *slog.Logger, f refreshers, owner 
 		if err := ctx.Err(); err != nil {
 			return out, err
 		}
-		rec := RefreshRecord{Started: time.Now().UTC(), Result: RefreshOK}
+		rec := RefreshRecord{Started: time.Now().UTC(), Result: RefreshOK, Run: run}
 		var stepErr error
 		switch it.Action {
 		case ActionSkip:
@@ -378,6 +387,17 @@ func refreshTrade(ctx context.Context, log *slog.Logger, c AlpacaFetcher, it Ref
 	}
 	_, err := BuildAlpaca(ctx, log, AlpacaBuildRequest{Instrument: it.Instrument, BuiltAt: now}, nil)
 	return err
+}
+
+// NewRefreshRun generates the id of a refresh run that has none from its
+// caller: the time it started and random bits.
+func NewRefreshRun(now time.Time) string {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return "refresh-" + now.UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(b[:])
 }
 
 // lockRefresh takes the refresh lock (mdservice.LockRefresh) for owner.

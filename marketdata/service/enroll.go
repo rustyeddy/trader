@@ -73,6 +73,11 @@ type RefreshRecord struct {
 	// or for a series with no bar yet, the one expected once it has bars. A check
 	// judges the attempt against it, not against a later clock. Zero when unknown.
 	Cutoff time.Time `yaml:"cutoff,omitempty" json:"cutoff,omitzero"`
+	// Run identifies the refresh run that made the attempt: systemd's
+	// INVOCATION_ID when a unit ran trader data refresh, otherwise an id the run
+	// generated. A check triggered by a run can tell its attempts from another
+	// run's.
+	Run string `yaml:"run,omitempty" json:"run,omitempty"`
 }
 
 // Enrollment is one series Trader has been asked to keep current.

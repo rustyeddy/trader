@@ -239,8 +239,11 @@ the same data root and time. It reads only, and fetches nothing from a provider.
   nothing deleted) or `not_enrolled`; `from` is the first day of the history wanted,
   with `enrolled_at` and `withdrawn_at`. `last_refresh` is the last refresh attempt:
   `started`, `ended`, `result` (`ok`, `failed`, `skipped`, `incomplete`), `error`,
-  `last_bar` and `state` after it, and `cutoff`, the latest bar it aimed for, so a
-  check judges the attempt against its own target rather than a later clock. It is
+  `last_bar` and `state` after it, `cutoff`, the latest bar it aimed for, so a
+  check judges the attempt against its own target rather than a later clock, and
+  `run`, the refresh run that made it (systemd's `INVOCATION_ID` when the nightly unit
+  ran `trader data refresh`, otherwise a generated `refresh-<time>-<hex>`), so a check
+  the unit triggers can tell that run's attempts from a manual or REST run's. It is
   absent before the first attempt. An enrolled series that holds no data yet has a
   row too, `state: "unknown"`, `reason: "enrolled; no data held yet"`.
 

@@ -134,6 +134,10 @@ func (a *app) runEnroll(cmd *cobra.Command, f enrollFlags, enroll bool) error {
 	return wrapWrite(err)
 }
 
+// envInvocationID is the id systemd gives each run of a unit; a refresh run by
+// the nightly unit records it in every attempt (RefreshRecord.Run).
+const envInvocationID = "INVOCATION_ID"
+
 type refreshFlags struct {
 	config, dataRoot string
 	dryRun           bool
@@ -168,7 +172,10 @@ refresh runs at a time, across processes: it holds an OS lock on
 The credentials are read only from the environment, as data download reads them:
 ` + envOANDAToken + ` for OANDA, ` + envAlpacaKeyID + ` and ` + envAlpacaSecretKey + ` for Alpaca and
 composite series. A series whose credential is missing fails; the others go on.
-It is made to run nightly from a systemd timer (see the Users Guide).`,
+It is made to run nightly from a systemd timer (see the Users Guide). Every attempt
+records the run that made it: systemd's INVOCATION_ID under a unit, else a
+generated id, printed first, so a check the unit triggers can tell its attempts
+from a manual or REST run's.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error { return a.runRefresh(cmd, f) },
 	}
@@ -207,10 +214,17 @@ func (a *app) runRefresh(cmd *cobra.Command, f refreshFlags) error {
 		return writePlan(out, plan)
 	}
 	var writeErr error
+	rc := a.refreshConfig(cfg)
+	// Under systemd the run is the unit's invocation, so a check the unit
+	// triggers can tell this run's attempts from another's.
+	if rc.Run = strings.TrimSpace(a.getenv(envInvocationID)); rc.Run == "" {
+		rc.Run = service.NewRefreshRun(rc.Now)
+	}
 	report, err := service.Refresh(ctx, logging.WithComponent(slog.Default(), logging.ComponentMarketData),
-		a.refreshConfig(cfg), func(p service.RefreshPlan) {
+		rc, func(p service.RefreshPlan) {
 			if text {
-				writeErr = errors.Join(writeErr, writePlan(out, p))
+				_, werr := fmt.Fprintf(out, "refresh run %s\n", rc.Run)
+				writeErr = errors.Join(writeErr, werr, writePlan(out, p))
 			}
 		}, func(r service.SeriesRefresh) {
 			if text {

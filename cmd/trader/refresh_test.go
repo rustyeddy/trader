@@ -136,3 +136,22 @@ func TestRefreshCommands_AreTransportOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestDataRefresh_RecordsTheSystemdInvocationAsTheRun(t *testing.T) {
+	srv := newFakeOANDA(t, utc(2024, 1, 2, 0), 36)
+	root := storetest.Root(t)
+	enrollEURUSD(t, root)
+	cfg := writeConfig(t, "marketdata:\n  base_url: "+srv.URL+"\n")
+
+	out, _, err := runAt(t, map[string]string{envOANDAToken: testToken, envInvocationID: "312bc7896db94c8195f67ff902dac0d8"},
+		"data", "refresh", "--config", cfg, "--data-root", root)
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(out, "refresh run 312bc7896db94c8195f67ff902dac0d8\n"), out)
+	data, err := os.ReadFile(filepath.Join(root, "enrolled.yml"))
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "run: 312bc7896db94c8195f67ff902dac0d8")
+
+	out, _, err = runAt(t, map[string]string{envOANDAToken: testToken}, "data", "refresh", "--config", cfg, "--data-root", root)
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(out, "refresh run refresh-2024"), "without systemd a run id is generated: %s", out)
+}
