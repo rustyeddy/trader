@@ -253,7 +253,11 @@ the same data root and time. It reads only, and fetches nothing from a provider.
 ```
 
 The store is read after the data, so a `last_refresh` is never older than the
-publication its row describes.
+publication its row describes. A row whose `last_refresh.last_bar` is later than its own
+coverage (a refresh landed after that row was audited) is read again, data then store,
+up to three times; if the two still disagree, its `validation.ok` is false with a
+`load_error` saying so, so a check fails closed rather than certify bars the audit did
+not see.
 
 Each row describes one publication: a series is judged again after its audit, and a
 row that a refresh changed in between is read again (at most three times; a series

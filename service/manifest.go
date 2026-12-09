@@ -204,37 +204,77 @@ func buildManifest(ctx context.Context, log *slog.Logger, now time.Time, audit a
 		m.Datasets = append(m.Datasets, d)
 	}
 	// The store is read after the data, so a refresh record is never older than
-	// the publication its row describes.
+	// the publication its row describes. A row whose recorded refresh reached a
+	// later bar than the row's own audit (a refresh landed after that row was
+	// read) is read again, data then store, until the two agree.
 	enrolled, err := mdservice.ReadEnrolled()
 	if err != nil {
 		return Manifest{}, err
 	}
 	m.Datasets = withEnrollment(m.Datasets, enrolled)
+	for i := range m.Datasets {
+		for attempt := 1; behindItsRefresh(m.Datasets[i]); attempt++ {
+			d := &m.Datasets[i]
+			if attempt > manifestAttempts {
+				if d.Validation == nil {
+					d.Validation = &ManifestValidation{}
+				}
+				d.Validation.OK = false
+				d.Validation.LoadError = fmt.Sprintf("the last refresh reached %s but the data read ends earlier, %d times; read the manifest again",
+					d.Enrollment.LastRefresh.LastBar.UTC().Format(time.RFC3339), manifestAttempts)
+				break
+			}
+			s, err := mdservice.InventorySeries(ctx, d.Source, d.Instrument, d.Interval, now)
+			if err != nil {
+				return Manifest{}, err
+			}
+			again, err := manifestDataset(ctx, log, s, now, audit)
+			if err != nil {
+				return Manifest{}, err
+			}
+			if enrolled, err = mdservice.ReadEnrolled(); err != nil {
+				return Manifest{}, err
+			}
+			attach(&again, enrolled.Series)
+			*d = again
+		}
+	}
 	return m, nil
+}
+
+// behindItsRefresh reports whether a row's recorded refresh reached a later bar
+// than the row's data: the record and the audit saw different publications, and
+// a check trusting the record would certify coverage the audit did not see. A row
+// ahead of its record (a build by hand after the refresh) is consistent.
+func behindItsRefresh(d ManifestDataset) bool {
+	r := d.Enrollment.LastRefresh
+	if r == nil || r.LastBar.IsZero() {
+		return false
+	}
+	last := d.Freshness.LastBar
+	if d.Coverage != nil && d.Coverage.LastBar != nil {
+		last = d.Coverage.LastBar
+	}
+	return last == nil || r.LastBar.After(*last)
 }
 
 // withEnrollment sets each row's enrollment and default, and adds a row for each
 // enrolled series that holds no data yet, so an enrollment never goes unreported.
 func withEnrollment(rows []ManifestDataset, enrolled Enrolled) []ManifestDataset {
-	byKey := make(map[SeriesKey]Enrollment, len(enrolled.Series))
-	for _, e := range enrolled.Series {
-		byKey[e.SeriesKey] = e
-	}
 	seen := make(map[SeriesKey]bool, len(rows))
 	for i := range rows {
-		k := SeriesKey{Source: rows[i].Source, Instrument: rows[i].Instrument, Interval: rows[i].Interval}
-		seen[k] = true
-		rows[i].Enrollment = manifestEnrollment(byKey[k])
-		rows[i].Default = k.Source == DefaultSource()
+		seen[SeriesKey{Source: rows[i].Source, Instrument: rows[i].Instrument, Interval: rows[i].Interval}] = true
+		attach(&rows[i], enrolled.Series)
 	}
 	added := false
 	for _, e := range enrolled.Series {
 		if seen[e.SeriesKey] {
 			continue
 		}
-		rows = append(rows, ManifestDataset{Source: e.Source, Instrument: e.Instrument, Interval: e.Interval,
-			State: SeriesUnknown, Reason: "enrolled; no data held yet", Freshness: Freshness{State: FreshUnknown},
-			Default: e.Source == DefaultSource(), Enrollment: manifestEnrollment(e)})
+		d := ManifestDataset{Source: e.Source, Instrument: e.Instrument, Interval: e.Interval,
+			State: SeriesUnknown, Reason: "enrolled; no data held yet", Freshness: Freshness{State: FreshUnknown}}
+		attach(&d, enrolled.Series)
+		rows = append(rows, d)
 		added = true
 	}
 	if added {
@@ -244,6 +284,18 @@ func withEnrollment(rows []ManifestDataset, enrolled Enrolled) []ManifestDataset
 		})
 	}
 	return rows
+}
+
+// attach sets a row's enrollment from the store's series, and whether it is the
+// default dataset.
+func attach(d *ManifestDataset, series []Enrollment) {
+	k := SeriesKey{Source: d.Source, Instrument: d.Instrument, Interval: d.Interval}
+	var e Enrollment
+	if i := slices.IndexFunc(series, func(x Enrollment) bool { return x.SeriesKey == k }); i >= 0 {
+		e = series[i]
+	}
+	d.Enrollment = manifestEnrollment(e)
+	d.Default = k.Source == DefaultSource()
 }
 
 // manifestEnrollment is a store entry as the manifest reports it; the zero

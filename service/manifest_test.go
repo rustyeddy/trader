@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -369,4 +370,60 @@ func TestBuildManifest_OnlyTheDefaultSourceIsMarkedDefault(t *testing.T) {
 	buildSPY(t, stooqRow("20240327", "10"), stooqRow("20240328", "20"))
 	m := manifestAt(t, utc(2024, 4, 2, 12))
 	assert.False(t, datasetOf(t, m, "stooq", "SPY", "d1").Default, "an unqualified read reads OANDA, which has no SPY")
+}
+
+// TestBuildManifest_ARefreshAfterARowsAuditDoesNotCertifyCoverageItDidNotSee is the
+// regression for the review of #810: EUR/USD is audited through 10:00, then a
+// refresh publishes 11:00 and records ok while GBP/USD is audited. The EUR/USD
+// row must not pair the 10:00 coverage with the 11:00 record.
+func TestBuildManifest_ARefreshAfterARowsAuditDoesNotCertifyCoverageItDidNotSee(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	buildHours(t, "EURUSD", utc(2024, 1, 10, 9), 2) // 09:00 and 10:00
+	buildHours(t, "GBPUSD", utc(2024, 1, 10, 9), 3)
+	eur := SeriesKey{Source: "oanda", Instrument: "EURUSD", Interval: "h1"}
+	_, _, err := Enroll(ctx, Enrollment{SeriesKey: eur, From: "2024-01-10"}, manifestNow)
+	require.NoError(t, err)
+	refreshed := false
+	audit := func(ctx context.Context, log *slog.Logger, req AuditRequest) (AuditReport, error) {
+		if !refreshed && slices.Contains(req.Instruments, "GBPUSD") {
+			refreshed = true
+			// The refresh publishes 11:00.
+			key := oanda.PartitionKey{Symbol: "EURUSD", Interval: oanda.RawH1, Year: 2024, Month: time.January}
+			recs := []oanda.Record{rec(utc(2024, 1, 10, 9), true), rec(utc(2024, 1, 10, 10), true), rec(utc(2024, 1, 10, 11), true)}
+			require.NoError(t, oanda.WritePartition(ctx, key, recs, false))
+			require.NoError(t, BuildCanonical(ctx, nil, janToMar("EURUSD"), nil))
+			require.NoError(t, mdservice.RecordRefresh(ctx, eur, RefreshRecord{Started: manifestNow, Ended: manifestNow,
+				Result: RefreshOK, LastBar: utc(2024, 1, 10, 11), State: SeriesCurrent, Cutoff: utc(2024, 1, 10, 11)}))
+		}
+		return Audit(ctx, log, req)
+	}
+
+	m, err := buildManifest(ctx, nil, manifestNow, audit)
+
+	require.NoError(t, err)
+	require.True(t, refreshed)
+	d := datasetOf(t, m, "oanda", "EURUSD", "h1")
+	require.NotNil(t, d.Enrollment.LastRefresh)
+	assert.Equal(t, utc(2024, 1, 10, 11), d.Enrollment.LastRefresh.LastBar)
+	assert.Equal(t, ptr(utc(2024, 1, 10, 11)), d.Coverage.LastBar, "the row is read again and covers what the refresh recorded")
+	assert.Equal(t, 3, d.Coverage.Bars)
+	assert.Equal(t, FreshCurrent, d.Freshness.State)
+	assert.True(t, d.Validation.OK)
+}
+
+func TestBuildManifest_ARecordThatNeverMatchesTheDataFailsValidation(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	buildHours(t, "EURUSD", utc(2024, 1, 10, 9), 3) // to 11:00
+	eur := SeriesKey{Source: "oanda", Instrument: "EURUSD", Interval: "h1"}
+	_, _, err := Enroll(ctx, Enrollment{SeriesKey: eur, From: "2024-01-10"}, manifestNow)
+	require.NoError(t, err)
+	require.NoError(t, mdservice.RecordRefresh(ctx, eur, RefreshRecord{Started: manifestNow, Ended: manifestNow,
+		Result: RefreshOK, LastBar: utc(2024, 1, 10, 13), Cutoff: utc(2024, 1, 10, 13)}))
+
+	d := datasetOf(t, manifestAt(t, manifestNow), "oanda", "EURUSD", "h1")
+
+	assert.False(t, d.Validation.OK, "fails closed rather than certify bars the data does not hold")
+	assert.Contains(t, d.Validation.LoadError, "the last refresh reached 2024-01-10T13:00:00Z but the data read ends earlier")
 }
