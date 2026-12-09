@@ -25,6 +25,8 @@ go run ./cmd/trader   # or run without building
 | `trader data status` | Shows which canonical months a range can load (loaded, bad, missing, stale) without changing anything, from OANDA, Stooq (`--source stooq`), Alpaca (`--source alpaca`) or the composed series (`--source composite`). Needs no token and makes no network call. |
 | `trader data summary` | Counts the market data the data root holds, one row per source and interval: current, behind, needs attention, raw only, unknown. Needs no instrument, range, token or network. |
 | `trader data manifest` | Lists every dataset the data root holds, with its properties, coverage, freshness (current, behind, unknown) and validation: the corpus manifest, also served at `GET /v1/marketdata/manifest`. Needs no instrument, range, token or network. |
+| `trader data enroll` / `withdraw` | Adds a series to the enrolled-series store (`<data root>/enrolled.yml`) so the nightly refresh keeps it current, or withdraws it: it is no longer refreshed and nothing is deleted. |
+| `trader data refresh` | Brings every enrolled series up to date from its watermark: download, build, validate, publish. Prints the download plan first (`--dry-run` prints only the plan). Run nightly by a systemd timer. |
 | `trader backtest` | Backtests canonical bars from the data store: EMAX on each instrument, one shared account; `--source stooq --research-only` or `--source composite --research-only` for SPY. Needs no token and makes no network call. |
 
 Global flags, accepted by every command: `--log-level` (DEBUG, INFO, WARN, ERROR;
@@ -383,18 +385,77 @@ never touched, and rebuilt with `trader data build`. Delete them yourself once
 `trader data audit` passes on the rebuilt data. The old layout is not read after the
 move: there is no fallback.
 
+### Keeping series current
+
+Investor declares which datasets research wants; Trader keeps them current
+(ADR-101). The series to maintain are Trader's state, in `<data root>/enrolled.yml`,
+changed only by these commands or the REST API:
+
+```sh
+trader data enroll --source oanda --instrument EURUSD --interval h1 --from 2020-01-01
+trader data withdraw --source oanda --instrument EURUSD --interval h1   # stops refreshing; deletes nothing
+trader data refresh --dry-run    # the download plan only
+trader data refresh              # plan, then download, build and publish each series
+```
+
+A series can be enrolled when a source supplies it: OANDA at `h1` or `d1`, or a
+Stooq, Alpaca or composite series whose market rules Trader has. Enrolling an
+active series again only changes `--from`; enrolling a withdrawn one reactivates
+it.
+
+`trader data refresh` plans each active series from its watermark, the latest
+canonical bar (or `--from` when the series has none), and prints the plan: state,
+last and expected bar, action and window. A current series is left alone; Stooq
+is historical and is skipped; Alpaca and composite series are published whole, as
+`data download` does for them. Each series' attempt (start and end, `ok`, `failed`
+or `skipped`, the error, the last bar and state afterwards) is recorded in the
+store. OANDA months are converted first and published only if every one is clean
+and no bar is missing from the watermark on that the calendar and the known
+provider holes do not explain (the watermark would otherwise move past a hole that
+is never fetched again); a write that fails restores the months already written,
+best effort, so a failure leaves the published series as it was. Only a failed
+restore or a crash mid-publication can leave some months new, each whole and clean. A series that fails keeps its
+last usable snapshot, the others go on, and the command exits non-zero; so does a
+series that still ends before the latest bar the plan expected (`incomplete`: the
+provider had not served it). Only one refresh runs at a time across processes: it
+holds an OS lock on `<data root>/refresh.lock`, which the kernel releases if the
+process ends. Changes to `enrolled.yml` hold their own OS lock, so a refresh's record
+and an enroll never lose each other's update. The credentials come only from the environment, as for `data
+download`: a series whose credential is missing fails, and the others go on.
+
+To run it nightly, install the systemd user units in `etc/systemd/`:
+
+```sh
+mkdir -p ~/.config/systemd/user ~/.config/trader
+cp etc/systemd/trader-refresh.{service,timer} ~/.config/systemd/user/
+# ~/.config/trader/root.env: TRADER_DATA_ROOT=/srv/data (no secrets; checks share it)
+# ~/.config/oanda/pat.txt (chmod 600): the OANDA token alone; the unit reads it at
+#   start and sets TRADER_OANDA_TOKEN for that run (OANDA_TOKEN_FILE in the unit)
+# ~/.config/trader/refresh.env (optional, chmod 600): TRADER_ALPACA_KEY_ID=...,
+#   TRADER_ALPACA_SECRET_KEY=...
+systemctl --user daemon-reload && systemctl --user enable --now trader-refresh.timer
+loginctl enable-linger "$USER"   # run while logged out
+journalctl --user -u trader-refresh   # each night's plan and results
+```
+
+The timer fires at 02:00 America/Los_Angeles, after the US equity session is
+final on Alpaca's free feed (04:15 New York) and the FX daily bar has closed.
+
 ### Serving the bars over HTTP
 
 ```sh
-trader serve                      # read-only REST API on 127.0.0.1:8080
+trader serve                      # REST API on 127.0.0.1:8080
 curl -s 'http://127.0.0.1:8080/v1/marketdata/bars?instrument=EURUSD&interval=h1&from=2024-05-20&to=2024-05-21'
 ```
 
 `trader serve` exposes the canonical bars to other programs over `GET
-/v1/marketdata/bars`, paged, with the coverage of what is missing in every response. It
-reads only the canonical files and needs no provider credentials. It also serves the
-corpus manifest at `GET /v1/marketdata/manifest` (see
-[Listing the corpus manifest](#listing-the-corpus-manifest)). It listens on
+/v1/marketdata/bars`, paged, with the coverage of what is missing in every response,
+and the corpus manifest at `GET /v1/marketdata/manifest` (see
+[Listing the corpus manifest](#listing-the-corpus-manifest)). With `--manage-data` it
+also serves the enrolled-series and refresh endpoints (ADR-101), which change the
+data root; a refresh over REST then needs the provider credentials in the server's
+environment, as `data refresh` does. Without it the API only reads. The nightly
+refresh runs from the systemd timer, not from the server. It listens on
 loopback only unless `TRADER_API_TOKEN` is set. The full contract, errors,
 authentication and an integration example are in [the REST API guide](rest-api.md).
 

@@ -20,8 +20,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"time"
 
+	"github.com/rustyeddy/trader/internal/store"
 	"github.com/rustyeddy/trader/marketdata"
 	"github.com/rustyeddy/trader/marketdata/internal/canonical"
 )
@@ -78,20 +80,144 @@ type Result struct {
 // rebuilt. The file is written atomically, and not at all when the build on disk
 // is the same.
 func Build(ctx context.Context, p marketdata.SourcePartition, builtAt time.Time) (Result, error) {
-	if err := ctx.Err(); err != nil {
+	f, res, err := prepare(ctx, p, builtAt)
+	if err != nil {
 		return Result{}, err
 	}
+	return publish(ctx, f, res)
+}
+
+var (
+	// ErrBadRecords reports that BuildStaged published nothing because a month
+	// had bad records.
+	ErrBadRecords = errors.New("service: bad records; nothing published")
+	// ErrUnexplainedGap reports that BuildStaged published nothing because bars
+	// are missing in the new span that neither the calendar nor the known provider
+	// holes explain.
+	ErrUnexplainedGap = errors.New("service: unexplained gap; nothing published")
+)
+
+// BuildStaged converts every partition first and publishes them only when all
+// convert and none has a bad record; otherwise it publishes nothing and the
+// series on disk is unchanged (ErrBadRecords, or the conversion's error). It is
+// the refresh's build (ADR-101): an update either extends the published series
+// cleanly or leaves it as it was. Bars missing from newFrom on that neither the
+// calendar nor the known provider holes explain fail it too (ErrUnexplainedGap):
+// a refresh advances its watermark past what it publishes, so a skipped bar would
+// never be fetched again. Gaps that end before newFrom are in data already
+// published and are not this update's to judge. The months are then published in
+// order, each atomically; if a write fails, every month already published is
+// restored to the bytes it had (or removed if it was new). That restore is best
+// effort: when it fails too, its errors are joined to the write's and the series
+// may be left partly updated, as after a crash during publication; either way
+// each month on disk is whole and clean. The results come in the partitions'
+// order, which must be ascending.
+func BuildStaged(ctx context.Context, parts []marketdata.SourcePartition, builtAt, newFrom time.Time) ([]Result, error) {
+	files := make([]canonical.File, len(parts))
+	results := make([]Result, len(parts))
+	for i, p := range parts {
+		f, res, err := prepare(ctx, p, builtAt)
+		if err != nil {
+			return nil, fmt.Errorf("%s %04d-%02d: %w", p.Instrument, p.Year, int(p.Month), err)
+		}
+		if res.Bad > 0 {
+			return nil, fmt.Errorf("%w: %s %04d-%02d has %d", ErrBadRecords, p.Instrument, p.Year, int(p.Month), res.Bad)
+		}
+		files[i], results[i] = f, res
+	}
+	if err := checkNewSpan(files, newFrom); err != nil {
+		return nil, err
+	}
+	// What each target holds now, to restore if a later write fails.
+	prev := make([][]byte, len(files))
+	for i := range files {
+		data, err := store.Read(results[i].Path)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return nil, err
+		default:
+			prev[i] = data
+		}
+	}
+	for i := range files {
+		res, err := publish(ctx, files[i], results[i])
+		if err != nil {
+			err = fmt.Errorf("publish %s: %w", results[i].Path, err)
+			return nil, errors.Join(err, restore(ctx, results[:i+1], prev))
+		}
+		results[i] = res
+	}
+	return results, nil
+}
+
+// checkNewSpan fails when the staged months, joined, miss bars from newFrom on
+// that the calendar and the known provider holes do not explain.
+func checkNewSpan(files []canonical.File, newFrom time.Time) error {
+	if len(files) == 0 {
+		return nil
+	}
+	var bars []marketdata.Bar
+	for _, f := range files {
+		bars = append(bars, f.Bars...)
+	}
+	k := files[0].Key
+	gaps, err := interiorGaps(k.Source, k.Symbol, k.Interval, false, bars)
+	if err != nil {
+		return err
+	}
+	for _, g := range gaps {
+		if g.Closure == canonical.Open && g.End.After(newFrom) {
+			return fmt.Errorf("%w: %s %s: %d bars missing from %s to %s", ErrUnexplainedGap, k.Symbol, k.Interval,
+				g.Bars, g.Start.UTC().Format(time.RFC3339), g.End.UTC().Format(time.RFC3339))
+		}
+	}
+	return nil
+}
+
+// restore puts each published month back as it was before BuildStaged: its old
+// bytes, or no file when it was new.
+func restore(ctx context.Context, done []Result, prev [][]byte) error {
+	ctx = context.WithoutCancel(ctx)
+	var errs []error
+	for i, r := range done {
+		var err error
+		if prev[i] == nil {
+			err = store.Remove(ctx, r.Path)
+			if errors.Is(err, fs.ErrNotExist) {
+				err = nil
+			}
+		} else {
+			err = store.Write(ctx, r.Path, prev[i])
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("restore %s: %w", r.Path, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// prepare converts one partition into the canonical file to publish, without
+// writing anything.
+func prepare(ctx context.Context, p marketdata.SourcePartition, builtAt time.Time) (canonical.File, Result, error) {
+	if err := ctx.Err(); err != nil {
+		return canonical.File{}, Result{}, err
+	}
 	if err := p.Validate(); err != nil {
-		return Result{}, err
+		return canonical.File{}, Result{}, err
 	}
 	interval := canonical.Interval(p.Interval)
 	if !interval.Valid() {
-		return Result{}, fmt.Errorf("%w: %q (h1 and d1 only)", ErrUnsupportedInterval, p.Interval)
+		return canonical.File{}, Result{}, fmt.Errorf("%w: %q (h1 and d1 only)", ErrUnsupportedInterval, p.Interval)
 	}
 	key := canonical.Key{Source: p.Source, Symbol: p.Instrument, Interval: interval, Year: p.Year, Month: p.Month}
 	bars, bad, err := convert(ctx, key, p)
 	if err != nil {
-		return Result{}, err
+		return canonical.File{}, Result{}, err
+	}
+	path, err := key.Path()
+	if err != nil {
+		return canonical.File{}, Result{}, err
 	}
 	f := canonical.File{
 		Key: key,
@@ -102,18 +228,18 @@ func Build(ctx context.Context, p marketdata.SourcePartition, builtAt time.Time)
 		Bars: bars,
 		Bad:  bad,
 	}
+	return f, Result{Source: p.Source, Instrument: p.Instrument, Interval: p.Interval, Year: p.Year, Month: p.Month,
+		Path: path, Good: len(bars), Bad: len(bad)}, nil
+}
+
+// publish writes a prepared file and records what the store did with it.
+func publish(ctx context.Context, f canonical.File, res Result) (Result, error) {
 	outcome, err := canonical.Publish(ctx, f)
 	if err != nil {
 		return Result{}, err
 	}
-	path, err := key.Path()
-	if err != nil {
-		return Result{}, err
-	}
-	return Result{
-		Source: p.Source, Instrument: p.Instrument, Interval: p.Interval, Year: p.Year, Month: p.Month,
-		Path: path, Action: Action(outcome), Good: len(bars), Bad: len(bad),
-	}, nil
+	res.Action = Action(outcome)
+	return res, nil
 }
 
 // convert classifies p's rows, in raw order, into bars and bad records.

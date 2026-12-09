@@ -1,0 +1,12 @@
+# Nightly refresh of the enrolled series (ADR-101): after the US equity session
+# is final on Alpaca's free feed (04:15 New York) and the FX daily bar has closed.
+[Unit]
+Description=Trader: nightly market-data refresh
+
+[Timer]
+OnCalendar=*-*-* 02:00:00 America/Los_Angeles
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

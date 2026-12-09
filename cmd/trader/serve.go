@@ -31,6 +31,7 @@ type serveFlags struct {
 	listen                        string
 	strategyListen                string
 	timeout, manifestTimeout      time.Duration
+	manageData                    bool
 }
 
 func newServeCmd(a *app) *cobra.Command {
@@ -50,7 +51,7 @@ Each run is journaled under the results root like trader backtest (--results-roo
 ends only its own run, and the server keeps running. The month before the range is
 sent first as warm-up bars.
 
-It serves the canonical bars over a read-only REST API:
+It serves the canonical bars over a REST API:
 
   GET /v1/marketdata/bars?instrument=EURUSD&interval=h1&from=2024-01-01T00:00:00Z&to=2024-02-01T00:00:00Z
   GET /v1/marketdata/manifest   (the corpus manifest, as trader data manifest --format json)
@@ -58,9 +59,16 @@ It serves the canonical bars over a read-only REST API:
 --request-timeout bounds a bars request; --manifest-timeout (default 5m) bounds a
 manifest request, which audits every dataset and takes tens of seconds.
 
-It is a transport only: the same service the command line uses reads the files, and
-nothing is fetched from a provider, so it needs no provider credentials and makes no
-network call out. By default it listens on ` + defaultListen + ` only. Listening on any
+and, only with --manage-data, the enrolled-series and refresh endpoints (ADR-101),
+which change the data root as trader data enroll, withdraw and refresh do:
+
+  POST /v1/marketdata/enrollments, /v1/marketdata/enrollments/withdraw
+  POST /v1/marketdata/refresh, GET /v1/marketdata/refresh/<job id>
+
+It is a transport only: the same services the command line uses do the work. Without
+--manage-data it only reads and needs no provider credentials; a refresh fetches from
+the providers with the credentials from the environment, as trader data refresh
+reads them. The nightly refresh runs from a systemd timer, not from the server. By default it listens on ` + defaultListen + ` only. Listening on any
 other address (a non-loopback one) is refused unless ` + envAPIToken + ` is set in the
 environment, in which case every request must carry "Authorization: Bearer <token>".
 There is no TLS: put it behind a proxy if it leaves the machine. The data root is
@@ -81,6 +89,7 @@ seconds for it to be journaled as cancelled.`,
 	fl.StringVar(&f.resultsRoot, "results-root", "", "results root for strategy runs (default: "+envResultsRoot+", then results.root in the config file, then "+service.DefaultResultsRoot+")")
 	fl.DurationVar(&f.timeout, "request-timeout", rest.DefaultTimeout, "longest one bars request may take")
 	fl.DurationVar(&f.manifestTimeout, "manifest-timeout", rest.DefaultManifestTimeout, "longest one manifest request may take (it audits every dataset)")
+	fl.BoolVar(&f.manageData, "manage-data", false, "also serve the enrollment and refresh endpoints, which change the data root (ADR-101)")
 	return cmd
 }
 
@@ -97,7 +106,7 @@ func loopback(addr string) (bool, error) {
 	return ip != nil && ip.IsLoopback(), nil // an empty host or 0.0.0.0 listens on every interface
 }
 
-// runServe resolves the options and serves rest.NewHandler(service.ReadBars) until the
+// runServe resolves the options and serves rest.NewHandler (bars, enrollment and refresh) until the
 // context ends. Transport only: no provider and no domain package.
 func (a *app) runServe(cmd *cobra.Command, f serveFlags) error {
 	local, err := loopback(f.listen)
@@ -134,15 +143,28 @@ func (a *app) runServe(cmd *cobra.Command, f serveFlags) error {
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 	defer stop()
 	log := logging.WithComponent(slog.Default(), logging.ComponentMarketData)
-	handler := rest.NewHandler(rest.Config{
+	rc := rest.Config{
 		ReadBars: func(ctx context.Context, req service.BarsRequest) (service.BarsPage, error) {
 			return service.ReadBars(ctx, log, req)
 		},
 		Manifest: func(ctx context.Context) (service.Manifest, error) {
 			return service.BuildManifest(ctx, log, a.now())
 		},
-		Token: token, Timeout: f.timeout, ManifestTimeout: f.manifestTimeout, Log: log,
-	})
+		Background: ctx,
+		Token:      token, Timeout: f.timeout, ManifestTimeout: f.manifestTimeout, Log: log,
+	}
+	if f.manageData {
+		rc.Enroll = func(ctx context.Context, e service.Enrollment) (service.Enrollment, bool, error) {
+			return service.Enroll(ctx, e, a.now())
+		}
+		rc.Withdraw = func(ctx context.Context, k service.SeriesKey) (service.Enrollment, error) {
+			return service.Withdraw(ctx, k, a.now())
+		}
+		rc.Refresh = func(ctx context.Context, plan func(service.RefreshPlan), report func(service.SeriesRefresh)) (service.RefreshReport, error) {
+			return service.Refresh(ctx, log, a.refreshConfig(cfg), plan, report)
+		}
+	}
+	handler := rest.NewHandler(rc)
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,

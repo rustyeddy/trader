@@ -515,5 +515,5 @@ func TestHandler_ANotFoundNamesBothEndpoints(t *testing.T) {
 	rec := serve(t, Config{}, "/v1/marketdata/everything")
 
 	assert.Equal(t, http.StatusNotFound, rec.Code)
-	assert.Contains(t, decode[errorBody](t, rec).Error.Message, BarsPath+" and "+ManifestPath)
+	assert.Contains(t, decode[errorBody](t, rec).Error.Message, BarsPath+", "+ManifestPath)
 }

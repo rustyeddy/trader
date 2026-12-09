@@ -34,6 +34,14 @@ type Config struct {
 	ReadBars ReadBarsFunc
 	// Manifest builds the corpus manifest (ManifestPath).
 	Manifest ManifestFunc
+	// Enroll, Withdraw and Refresh serve the enrolled-series and refresh
+	// endpoints (#805). Each endpoint is served only when its function is set.
+	Enroll   EnrollFunc
+	Withdraw WithdrawFunc
+	Refresh  RefreshFunc
+	// Background is the context refresh jobs run in, which outlive the request
+	// that started them; nil is context.Background().
+	Background context.Context
 	// Token, when not empty, is the bearer token every request must present. Empty
 	// means no authentication: only for a server that listens on loopback.
 	Token string
@@ -58,17 +66,37 @@ func NewHandler(cfg Config) http.Handler {
 	if cfg.Log == nil {
 		cfg.Log = slog.New(slog.DiscardHandler)
 	}
+	if cfg.Background == nil {
+		cfg.Background = context.Background()
+	}
 	h := &handler{cfg: cfg}
 	mux := http.NewServeMux()
+	paths := []string{BarsPath, ManifestPath}
 	mux.HandleFunc(BarsPath, h.bars)
 	mux.HandleFunc(ManifestPath, h.manifest)
+	if cfg.Enroll != nil {
+		mux.HandleFunc(EnrollmentsPath, h.enroll)
+		paths = append(paths, EnrollmentsPath)
+	}
+	if cfg.Withdraw != nil {
+		mux.HandleFunc(WithdrawPath, h.withdraw)
+		paths = append(paths, WithdrawPath)
+	}
+	if cfg.Refresh != nil {
+		mux.HandleFunc(RefreshPath, h.refresh)
+		mux.HandleFunc(RefreshPath+"/", h.refresh)
+		paths = append(paths, RefreshPath)
+	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		writeError(w, http.StatusNotFound, "not_found", "no such endpoint; the API has "+BarsPath+" and "+ManifestPath, nil)
+		writeError(w, http.StatusNotFound, "not_found", "no such endpoint; the API has "+strings.Join(paths, ", "), nil)
 	})
 	return h.authenticated(mux)
 }
 
-type handler struct{ cfg Config }
+type handler struct {
+	cfg  Config
+	jobs jobs
+}
 
 // authenticated requires the bearer token when one is configured. The comparison is
 // constant-time and the token never appears in a response or a log.
