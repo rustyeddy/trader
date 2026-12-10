@@ -102,6 +102,29 @@ func TestRecordRefresh_StoresTheLastAttempt(t *testing.T) {
 	require.ErrorIs(t, RecordRefresh(ctx, SeriesKey{Source: "oanda", Instrument: "USDJPY", Interval: "d1"}, rec), ErrNotEnrolled)
 }
 
+func TestRecordRefresh_ActivatesAPendingSeriesOnlyWhenOK(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	_, err := ApplyRequest(ctx, "strategies", []Enrollment{{SeriesKey: eurusdH1, From: "2019-01-01", State: Pending}}, nil, enrollNow, false)
+	require.NoError(t, err)
+	first := time.Date(2020, 1, 1, 23, 0, 0, 0, time.UTC)
+	ended := enrollNow.Add(time.Minute)
+
+	require.NoError(t, RecordRefresh(ctx, eurusdH1, RefreshRecord{Started: enrollNow, Ended: ended, Result: RefreshIncomplete, FirstBar: first}))
+	s, err := ReadEnrolled()
+	require.NoError(t, err)
+	assert.Equal(t, Pending, s.Series[0].State, "an incomplete acquisition stays pending")
+	require.NotNil(t, s.Series[0].UnfetchedHistory)
+	assert.Equal(t, HistoryGap{From: "2019-01-01", To: first}, *s.Series[0].UnfetchedHistory)
+
+	require.NoError(t, RecordRefresh(ctx, eurusdH1, RefreshRecord{Started: enrollNow, Ended: ended, Result: RefreshOK, FirstBar: first}))
+	s, err = ReadEnrolled()
+	require.NoError(t, err)
+	assert.Equal(t, Active, s.Series[0].State)
+	assert.Equal(t, ended, s.Series[0].EnrolledAt, "active from the acquisition that passed")
+	assert.NotNil(t, s.Series[0].UnfetchedHistory, "the earlier history is still noted for a backfill")
+}
+
 func TestEnrolled_FileIsSortedYAML(t *testing.T) {
 	root := storetest.Root(t)
 	ctx := context.Background()
@@ -145,9 +168,10 @@ func TestEnroll_RefusesMalformedSeries(t *testing.T) {
 
 func TestReadEnrolled_RefusesABadStore(t *testing.T) {
 	for name, content := range map[string]string{
-		"unknown field": "version: 1\nseries: []\nextra: true\n",
-		"wrong version": "version: 2\nseries: []\n",
-		"bad state":     "version: 1\nseries:\n  - {source: oanda, instrument: EURUSD, interval: h1, from: \"2020-01-01\", state: paused, enrolled_at: 2026-12-08T09:00:00Z}\n",
+		"unknown field":      "version: 1\nseries: []\nextra: true\n",
+		"wrong version":      "version: 2\nseries: []\n",
+		"bad state":          "version: 1\nseries:\n  - {source: oanda, instrument: EURUSD, interval: h1, from: \"2020-01-01\", state: paused, enrolled_at: 2026-12-08T09:00:00Z}\n",
+		"pending, no client": "version: 1\nseries:\n  - {source: oanda, instrument: EURUSD, interval: h1, from: \"2020-01-01\", state: pending, enrolled_at: 2026-12-08T09:00:00Z}\n",
 		"duplicate": "version: 1\nseries:\n" +
 			"  - {source: oanda, instrument: EURUSD, interval: h1, from: \"2020-01-01\", state: active, enrolled_at: 2026-12-08T09:00:00Z}\n" +
 			"  - {source: oanda, instrument: EURUSD, interval: h1, from: \"2021-01-01\", state: active, enrolled_at: 2026-12-08T09:00:00Z}\n",
