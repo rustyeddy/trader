@@ -56,8 +56,9 @@ Each dataset is answered:
                 retries it.
   unsupported   no source Trader has supplies it
   unavailable   a source supports it but cannot supply it now (the reason says
-                why: credentials not configured, a historical source); nothing is
-                changed, and it is not withdrawn
+                why: credentials not configured, a historical source, or held
+                data that fails the audit, which a refresh cannot repair); nothing
+                is changed, and it is not withdrawn
 
 A series this client requested earlier that the set no longer holds is withdrawn:
 no longer refreshed, nothing deleted. Series enrolled by hand (trader data

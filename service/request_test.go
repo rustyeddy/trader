@@ -223,32 +223,48 @@ func TestRequest_AMissingDatasetsListIsRefusedAndChangesNothing(t *testing.T) {
 	assert.Equal(t, EnrollmentInactive, enrolledEntry(t, refreshEURUSD).State)
 }
 
-func TestRequest_CurrentDataThatFailsValidationIsNotEnrolled(t *testing.T) {
+func TestRequest_HeldDataThatFailsValidationIsUnavailable(t *testing.T) {
+	// EURUSD H1 at 06:00 and 11:00 only: an unexplained gap inside what is held.
+	for name, now := range map[string]time.Time{"current": manifestNow, "behind": manifestNow.Add(6 * time.Hour)} {
+		t.Run(name, func(t *testing.T) {
+			storetest.Root(t)
+			putRaw(t, "EURUSD", 2024, time.January, rec(utc(2024, 1, 10, 6), true), rec(utc(2024, 1, 10, 11), true))
+			require.NoError(t, BuildCanonical(context.Background(), nil, janToMar("EURUSD"), nil))
+			cfg := requestCfg(false)
+			cfg.Refresh.Now = now
+			f := &dlFetcher{}
+
+			rep, err := request(context.Background(), nil, oandaOnly(f), cfg, "strategies",
+				[]DatasetRequest{ask(refreshEURUSD, "2024-01-10")}, nil, nil)
+			require.NoError(t, err)
+			a := rep.Answers.Datasets[0]
+			assert.Equal(t, AnswerUnavailable, a.Answer, "no acquisition is promised that a refresh cannot pass")
+			assert.Contains(t, a.Reason, "fails validation (1 unexplained gaps), which a refresh cannot repair")
+			assert.Contains(t, a.Reason, "trader data audit")
+			assert.Nil(t, a.Enrollment)
+			assert.False(t, rep.Answers.Changed)
+			assert.Empty(t, rep.Acquired.Results)
+			assert.Empty(t, f.reqs)
+		})
+	}
+}
+
+func TestRefresh_APendingSeriesWhoseDataFailsValidationStaysPending(t *testing.T) {
 	storetest.Root(t)
-	// EURUSD H1 at 06:00 and 11:00 only: current at 12:00, with an unexplained gap.
 	putRaw(t, "EURUSD", 2024, time.January, rec(utc(2024, 1, 10, 6), true), rec(utc(2024, 1, 10, 11), true))
 	require.NoError(t, BuildCanonical(context.Background(), nil, janToMar("EURUSD"), nil))
-	cfg := requestCfg(false)
-	cfg.Refresh.Now = manifestNow
+	_, err := mdservice.ApplyRequest(context.Background(), "strategies",
+		[]Enrollment{{SeriesKey: refreshEURUSD, From: "2024-01-10", State: EnrollmentPending}}, nil, manifestNow, false)
+	require.NoError(t, err)
 	f := &dlFetcher{}
 
-	rep, err := request(context.Background(), nil, oandaOnly(f), cfg, "strategies",
-		[]DatasetRequest{ask(refreshEURUSD, "2024-01-10")}, nil, nil)
+	rep, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "nightly", "run-2", manifestNow, nil, nil)
 	require.ErrorIs(t, err, ErrSeriesRefreshFailed)
-	a := rep.Answers.Datasets[0]
-	assert.Equal(t, AnswerWillAcquire, a.Answer, "current but invalid is not available")
-	assert.Contains(t, a.Reason, "fails validation: 1 unexplained gaps")
-	require.Len(t, rep.Acquired.Results, 1)
-	r := rep.Acquired.Results[0]
-	assert.Equal(t, ActionNone, r.Action, "nothing to download: the series is current")
+	r := rep.Results[0]
+	assert.Equal(t, ActionNone, r.Action)
 	assert.Equal(t, RefreshFailed, r.Record.Result)
 	assert.Contains(t, r.Record.Error, "the acquired data fails validation")
-	assert.Equal(t, EnrollmentPending, enrolledEntry(t, refreshEURUSD).State)
-
-	// The nightly refresh does not activate it either.
-	_, err = refreshEnrolled(context.Background(), nil, oandaOnly(f), "nightly", "run-2", manifestNow, nil, nil)
-	require.ErrorIs(t, err, ErrSeriesRefreshFailed)
-	assert.Equal(t, EnrollmentPending, enrolledEntry(t, refreshEURUSD).State)
+	assert.Equal(t, EnrollmentPending, enrolledEntry(t, refreshEURUSD).State, "never activated on data that fails the audit")
 	assert.Empty(t, f.reqs)
 }
 
@@ -270,6 +286,5 @@ func TestRequest_AHeldStooqSeriesIsAvailableOnlyWhenValid(t *testing.T) {
 	a := rep.Answers.Datasets[0]
 	assert.Equal(t, AnswerUnavailable, a.Answer)
 	assert.Contains(t, a.Reason, "fails validation")
-	assert.Contains(t, a.Reason, "cannot download it again")
 	assert.Nil(t, a.Enrollment, "it is not enrolled")
 }

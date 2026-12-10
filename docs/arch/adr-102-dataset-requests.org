@@ -50,13 +50,15 @@ operator enrolled.
 3. *Answers.* Each dataset gets one immediate answer:
    - =unsupported=: no source supplies it.
    - =unavailable=: a source supports it but cannot supply it now, with the
-     reason (credentials not configured; a historical source, Stooq, that is not
-     held). Nothing changes for it, and it is not withdrawn.
-   - =available=: held and current, or a held Stooq series, and its published
-     data passes the manifest's audit. It becomes =active=. A current series that
-     fails the audit is acquired like a missing one (a held Stooq one is
-     =unavailable=).
-   - =will_acquire=: it becomes =pending=, and the request's job acquires it.
+     reason: credentials not configured; a historical source, Stooq, that is not
+     held; or held data that fails the manifest's audit, which a refresh cannot
+     repair because it only adds bars after the latest one (the reason says how
+     to repair it). Nothing changes for it, and it is not withdrawn.
+   - =available=: held, current and passing the audit, or a held Stooq series
+     that passes it. It becomes =active=.
+   - =will_acquire=: not held yet, or held, passing the audit and behind. It
+     becomes =pending=, and the request's job acquires it: a promise the refresh
+     can keep.
 4. *Withdrawal.* A live series with this client's =requested_by= that the set
    no longer holds becomes =inactive=. Nothing is deleted (ADR-101).
 5. *Acquisition.* The request's job is the refresh of its =will_acquire=

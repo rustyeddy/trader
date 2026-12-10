@@ -213,9 +213,9 @@ func request(ctx context.Context, log *slog.Logger, f refreshers, cfg RequestCon
 
 // answer judges one requested dataset at now, and returns the entry to apply
 // for it: nil for an unsupported or unavailable dataset, which is not changed.
-// A held series is available only when its published data passes the
-// manifest's audit (validates): a current series that fails it is acquired
-// like a missing one, and stays pending until it passes.
+// A held series must pass the manifest's audit (validates) to be available or
+// acquired: held data that fails it is unavailable, with how to repair it, since
+// a refresh only adds bars after the latest one.
 func answer(ctx context.Context, log *slog.Logger, cfg RefreshConfig, d DatasetRequest, now time.Time) (DatasetAnswer, *Enrollment, error) {
 	a := DatasetAnswer{DatasetRequest: d}
 	if err := supplies(d.SeriesKey); err != nil {
@@ -236,36 +236,40 @@ func answer(ctx context.Context, log *slog.Logger, cfg RefreshConfig, d DatasetR
 		notes = append(notes, fmt.Sprintf("history from %s to %s is not held; it is recorded as unfetched_history for a backfill",
 			gap.From, gap.To.Format(time.RFC3339)))
 	}
-	valid, why := false, ""
-	if held && (d.Source == SourceStooq || inv.State == mdservice.Current) {
-		if valid, why, err = validates(ctx, log, inv, now); err != nil {
+	if held {
+		// Held data must pass the audit to be enrolled. A refresh only moves
+		// forward from the latest bar, so it cannot repair a problem inside what
+		// is held: answer unavailable with what to do, rather than promise an
+		// acquisition that cannot pass.
+		valid, why, err := validates(ctx, log, inv, now)
+		if err != nil {
 			return a, nil, fmt.Errorf("request %s: %w", d.SeriesKey, err)
 		}
 		if !valid {
-			notes = append(notes, "the held data fails validation: "+why)
+			a.Answer = AnswerUnavailable
+			a.Reason = strings.Join(append(notes, "the held data fails validation ("+why+"), which a refresh cannot repair: "+
+				"find the problem months with trader data audit, download and build them again, then repeat the request"), "; ")
+			return a, nil, nil
 		}
 	}
 	a.Reason = strings.Join(notes, "; ")
 	w := &Enrollment{SeriesKey: d.SeriesKey, From: d.From, UnfetchedHistory: gap}
 	switch {
-	case d.Source == SourceStooq && held && valid:
-		// A historical source: what is held is all there is.
+	case d.Source == SourceStooq && held:
+		// A historical source: what is held, and valid, is all there is.
 		a.Answer, w.State = AnswerAvailable, EnrollmentActive
 	case d.Source == SourceStooq:
-		a.Answer = AnswerUnavailable
-		if a.Reason == "" {
-			a.Reason = "stooq is a historical source: Trader does not download it, and holds none of this series"
-		} else {
-			a.Reason += "; stooq is a historical source, so Trader cannot download it again"
-		}
+		a.Answer, a.Reason = AnswerUnavailable, "stooq is a historical source: Trader does not download it, and holds none of this series"
 		return a, nil, nil
-	case inv.State == mdservice.Current && valid:
+	case inv.State == mdservice.Current:
 		a.Answer, w.State = AnswerAvailable, EnrollmentActive
 	case !credentialed(cfg, d.Source):
 		a.Answer = AnswerUnavailable
 		a.Reason = strings.TrimPrefix(a.Reason+"; credentials not configured for "+d.Source, "; ")
 		return a, nil, nil
 	default:
+		// Not held yet, or held, valid and behind: the refresh downloads what is
+		// missing from the latest bar on, then validates it.
 		a.Answer, w.State = AnswerWillAcquire, EnrollmentPending
 	}
 	return a, w, nil

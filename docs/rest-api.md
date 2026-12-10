@@ -311,12 +311,13 @@ Also with `--manage-data`, a client sends its whole desired set of datasets
   It is enrolled, `active`, now.
 - `will_acquire`: the job downloads, builds and validates it. It is `pending` until
   that passes, then `active`: the refresh enrolls it only when its data passes the
-  audit. One that fails stays `pending`, and the nightly refresh retries it. A current
-  series whose data fails the audit is answered this way too.
+  audit. One that fails stays `pending`, and the nightly refresh retries it. It is the
+  answer for a series not held yet, or one held, valid and behind.
 - `unsupported`: no source supplies it.
-- `unavailable`: a source supports it but cannot supply it now, for the reason given
-  (`credentials not configured for alpaca`, a historical source). Nothing changes for
-  it, and it is not withdrawn.
+- `unavailable`: a source supports it but cannot supply it now, for the reason given:
+  `credentials not configured for alpaca`, a historical source, or held data that
+  fails the audit, which a refresh cannot repair (the reason says how). Nothing changes
+  for it, and it is not withdrawn.
 
 `datasets` must be present: an omitted or `null` list is `400 invalid_request` and
 changes nothing; an explicit `[]` withdraws every series the client requested.
