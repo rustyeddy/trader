@@ -5,6 +5,13 @@ or ingested. Inspected 2026-11-24 on the development machine against Trader
 `main` at `6f4c276`. Every number below was read from the files named here; what
 could not be verified is marked **unknown**.
 
+> **Later note (#816):** this is a snapshot of 2026-11-24 and is not kept up to
+> date. Trader now reads Stooq and Alpaca equity data and has a US equity session
+> calendar (`provider/stooq`, `provider/alpaca`,
+> `marketdata/internal/canonical/equity.go`). The archived providers it cites
+> under `_archive/internal/marketdata/internal/provider/` were removed in #816;
+> they remain in the history, for example at `8543fb5`.
+
 ## Summary
 
 - There is **no equity canonical data anywhere on disk**. `/srv/data/stooq/canonical`
