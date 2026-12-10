@@ -24,12 +24,14 @@ type (
 	EnrollmentState = mdservice.EnrollmentState
 	RefreshRecord   = mdservice.RefreshRecord
 	RefreshResult   = mdservice.RefreshResult
+	HistoryGap      = mdservice.HistoryGap
 )
 
 // The enrollment states and refresh results.
 const (
 	EnrollmentActive   = mdservice.Active
 	EnrollmentInactive = mdservice.Inactive
+	EnrollmentPending  = mdservice.Pending
 	RefreshOK          = mdservice.RefreshOK
 	RefreshFailed      = mdservice.RefreshFailed
 	RefreshSkipped     = mdservice.RefreshSkipped
@@ -110,7 +112,10 @@ const (
 // RefreshItem is the download plan for one active series.
 type RefreshItem struct {
 	SeriesKey
-	Action RefreshAction `json:"action"`
+	// Enrollment is the series' state in the store: active, or pending (being
+	// acquired), which the refresh activates only once its data validates.
+	Enrollment EnrollmentState `json:"enrollment"`
+	Action     RefreshAction   `json:"action"`
 	// State, LastBar and Expected are the series as Inventory judges it before
 	// the refresh: its state, when its latest canonical bar opens, and when the
 	// latest bar the calendar expects opens. LastBar is the watermark.
@@ -126,16 +131,22 @@ type RefreshItem struct {
 	Reason string `json:"reason,omitempty"`
 }
 
-// RefreshPlan is the download plan: one item per active series, in the store's
-// order. Inactive series are not refreshed and are not in it.
+// RefreshPlan is the download plan: one item per active or pending series, in
+// the store's order. Inactive series are not refreshed and are not in it.
 type RefreshPlan struct {
 	AsOf  time.Time     `json:"as_of"`
 	Items []RefreshItem `json:"items"`
 }
 
-// PlanRefresh says what a refresh at now would do for each active series,
-// without downloading or writing anything.
+// PlanRefresh says what a refresh at now would do for each active series, and
+// each pending one (a requested series still being acquired, ADR-102), without
+// downloading or writing anything.
 func PlanRefresh(ctx context.Context, now time.Time) (RefreshPlan, error) {
+	return planRefresh(ctx, now, nil)
+}
+
+// planRefresh is PlanRefresh limited to the series in only, when only is not nil.
+func planRefresh(ctx context.Context, now time.Time, only map[SeriesKey]bool) (RefreshPlan, error) {
 	now = now.UTC()
 	enrolled, err := mdservice.ReadEnrolled()
 	if err != nil {
@@ -143,7 +154,7 @@ func PlanRefresh(ctx context.Context, now time.Time) (RefreshPlan, error) {
 	}
 	plan := RefreshPlan{AsOf: now, Items: []RefreshItem{}}
 	for _, e := range enrolled.Series {
-		if e.State != EnrollmentActive {
+		if (e.State != EnrollmentActive && e.State != EnrollmentPending) || (only != nil && !only[e.SeriesKey]) {
 			continue
 		}
 		inv, err := mdservice.InventorySeries(ctx, e.Source, e.Instrument, e.Interval, now)
@@ -156,7 +167,7 @@ func PlanRefresh(ctx context.Context, now time.Time) (RefreshPlan, error) {
 }
 
 func planItem(e Enrollment, inv mdservice.SeriesInventory, now time.Time) RefreshItem {
-	it := RefreshItem{SeriesKey: e.SeriesKey, State: inv.State, LastBar: inv.LastBar, Expected: inv.Expected}
+	it := RefreshItem{SeriesKey: e.SeriesKey, Enrollment: e.State, State: inv.State, LastBar: inv.LastBar, Expected: inv.Expected}
 	switch {
 	case e.Source == SourceStooq:
 		it.Action, it.Reason = ActionSkip, "stooq is a historical source; it is not refreshed"
@@ -211,7 +222,21 @@ type RefreshReport struct {
 // the plan before any download, and report (may be nil) each series' result.
 // log may be nil.
 func Refresh(ctx context.Context, log *slog.Logger, cfg RefreshConfig, plan func(RefreshPlan), report func(SeriesRefresh)) (RefreshReport, error) {
-	f := refreshers{oanda: func() (CandleFetcher, error) {
+	return refreshEnrolled(ctx, log, newRefreshers(log, cfg), cfg.Owner, refreshRun(cfg), cfg.Now, plan, report)
+}
+
+// refreshRun is the run id of cfg, generated when it names none.
+func refreshRun(cfg RefreshConfig) string {
+	if cfg.Run != "" {
+		return cfg.Run
+	}
+	return NewRefreshRun(cfg.Now)
+}
+
+// newRefreshers builds each provider's client from cfg when a series first
+// needs it.
+func newRefreshers(log *slog.Logger, cfg RefreshConfig) refreshers {
+	return refreshers{oanda: func() (CandleFetcher, error) {
 		if cfg.OANDA.Credential == nil {
 			return nil, errors.New("no OANDA credential")
 		}
@@ -223,11 +248,6 @@ func Refresh(ctx context.Context, log *slog.Logger, cfg RefreshConfig, plan func
 		}
 		return alpacaClient(cfg.Alpaca)
 	}}
-	run := cfg.Run
-	if run == "" {
-		run = NewRefreshRun(cfg.Now)
-	}
-	return refreshEnrolled(ctx, log, f, cfg.Owner, run, cfg.Now, plan, report)
 }
 
 // refreshers build each provider's client when a series first needs it, so a
@@ -250,8 +270,13 @@ func refreshEnrolled(ctx context.Context, log *slog.Logger, f refreshers, owner,
 		return RefreshReport{}, err
 	}
 	defer release()
+	return refreshLocked(ctx, log, f, run, now, nil, planned, report)
+}
 
-	plan, err := PlanRefresh(ctx, now)
+// refreshLocked is the refresh of the enrolled series in only (all when nil),
+// by a caller that holds the refresh lock.
+func refreshLocked(ctx context.Context, log *slog.Logger, f refreshers, run string, now time.Time, only map[SeriesKey]bool, planned func(RefreshPlan), report func(SeriesRefresh)) (RefreshReport, error) {
+	plan, err := planRefresh(ctx, now, only)
 	if err != nil {
 		return RefreshReport{}, err
 	}
@@ -303,7 +328,7 @@ func refreshEnrolled(ctx context.Context, log *slog.Logger, f refreshers, owner,
 		if err != nil {
 			return out, err
 		}
-		rec.Ended, rec.LastBar, rec.State = time.Now().UTC(), after.LastBar, after.State
+		rec.Ended, rec.FirstBar, rec.LastBar, rec.State = time.Now().UTC(), after.FirstBar, after.LastBar, after.State
 		// The cutoff is the latest bar the plan expected, or for a series that had
 		// none yet, the one expected now that it has bars (judged at the same now).
 		cutoff := it.Expected
@@ -323,6 +348,19 @@ func refreshEnrolled(ctx context.Context, log *slog.Logger, f refreshers, owner,
 			}
 			failed++
 			log.Warn("refresh incomplete", "series", it.String(), "last_bar", after.LastBar, "expected", cutoff)
+		}
+		if rec.Result == RefreshOK && it.Enrollment == EnrollmentPending {
+			// A pending series is enrolled only once its data passes the audit
+			// (ADR-102), whether it was downloaded now or was already current.
+			ok, why, err := validates(ctx, log, after, now)
+			if err != nil {
+				return out, err
+			}
+			if !ok {
+				rec.Result, rec.Error = RefreshFailed, "the acquired data fails validation: "+why
+				failed++
+				log.Warn("acquisition fails validation", "series", it.String(), "why", why)
+			}
 		}
 		if err := mdservice.RecordRefresh(ctx, it.SeriesKey, rec); err != nil {
 			return out, err

@@ -25,10 +25,13 @@ const EnrolledVersion = 1
 type EnrollmentState string
 
 // The enrollment states. A withdrawn series is Inactive: it is no longer
-// refreshed, and nothing of it is deleted.
+// refreshed, and nothing of it is deleted. A Pending series was requested by a
+// client (ADR-102) and is being acquired: the refresh downloads it like an
+// Active one, and it becomes Active once a refresh of it ends ok.
 const (
 	Active   EnrollmentState = "active"
 	Inactive EnrollmentState = "inactive"
+	Pending  EnrollmentState = "pending"
 )
 
 // RefreshResult is how the last refresh of a series ended.
@@ -73,6 +76,9 @@ type RefreshRecord struct {
 	// or for a series with no bar yet, the one expected once it has bars. A check
 	// judges the attempt against it, not against a later clock. Zero when unknown.
 	Cutoff time.Time `yaml:"cutoff,omitempty" json:"cutoff,omitzero"`
+	// FirstBar is when the series' earliest canonical bar opens after the
+	// attempt; zero when there is none.
+	FirstBar time.Time `yaml:"first_bar,omitempty" json:"first_bar,omitzero"`
 	// Run identifies the refresh run that made the attempt: systemd's
 	// INVOCATION_ID when a unit ran trader data refresh, otherwise an id the run
 	// generated. A check triggered by a run can tell its attempts from another
@@ -92,6 +98,21 @@ type Enrollment struct {
 	WithdrawnAt time.Time `yaml:"withdrawn_at,omitempty" json:"withdrawn_at,omitzero"`
 	// LastRefresh is the last refresh attempt, nil before the first.
 	LastRefresh *RefreshRecord `yaml:"last_refresh,omitempty" json:"last_refresh,omitempty"`
+	// RequestedBy names the client whose desired set holds the series
+	// (ADR-102); empty for a series enrolled by hand, which no request withdraws.
+	RequestedBy string `yaml:"requested_by,omitempty" json:"requested_by,omitempty"`
+	// UnfetchedHistory is the history wanted from From that the series does not
+	// hold: the expected bars before its first canonical bar. nil when it holds
+	// its history from From, or holds no bar yet. Fetching it is scheduled
+	// separately; the refresh only moves forward.
+	UnfetchedHistory *HistoryGap `yaml:"unfetched_history,omitempty" json:"unfetched_history,omitempty"`
+}
+
+// HistoryGap is history wanted and not held: From (YYYY-MM-DD, the enrollment's
+// From) up to To, when the series' first canonical bar opens.
+type HistoryGap struct {
+	From string    `yaml:"from" json:"from"`
+	To   time.Time `yaml:"to" json:"to"`
 }
 
 // Enrolled is the enrolled-series store, as the file holds it.
@@ -122,9 +143,11 @@ func ReadEnrolled() (Enrolled, error) {
 	return decodeEnrolled(data)
 }
 
-// Enroll adds the series to the store as Active, or reactivates an Inactive one,
-// with From as the history wanted. Enrolling an Active series again only
-// updates From; it reports changed false when nothing changed. The caller has
+// Enroll adds the series to the store as Active, or reactivates an Inactive one
+// (or activates a Pending one), with From as the history wanted. A series
+// enrolled by hand names no requesting client, so no request withdraws it.
+// Enrolling an Active series again only updates From (and clears its client);
+// it reports changed false when nothing changed. The caller has
 // checked that a source can supply the series; Enroll checks its form.
 func Enroll(ctx context.Context, e Enrollment, now time.Time) (Enrollment, bool, error) {
 	e.Source, e.Instrument, e.Interval = strings.TrimSpace(e.Source), strings.TrimSpace(e.Instrument), strings.ToLower(strings.TrimSpace(e.Interval))
@@ -142,14 +165,17 @@ func Enroll(ctx context.Context, e Enrollment, now time.Time) (Enrollment, bool,
 			return nil
 		}
 		cur := &s.Series[i]
-		if cur.State == Active && cur.From == e.From {
+		if cur.State == Active && cur.From == e.From && cur.RequestedBy == "" {
 			got = *cur
 			return store.ErrUnchanged
 		}
 		if cur.State != Active {
+			// Enrolling by hand makes the series Active at once, a Pending one too.
 			cur.State, cur.EnrolledAt, cur.WithdrawnAt = Active, now.UTC(), time.Time{}
 		}
-		cur.From = e.From
+		// A series enrolled by hand is the operator's: no client's request
+		// changes or withdraws it any more (ADR-102).
+		cur.From, cur.RequestedBy = e.From, ""
 		got, changed = *cur, true
 		return nil
 	})
@@ -177,15 +203,27 @@ func Withdraw(ctx context.Context, key SeriesKey, now time.Time) (Enrollment, er
 	return got, err
 }
 
-// RecordRefresh stores the last refresh attempt of an enrolled series.
+// RecordRefresh stores the last refresh attempt of an enrolled series and the
+// history it still lacks (UnfetchedHistory, judged from rec.FirstBar at
+// rec.Ended). A Pending series whose attempt ended RefreshOK becomes Active: its
+// acquisition passed validation (ADR-102).
 func RecordRefresh(ctx context.Context, key SeriesKey, rec RefreshRecord) error {
 	return updateEnrolled(ctx, func(s *Enrolled) error {
 		i := s.index(key)
 		if i < 0 {
 			return fmt.Errorf("%w: %s", ErrNotEnrolled, key)
 		}
+		cur := &s.Series[i]
 		r := rec
-		s.Series[i].LastRefresh = &r
+		cur.LastRefresh = &r
+		gap, err := UnfetchedHistory(cur.SeriesKey, cur.From, rec.FirstBar, rec.Ended)
+		if err != nil {
+			return err
+		}
+		cur.UnfetchedHistory = gap
+		if cur.State == Pending && rec.Result == RefreshOK {
+			cur.State, cur.EnrolledAt = Active, rec.Ended.UTC()
+		}
 		return nil
 	})
 }
@@ -252,8 +290,11 @@ func decodeEnrolled(data []byte) (Enrolled, error) {
 		if err := validEnrollment(e.SeriesKey, e.From); err != nil {
 			return Enrolled{}, fmt.Errorf("%s: %w", layout.EnrolledPath, err)
 		}
-		if e.State != Active && e.State != Inactive {
-			return Enrolled{}, fmt.Errorf("%s: %s: state %q is not active or inactive", layout.EnrolledPath, e.SeriesKey, e.State)
+		if e.State != Active && e.State != Inactive && e.State != Pending {
+			return Enrolled{}, fmt.Errorf("%s: %s: state %q is not active, inactive or pending", layout.EnrolledPath, e.SeriesKey, e.State)
+		}
+		if e.State == Pending && e.RequestedBy == "" {
+			return Enrolled{}, fmt.Errorf("%s: %s: a pending series names no requested_by client", layout.EnrolledPath, e.SeriesKey)
 		}
 		if seen[e.SeriesKey] {
 			return Enrolled{}, fmt.Errorf("%s: %s is enrolled twice", layout.EnrolledPath, e.SeriesKey)
@@ -269,7 +310,7 @@ func decodeEnrolled(data []byte) (Enrolled, error) {
 func encodeEnrolled(s Enrolled) ([]byte, error) {
 	var b bytes.Buffer
 	b.WriteString("# Trader's enrolled series: the series `trader data refresh` keeps current.\n" +
-		"# Changed by `trader data enroll` and `trader data withdraw` (or the REST API).\n")
+		"# Changed by `trader data enroll`, `withdraw` and `request` (or the REST API).\n")
 	enc := yaml.NewEncoder(&b)
 	enc.SetIndent(2)
 	if err := enc.Encode(s); err != nil {

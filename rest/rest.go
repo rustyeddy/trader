@@ -39,6 +39,8 @@ type Config struct {
 	Enroll   EnrollFunc
 	Withdraw WithdrawFunc
 	Refresh  RefreshFunc
+	// Request serves the dataset-requests endpoint (ADR-102), only when set.
+	Request RequestFunc
 	// Background is the context refresh jobs run in, which outlive the request
 	// that started them; nil is context.Background().
 	Background context.Context
@@ -86,6 +88,11 @@ func NewHandler(cfg Config) http.Handler {
 		mux.HandleFunc(RefreshPath, h.refresh)
 		mux.HandleFunc(RefreshPath+"/", h.refresh)
 		paths = append(paths, RefreshPath)
+	}
+	if cfg.Request != nil {
+		mux.HandleFunc(RequestsPath, h.request)
+		mux.HandleFunc(RequestsPath+"/", h.request)
+		paths = append(paths, RequestsPath)
 	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such endpoint; the API has "+strings.Join(paths, ", "), nil)

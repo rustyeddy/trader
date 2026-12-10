@@ -82,8 +82,9 @@ const EnrollmentNone = "not_enrolled"
 
 // ManifestEnrollment is a dataset's enrollment as the store records it.
 type ManifestEnrollment struct {
-	// State is active, inactive (withdrawn: no longer refreshed, nothing deleted)
-	// or not_enrolled.
+	// State is active, pending (requested and still being acquired, not yet
+	// enrolled: ADR-102), inactive (withdrawn: no longer refreshed, nothing
+	// deleted) or not_enrolled.
 	State string `json:"state"`
 	// From is the first day of the history wanted, YYYY-MM-DD.
 	From        string     `json:"from,omitempty"`
@@ -93,6 +94,12 @@ type ManifestEnrollment struct {
 	// failed, skipped or incomplete), error, the last bar and state after it, and
 	// its cutoff, the latest bar it aimed for. Absent before the first attempt.
 	LastRefresh *RefreshRecord `json:"last_refresh,omitempty"`
+	// RequestedBy names the client whose request holds the series; absent for a
+	// series enrolled by hand.
+	RequestedBy string `json:"requested_by,omitempty"`
+	// UnfetchedHistory is the history wanted from From that the series does not
+	// hold yet, for a backfill to schedule; absent when it holds it.
+	UnfetchedHistory *HistoryGap `json:"unfetched_history,omitempty"`
 }
 
 // ManifestCoverage is the coverage of a dataset's canonical bars, as trader data
@@ -271,8 +278,12 @@ func withEnrollment(rows []ManifestDataset, enrolled Enrolled) []ManifestDataset
 		if seen[e.SeriesKey] {
 			continue
 		}
+		reason := "enrolled; no data held yet"
+		if e.State == EnrollmentPending {
+			reason = "requested by " + e.RequestedBy + "; being acquired, no data held yet"
+		}
 		d := ManifestDataset{Source: e.Source, Instrument: e.Instrument, Interval: e.Interval,
-			State: SeriesUnknown, Reason: "enrolled; no data held yet", Freshness: Freshness{State: FreshUnknown}}
+			State: SeriesUnknown, Reason: reason, Freshness: Freshness{State: FreshUnknown}}
 		attach(&d, enrolled.Series)
 		rows = append(rows, d)
 		added = true
@@ -305,7 +316,8 @@ func manifestEnrollment(e Enrollment) ManifestEnrollment {
 		return ManifestEnrollment{State: EnrollmentNone}
 	}
 	return ManifestEnrollment{State: string(e.State), From: e.From, EnrolledAt: timeOrNil(e.EnrolledAt),
-		WithdrawnAt: timeOrNil(e.WithdrawnAt), LastRefresh: e.LastRefresh}
+		WithdrawnAt: timeOrNil(e.WithdrawnAt), LastRefresh: e.LastRefresh, RequestedBy: e.RequestedBy,
+		UnfetchedHistory: e.UnfetchedHistory}
 }
 
 // manifestDataset is the row of the series s, as listed at now. A series with

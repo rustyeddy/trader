@@ -53,18 +53,30 @@ const (
 	JobFailed JobState = "failed"
 )
 
-// refreshJob is one refresh the server started. Its fields are guarded by the
-// jobs' mutex.
+// refreshJob is one refresh the server started, or one dataset request
+// (Kind "request"), whose acquisition is a refresh of its will_acquire series.
+// Its fields are guarded by the jobs' mutex.
 type refreshJob struct {
 	ID      string                  `json:"job_id"`
+	Kind    string                  `json:"kind"`
 	State   JobState                `json:"state"`
 	Started time.Time               `json:"started"`
 	Ended   time.Time               `json:"ended,omitzero"`
 	Plan    service.RefreshPlan     `json:"plan"`
 	Results []service.SeriesRefresh `json:"results"`
 	Error   string                  `json:"error,omitempty"`
-	err     error
+	// Answers and Datasets are a request's: its immediate answers, and once it
+	// ends each acquired dataset's manifest row (its terminal result).
+	Answers  *service.RequestAnswers   `json:"answers,omitempty"`
+	Datasets []service.ManifestDataset `json:"datasets,omitempty"`
+	err      error
 }
+
+// The job kinds.
+const (
+	kindRefresh = "refresh"
+	kindRequest = "request"
+)
 
 // jobs are the refresh jobs this server started: at most one running, and the
 // last keptJobs finished ones.
@@ -126,7 +138,7 @@ func (h *handler) refresh(w http.ResponseWriter, r *http.Request) {
 		h.jobs.mu.Lock()
 		defer h.jobs.mu.Unlock()
 		j, found := h.jobs.byID[id]
-		if !found {
+		if !found || j.Kind != kindRefresh {
 			writeError(w, http.StatusNotFound, "not_found", "no refresh job "+id, nil)
 			return
 		}
@@ -145,7 +157,7 @@ func (h *handler) refresh(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	j := &refreshJob{ID: newJobID(), State: JobRunning, Started: time.Now().UTC(), Results: []service.SeriesRefresh{}}
+	j := &refreshJob{ID: newJobID(kindRefresh), Kind: kindRefresh, State: JobRunning, Started: time.Now().UTC(), Results: []service.SeriesRefresh{}}
 	h.jobs.add(j)
 	h.jobs.mu.Unlock()
 
@@ -210,10 +222,10 @@ func (js *jobs) add(j *refreshJob) {
 	}
 }
 
-func newJobID() string {
+func newJobID(kind string) string {
 	var b [6]byte
 	_, _ = rand.Read(b[:])
-	return fmt.Sprintf("refresh_%s_%s", time.Now().UTC().Format("20060102T150405Z"), hex.EncodeToString(b[:]))
+	return fmt.Sprintf("%s_%s_%s", kind, time.Now().UTC().Format("20060102T150405Z"), hex.EncodeToString(b[:]))
 }
 
 // dataError maps an application-service error of the data endpoints to a status.
@@ -223,7 +235,7 @@ func (h *handler) dataError(w http.ResponseWriter, what string, err error) {
 		writeError(w, http.StatusUnprocessableEntity, "unsupported", err.Error(), nil)
 	case errors.Is(err, service.ErrNotEnrolled):
 		writeError(w, http.StatusNotFound, "not_enrolled", err.Error(), nil)
-	case errors.Is(err, service.ErrInvalidEnrollment):
+	case errors.Is(err, service.ErrInvalidEnrollment), errors.Is(err, service.ErrInvalidDatasetRequest):
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error(), nil)
 	default:
 		h.cfg.Log.Error(what+" failed", "error", err)
@@ -242,7 +254,12 @@ func requireMethod(w http.ResponseWriter, r *http.Request, method string) bool {
 
 // decodeBody reads a small JSON body strictly: unknown fields are an error.
 func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16))
+	return decodeBodyUpTo(w, r, v, 1<<16)
+}
+
+// decodeBodyUpTo is decodeBody for a body of at most limit bytes.
+func decodeBodyUpTo(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "body: "+err.Error(), nil)

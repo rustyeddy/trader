@@ -365,6 +365,27 @@ func TestBuildManifest_AnEnrolledSeriesWithNoDataIsListed(t *testing.T) {
 	assert.Nil(t, g.Enrollment.LastRefresh, "no attempt yet")
 }
 
+func TestBuildManifest_ReportsARequestedSeries(t *testing.T) {
+	storetest.Root(t)
+	buildHours(t, "EURUSD", utc(2024, 1, 10, 9), 3)
+	gbp := SeriesKey{Source: "oanda", Instrument: "GBPUSD", Interval: "h1"}
+	eur := SeriesKey{Source: "oanda", Instrument: "EURUSD", Interval: "h1"}
+	gap := &HistoryGap{From: "2023-01-02", To: utc(2024, 1, 10, 9)}
+	_, err := mdservice.ApplyRequest(context.Background(), "strategies", []Enrollment{
+		{SeriesKey: eur, From: "2023-01-02", State: EnrollmentActive, UnfetchedHistory: gap},
+		{SeriesKey: gbp, From: "2024-01-01", State: EnrollmentPending},
+	}, nil, manifestNow, false)
+	require.NoError(t, err)
+
+	m := manifestAt(t, manifestNow)
+	g := datasetOf(t, m, "oanda", "GBPUSD", "h1")
+	assert.Equal(t, "pending", g.Enrollment.State)
+	assert.Equal(t, "strategies", g.Enrollment.RequestedBy)
+	assert.Equal(t, "requested by strategies; being acquired, no data held yet", g.Reason)
+	e := datasetOf(t, m, "oanda", "EURUSD", "h1")
+	assert.Equal(t, gap, e.Enrollment.UnfetchedHistory)
+}
+
 func TestBuildManifest_OnlyTheDefaultSourceIsMarkedDefault(t *testing.T) {
 	storetest.Root(t)
 	buildSPY(t, stooqRow("20240327", "10"), stooqRow("20240328", "20"))
