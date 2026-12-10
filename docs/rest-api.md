@@ -235,8 +235,10 @@ the same data root and time. It reads only, and fetches nothing from a provider.
   instrument and interval, so an instrument OANDA does not hold (SPY) has no default
   row. A client can match an unqualified request to the `default` row without guessing.
 - **`enrollment`** is reported for every dataset: its entry in the enrolled-series
-  store (ADR-101). `state` is `active`, `inactive` (withdrawn: no longer refreshed,
-  nothing deleted) or `not_enrolled`; `from` is the first day of the history wanted,
+  store (ADR-101). `state` is `active`, `pending` (requested and still being acquired,
+  ADR-102), `inactive` (withdrawn: no longer refreshed, nothing deleted) or
+  `not_enrolled`; `requested_by` names the client of a requested series, and
+  `unfetched_history` the history it wants and does not hold yet; `from` is the first day of the history wanted,
   with `enrolled_at` and `withdrawn_at`. `last_refresh` is the last refresh attempt:
   `started`, `ended`, `result` (`ok`, `failed`, `skipped`, `incomplete`), `error`,
   `last_bar` and `state` after it, `cutoff`, the latest bar it aimed for, so a
@@ -292,6 +294,37 @@ another process (the nightly timer), is `409` with the running job's id when it 
 server's. The server remembers its last twenty jobs; each series' last attempt is also
 recorded in the store.
 
+## Dataset requests
+
+Also with `--manage-data`, a client sends its whole desired set of datasets
+(ADR-102), as `trader data request` does:
+
+| Method and path | Body | Answer |
+|---|---|---|
+| `POST /v1/marketdata/requests` | `{"client", "datasets": [{"source", "instrument", "interval", "from"}]}` | `202`: `{"job_id", "state", "answers"}`, once the answers are known. With `?dry_run=true`, `200`: `{"answers"}`, and nothing changes |
+| `GET /v1/marketdata/requests/<job_id>` | none | `200`: the job: `kind: "request"`, `state`, `answers`, the acquisition `plan` and `results`, and once it ends `datasets`, each acquired dataset's manifest row |
+
+`answers.datasets` has one entry per dataset: the series and `from`, its `answer`, a
+`reason`, and its `enrollment` after the request.
+
+- `available`: held and current. It is enrolled, `active`, now.
+- `will_acquire`: the job downloads, builds and validates it. It is `pending` until
+  that passes, then `active`. One that fails stays `pending`, and the nightly refresh
+  retries it.
+- `unsupported`: no source supplies it.
+- `unavailable`: a source supports it but cannot supply it now, for the reason given
+  (`credentials not configured for alpaca`, a historical source). Nothing changes for
+  it, and it is not withdrawn.
+
+`answers.withdrawn` lists the client's earlier series that the set no longer holds:
+`inactive` now, nothing deleted. A series enrolled by hand, or for another client, is
+never changed. History wanted before a held series' first bar is recorded as the
+enrollment's `unfetched_history` (`{"from", "to"}`) and named in `reason`. `changed`
+says whether the store changed. A request takes the refresh lock before changing
+anything: while a refresh or another request holds it, here or in another process, the
+answer is `409 refresh_running`, naming the holder, and nothing changes. The body may
+be up to 1 MiB.
+
 ## Errors
 
 Every error is `{"error": {"code": "...", "message": "..."}}`, and `no_data` and
@@ -306,7 +339,7 @@ Every error is `{"error": {"code": "...", "message": "..."}}`, and `no_data` and
 | 404 | `no_data` / `not_found` | no canonical file exists for any month of the range; or no such endpoint |
 | 404 | `not_enrolled` | withdraw of a series that is not enrolled |
 | 405 | `method_not_allowed` | a method the endpoint does not take (bars take only `GET`) |
-| 409 | `refresh_running` | a refresh is already running |
+| 409 | `refresh_running` | a refresh or dataset request is already running |
 | 422 | `unsupported` | enroll of a series no source supplies |
 | 422 | `incomplete` | `partial=false` and the range is not complete |
 | 422 | `mixed_series` | months of the range come from different snapshots or descriptions; rebuild the series |

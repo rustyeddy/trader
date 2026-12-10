@@ -26,6 +26,7 @@ go run ./cmd/trader   # or run without building
 | `trader data summary` | Counts the market data the data root holds, one row per source and interval: current, behind, needs attention, raw only, unknown. Needs no instrument, range, token or network. |
 | `trader data manifest` | Lists every dataset the data root holds, with its properties, coverage, freshness (current, behind, unknown) and validation: the corpus manifest, also served at `GET /v1/marketdata/manifest`. Needs no instrument, range, token or network. |
 | `trader data enroll` / `withdraw` | Adds a series to the enrolled-series store (`<data root>/enrolled.yml`) so the nightly refresh keeps it current, or withdraws it: it is no longer refreshed and nothing is deleted. |
+| `trader data request` | Makes the enrolled set follow a client's whole desired set (ADR-102): answers each dataset, acquires what is missing, withdraws what the set dropped. |
 | `trader data refresh` | Brings every enrolled series up to date from its watermark: download, build, validate, publish. Prints the download plan first (`--dry-run` prints only the plan). Run nightly by a systemd timer. |
 | `trader backtest` | Backtests canonical bars from the data store: EMAX on each instrument, one shared account; `--source stooq --research-only` or `--source composite --research-only` for SPY. Needs no token and makes no network call. |
 
@@ -403,7 +404,7 @@ Stooq, Alpaca or composite series whose market rules Trader has. Enrolling an
 active series again only changes `--from`; enrolling a withdrawn one reactivates
 it.
 
-`trader data refresh` plans each active series from its watermark, the latest
+`trader data refresh` plans each active (and pending) series from its watermark, the latest
 canonical bar (or `--from` when the series has none), and prints the plan: state,
 last and expected bar, action and window. A current series is left alone; Stooq
 is historical and is skipped; Alpaca and composite series are published whole, as
@@ -424,6 +425,30 @@ holds an OS lock on `<data root>/refresh.lock`, which the kernel releases if the
 process ends. Changes to `enrolled.yml` hold their own OS lock, so a refresh's record
 and an enroll never lose each other's update. The credentials come only from the environment, as for `data
 download`: a series whose credential is missing fails, and the others go on.
+
+#### Requests from a client
+
+A client such as Investor sends its whole desired set instead of enrolling series
+one by one (ADR-102):
+
+```sh
+trader data request --file datasets.json --dry-run   # the answers, and what would change
+trader data request --file datasets.json             # apply, then acquire what is missing
+```
+
+The file is the REST body: `{"client": "strategies", "datasets": [{"source": "oanda",
+"instrument": "EURUSD", "interval": "h1", "from": "2005-01-03"}]}`. Each dataset is
+answered:
+- `available` (held and current: active now);
+- `will_acquire` (downloaded, built and validated now; `pending` until that passes);
+- `unsupported`;
+- `unavailable` (with the reason, such as credentials not configured; nothing changes).
+
+The client's earlier series that the set dropped are withdrawn. Series enrolled by
+hand or for another client are never changed. A failed acquisition stays `pending`,
+and the nightly refresh retries it. History wanted before a held series' first bar is
+recorded as `unfetched_history` in the store, for a backfill to schedule. When the
+refresh lock is held, the request changes nothing and exits naming the holder.
 
 To run it nightly, install the systemd user units in `etc/systemd/`:
 

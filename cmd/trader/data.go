@@ -64,6 +64,7 @@ func newDataCmd(a *app) *cobra.Command {
 	data.AddCommand(newEnrollCmd(a))
 	data.AddCommand(newWithdrawCmd(a))
 	data.AddCommand(newRefreshCmd(a))
+	data.AddCommand(newRequestCmd(a))
 	return data
 }
 

@@ -148,7 +148,7 @@ func TestRequest_ExitsWhenTheRefreshLockIsHeld(t *testing.T) {
 	storetest.Root(t)
 	release, err := mdservice.LockRefresh("pid 42 on elsewhere", refreshNow.Add(-time.Hour))
 	require.NoError(t, err)
-	defer release()
+	defer func() { require.NoError(t, release()) }()
 	f := &dlFetcher{series: dlHourly(utc(2024, 1, 2, 0), 36)}
 	_, err = request(context.Background(), nil, oandaOnly(f), requestCfg(false), "strategies",
 		[]DatasetRequest{ask(refreshEURUSD, "2024-01-02")}, func(RequestAnswers) { t.Error("answered while the lock is held") }, nil)

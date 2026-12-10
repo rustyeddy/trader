@@ -64,6 +64,7 @@ which change the data root as trader data enroll, withdraw and refresh do:
 
   POST /v1/marketdata/enrollments, /v1/marketdata/enrollments/withdraw
   POST /v1/marketdata/refresh, GET /v1/marketdata/refresh/<job id>
+  POST /v1/marketdata/requests, GET /v1/marketdata/requests/<job id>   (ADR-102)
 
 It is a transport only: the same services the command line uses do the work. Without
 --manage-data it only reads and needs no provider credentials; a refresh fetches from
@@ -162,6 +163,11 @@ func (a *app) runServe(cmd *cobra.Command, f serveFlags) error {
 		}
 		rc.Refresh = func(ctx context.Context, plan func(service.RefreshPlan), report func(service.SeriesRefresh)) (service.RefreshReport, error) {
 			return service.Refresh(ctx, log, a.refreshConfig(cfg), plan, report)
+		}
+		rc.Request = func(ctx context.Context, client string, ds []service.DatasetRequest, dryRun bool,
+			answered func(service.RequestAnswers), report func(service.SeriesRefresh)) (service.RequestReport, error) {
+			c := service.RequestConfig{Refresh: a.refreshConfig(cfg), DryRun: dryRun}
+			return service.Request(ctx, log, c, client, ds, answered, report)
 		}
 	}
 	handler := rest.NewHandler(rc)
