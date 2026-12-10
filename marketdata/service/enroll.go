@@ -143,9 +143,11 @@ func ReadEnrolled() (Enrolled, error) {
 	return decodeEnrolled(data)
 }
 
-// Enroll adds the series to the store as Active, or reactivates an Inactive one,
-// with From as the history wanted. Enrolling an Active series again only
-// updates From; it reports changed false when nothing changed. The caller has
+// Enroll adds the series to the store as Active, or reactivates an Inactive one
+// (or activates a Pending one), with From as the history wanted. A series
+// enrolled by hand names no requesting client, so no request withdraws it.
+// Enrolling an Active series again only updates From (and clears its client);
+// it reports changed false when nothing changed. The caller has
 // checked that a source can supply the series; Enroll checks its form.
 func Enroll(ctx context.Context, e Enrollment, now time.Time) (Enrollment, bool, error) {
 	e.Source, e.Instrument, e.Interval = strings.TrimSpace(e.Source), strings.TrimSpace(e.Instrument), strings.ToLower(strings.TrimSpace(e.Interval))
@@ -163,7 +165,7 @@ func Enroll(ctx context.Context, e Enrollment, now time.Time) (Enrollment, bool,
 			return nil
 		}
 		cur := &s.Series[i]
-		if cur.State == Active && cur.From == e.From {
+		if cur.State == Active && cur.From == e.From && cur.RequestedBy == "" {
 			got = *cur
 			return store.ErrUnchanged
 		}
@@ -171,7 +173,9 @@ func Enroll(ctx context.Context, e Enrollment, now time.Time) (Enrollment, bool,
 			// Enrolling by hand makes the series Active at once, a Pending one too.
 			cur.State, cur.EnrolledAt, cur.WithdrawnAt = Active, now.UTC(), time.Time{}
 		}
-		cur.From = e.From
+		// A series enrolled by hand is the operator's: no client's request
+		// changes or withdraws it any more (ADR-102).
+		cur.From, cur.RequestedBy = e.From, ""
 		got, changed = *cur, true
 		return nil
 	})

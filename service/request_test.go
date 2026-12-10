@@ -204,3 +204,72 @@ func TestRequest_RefusesAMalformedRequest(t *testing.T) {
 		[]DatasetRequest{ask(refreshEURUSD, "2024-01-02"), ask(refreshEURUSD, "2023-01-02")}, nil, nil)
 	assert.ErrorIs(t, err, ErrInvalidDatasetRequest)
 }
+
+func TestRequest_AMissingDatasetsListIsRefusedAndChangesNothing(t *testing.T) {
+	storetest.Root(t)
+	f := &dlFetcher{series: dlHourly(utc(2024, 1, 2, 0), 36)}
+	_, err := request(context.Background(), nil, oandaOnly(f), requestCfg(false), "strategies",
+		[]DatasetRequest{ask(refreshEURUSD, "2024-01-02")}, nil, nil)
+	require.NoError(t, err)
+
+	_, err = request(context.Background(), nil, oandaOnly(f), requestCfg(false), "strategies", nil, nil, nil)
+	require.ErrorIs(t, err, ErrInvalidDatasetRequest)
+	assert.Contains(t, err.Error(), "datasets is required")
+	assert.Equal(t, EnrollmentActive, enrolledEntry(t, refreshEURUSD).State, "a missing list withdraws nothing")
+
+	rep, err := request(context.Background(), nil, oandaOnly(f), requestCfg(false), "strategies", []DatasetRequest{}, nil, nil)
+	require.NoError(t, err)
+	require.Len(t, rep.Answers.Withdrawn, 1, "an explicit empty list withdraws the client's series")
+	assert.Equal(t, EnrollmentInactive, enrolledEntry(t, refreshEURUSD).State)
+}
+
+func TestRequest_CurrentDataThatFailsValidationIsNotEnrolled(t *testing.T) {
+	storetest.Root(t)
+	// EURUSD H1 at 06:00 and 11:00 only: current at 12:00, with an unexplained gap.
+	putRaw(t, "EURUSD", 2024, time.January, rec(utc(2024, 1, 10, 6), true), rec(utc(2024, 1, 10, 11), true))
+	require.NoError(t, BuildCanonical(context.Background(), nil, janToMar("EURUSD"), nil))
+	cfg := requestCfg(false)
+	cfg.Refresh.Now = manifestNow
+	f := &dlFetcher{}
+
+	rep, err := request(context.Background(), nil, oandaOnly(f), cfg, "strategies",
+		[]DatasetRequest{ask(refreshEURUSD, "2024-01-10")}, nil, nil)
+	require.ErrorIs(t, err, ErrSeriesRefreshFailed)
+	a := rep.Answers.Datasets[0]
+	assert.Equal(t, AnswerWillAcquire, a.Answer, "current but invalid is not available")
+	assert.Contains(t, a.Reason, "fails validation: 1 unexplained gaps")
+	require.Len(t, rep.Acquired.Results, 1)
+	r := rep.Acquired.Results[0]
+	assert.Equal(t, ActionNone, r.Action, "nothing to download: the series is current")
+	assert.Equal(t, RefreshFailed, r.Record.Result)
+	assert.Contains(t, r.Record.Error, "the acquired data fails validation")
+	assert.Equal(t, EnrollmentPending, enrolledEntry(t, refreshEURUSD).State)
+
+	// The nightly refresh does not activate it either.
+	_, err = refreshEnrolled(context.Background(), nil, oandaOnly(f), "nightly", "run-2", manifestNow, nil, nil)
+	require.ErrorIs(t, err, ErrSeriesRefreshFailed)
+	assert.Equal(t, EnrollmentPending, enrolledEntry(t, refreshEURUSD).State)
+	assert.Empty(t, f.reqs)
+}
+
+func TestRequest_AHeldStooqSeriesIsAvailableOnlyWhenValid(t *testing.T) {
+	spy := SeriesKey{Source: SourceStooq, Instrument: "SPY", Interval: "d1"}
+	cfg := requestCfg(false)
+	cfg.Refresh.Now = manifestNow
+
+	storetest.Root(t)
+	buildSPY(t, stooqRow("20240327", "10"), stooqRow("20240328", "20"))
+	rep, err := request(context.Background(), nil, oandaOnly(&dlFetcher{}), cfg, "strategies", []DatasetRequest{ask(spy, "2024-03-27")}, nil, nil)
+	require.NoError(t, err)
+	assert.Equal(t, AnswerAvailable, rep.Answers.Datasets[0].Answer)
+
+	storetest.Root(t)
+	buildSPY(t, stooqRow("20240325", "10"), stooqRow("20240328", "20")) // two sessions missing between
+	rep, err = request(context.Background(), nil, oandaOnly(&dlFetcher{}), cfg, "strategies", []DatasetRequest{ask(spy, "2024-03-25")}, nil, nil)
+	require.NoError(t, err)
+	a := rep.Answers.Datasets[0]
+	assert.Equal(t, AnswerUnavailable, a.Answer)
+	assert.Contains(t, a.Reason, "fails validation")
+	assert.Contains(t, a.Reason, "cannot download it again")
+	assert.Nil(t, a.Enrollment, "it is not enrolled")
+}

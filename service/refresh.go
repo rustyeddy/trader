@@ -112,7 +112,10 @@ const (
 // RefreshItem is the download plan for one active series.
 type RefreshItem struct {
 	SeriesKey
-	Action RefreshAction `json:"action"`
+	// Enrollment is the series' state in the store: active, or pending (being
+	// acquired), which the refresh activates only once its data validates.
+	Enrollment EnrollmentState `json:"enrollment"`
+	Action     RefreshAction   `json:"action"`
 	// State, LastBar and Expected are the series as Inventory judges it before
 	// the refresh: its state, when its latest canonical bar opens, and when the
 	// latest bar the calendar expects opens. LastBar is the watermark.
@@ -164,7 +167,7 @@ func planRefresh(ctx context.Context, now time.Time, only map[SeriesKey]bool) (R
 }
 
 func planItem(e Enrollment, inv mdservice.SeriesInventory, now time.Time) RefreshItem {
-	it := RefreshItem{SeriesKey: e.SeriesKey, State: inv.State, LastBar: inv.LastBar, Expected: inv.Expected}
+	it := RefreshItem{SeriesKey: e.SeriesKey, Enrollment: e.State, State: inv.State, LastBar: inv.LastBar, Expected: inv.Expected}
 	switch {
 	case e.Source == SourceStooq:
 		it.Action, it.Reason = ActionSkip, "stooq is a historical source; it is not refreshed"
@@ -345,6 +348,19 @@ func refreshLocked(ctx context.Context, log *slog.Logger, f refreshers, run stri
 			}
 			failed++
 			log.Warn("refresh incomplete", "series", it.String(), "last_bar", after.LastBar, "expected", cutoff)
+		}
+		if rec.Result == RefreshOK && it.Enrollment == EnrollmentPending {
+			// A pending series is enrolled only once its data passes the audit
+			// (ADR-102), whether it was downloaded now or was already current.
+			ok, why, err := validates(ctx, log, after, now)
+			if err != nil {
+				return out, err
+			}
+			if !ok {
+				rec.Result, rec.Error = RefreshFailed, "the acquired data fails validation: "+why
+				failed++
+				log.Warn("acquisition fails validation", "series", it.String(), "why", why)
+			}
 		}
 		if err := mdservice.RecordRefresh(ctx, it.SeriesKey, rec); err != nil {
 			return out, err

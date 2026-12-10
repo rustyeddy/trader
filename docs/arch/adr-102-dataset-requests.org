@@ -28,12 +28,16 @@ operator enrolled.
    =POST /v1/marketdata/requests= (only with =trader serve --manage-data=) or
    =trader data request --file=, the body
    ={"client", "datasets": [{"source", "instrument", "interval", "from"}]}=.
-   Trader makes the store follow it (=mdservice.ApplyRequest=).
+   Trader makes the store follow it (=mdservice.ApplyRequest=). The list must be
+   present: an omitted or null =datasets= is refused, and only an explicit =[]=
+   withdraws everything the client requested.
 2. *Store.* =enrolled.yml= gains:
    - a =pending= state: requested and being acquired, not yet enrolled. A
      pending series must name its client.
    - =requested_by=, the client whose set holds the series. A series enrolled by
-     hand has none, and no request changes or withdraws it. The same goes for
+     hand has none, and no request changes or withdraws it. Enrolling a
+     client's series by hand clears its =requested_by=: it becomes the
+     operator's. The same goes for
      another client's live series.
    - =unfetched_history= ={from, to}=: history wanted from =from= that the
      series does not hold, the expected bars before its first canonical bar
@@ -48,13 +52,18 @@ operator enrolled.
    - =unavailable=: a source supports it but cannot supply it now, with the
      reason (credentials not configured; a historical source, Stooq, that is not
      held). Nothing changes for it, and it is not withdrawn.
-   - =available=: held and current, or a held Stooq series. It becomes =active=.
+   - =available=: held and current, or a held Stooq series, and its published
+     data passes the manifest's audit. It becomes =active=. A current series that
+     fails the audit is acquired like a missing one (a held Stooq one is
+     =unavailable=).
    - =will_acquire=: it becomes =pending=, and the request's job acquires it.
 4. *Withdrawal.* A live series with this client's =requested_by= that the set
    no longer holds becomes =inactive=. Nothing is deleted (ADR-101).
 5. *Acquisition.* The request's job is the refresh of its =will_acquire=
    series (ADR-101's path: download, build staged, validate, publish, record).
-   A pending series whose attempt ends =ok= becomes =active=. One that fails
+   A pending series becomes =active= only when its attempt ends =ok= *and* its
+   published data passes the manifest's audit, whether it was downloaded or was
+   already current; otherwise the attempt is recorded =failed=. One that fails
    or ends incomplete stays =pending= with its attempt recorded, and the
    nightly refresh, which plans active and pending series, retries it. An
    active series is never made pending again.

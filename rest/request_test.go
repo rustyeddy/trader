@@ -11,6 +11,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/rustyeddy/trader/internal/store/storetest"
+	mdservice "github.com/rustyeddy/trader/marketdata/service"
 	"github.com/rustyeddy/trader/service"
 )
 
@@ -120,4 +122,28 @@ func TestRequest_RefusesAnUnknownField(t *testing.T) {
 	code, out := do(t, h, http.MethodPost, RequestsPath, `{"client":"strategies","datasets":[],"delete":true}`)
 	assert.Equal(t, http.StatusBadRequest, code)
 	assert.Equal(t, "invalid_request", errCode(out))
+}
+
+func TestRequest_AMissingDatasetsListIsRefusedEndToEnd(t *testing.T) {
+	storetest.Root(t)
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	eur := service.SeriesKey{Source: "oanda", Instrument: "EURUSD", Interval: "h1"}
+	_, err := mdservice.ApplyRequest(context.Background(), "strategies",
+		[]service.Enrollment{{SeriesKey: eur, From: "2020-01-01", State: service.EnrollmentActive}}, nil, now, false)
+	require.NoError(t, err)
+	h := NewHandler(Config{Request: func(ctx context.Context, client string, ds []service.DatasetRequest, dryRun bool,
+		answered func(service.RequestAnswers), report func(service.SeriesRefresh)) (service.RequestReport, error) {
+		return service.Request(ctx, nil, service.RequestConfig{Refresh: service.RefreshConfig{Now: now, Owner: "test"}, DryRun: dryRun},
+			client, ds, answered, report)
+	}})
+	for _, body := range []string{`{"client":"strategies"}`, `{"client":"strategies","datasets":null}`} {
+		for _, path := range []string{RequestsPath, RequestsPath + "?dry_run=true"} {
+			code, out := do(t, h, http.MethodPost, path, body)
+			assert.Equal(t, http.StatusBadRequest, code, body)
+			assert.Equal(t, "invalid_request", errCode(out))
+		}
+	}
+	s, err := mdservice.ReadEnrolled()
+	require.NoError(t, err)
+	assert.Equal(t, mdservice.Active, s.Series[0].State, "nothing was withdrawn")
 }

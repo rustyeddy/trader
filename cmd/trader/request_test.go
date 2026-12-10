@@ -87,6 +87,10 @@ func TestDataRequest_SettlesTheClient(t *testing.T) {
 	require.ErrorContains(t, err, "unknown field")
 	_, _, err = runAt(t, nil, "data", "request", "--config", cfg, "--data-root", root)
 	require.ErrorContains(t, err, "--file is required")
+	for _, body := range []string{`{"client":"strategies"}`, `{"client":"strategies","datasets":null}`} {
+		_, _, err = runAt(t, nil, "data", "request", "--config", cfg, "--data-root", root, "--file", writeRequest(t, body))
+		require.ErrorIs(t, err, appservice.ErrInvalidDatasetRequest, body)
+	}
 }
 
 // TestRequestCommand_IsTransportOnly keeps request thin, as refresh is.

@@ -169,3 +169,31 @@ func TestUnfetchedHistory(t *testing.T) {
 	_, err := UnfetchedHistory(eurusdH1, "2020", time.Now(), now)
 	assert.ErrorIs(t, err, ErrInvalidEnrollment)
 }
+
+func TestEnroll_ByHandTakesASeriesFromItsClient(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	_, err := ApplyRequest(ctx, "strategies", []Enrollment{want(gbpusdH1, Pending), want(eurusdH1, Active)}, nil, enrollNow, false)
+	require.NoError(t, err)
+
+	// A pending series enrolled by hand, and an active one enrolled again from
+	// the same start: both become the operator's.
+	got, changed, err := Enroll(ctx, Enrollment{SeriesKey: gbpusdH1, From: "2020-01-01"}, enrollNow.Add(time.Hour))
+	require.NoError(t, err)
+	assert.True(t, changed)
+	assert.Equal(t, Active, got.State)
+	assert.Empty(t, got.RequestedBy)
+	got, changed, err = Enroll(ctx, Enrollment{SeriesKey: eurusdH1, From: "2020-01-01"}, enrollNow.Add(time.Hour))
+	require.NoError(t, err)
+	assert.True(t, changed, "clearing the client is a change")
+	assert.Empty(t, got.RequestedBy)
+
+	out, err := ApplyRequest(ctx, "strategies", []Enrollment{}, nil, enrollNow.Add(2*time.Hour), false)
+	require.NoError(t, err)
+	assert.Empty(t, out.Withdrawn, "the former client's empty set withdraws neither")
+	s, err := ReadEnrolled()
+	require.NoError(t, err)
+	for _, e := range s.Series {
+		assert.Equal(t, Active, e.State, e.String())
+	}
+}

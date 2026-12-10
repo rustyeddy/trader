@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	mdservice "github.com/rustyeddy/trader/marketdata/service"
@@ -124,6 +125,11 @@ func request(ctx context.Context, log *slog.Logger, f refreshers, cfg RequestCon
 		now = time.Now()
 	}
 	now = now.UTC()
+	if datasets == nil {
+		// A missing or null list is not the empty set: withdrawing everything
+		// the client asked for takes an explicit [].
+		return RequestReport{}, fmt.Errorf("%w: datasets is required (send [] to withdraw every series the client requested)", ErrInvalidDatasetRequest)
+	}
 	for i := range datasets {
 		datasets[i].SeriesKey = mdservice.NormalSeriesKey(datasets[i].SeriesKey)
 		if err := mdservice.ValidateEnrollment(datasets[i].SeriesKey, datasets[i].From); err != nil {
@@ -142,7 +148,7 @@ func request(ctx context.Context, log *slog.Logger, f refreshers, cfg RequestCon
 	var want []Enrollment
 	var keep []SeriesKey
 	for _, d := range datasets {
-		a, w, err := answer(ctx, cfg.Refresh, d, now)
+		a, w, err := answer(ctx, log, cfg.Refresh, d, now)
 		if err != nil {
 			return RequestReport{}, err
 		}
@@ -207,7 +213,10 @@ func request(ctx context.Context, log *slog.Logger, f refreshers, cfg RequestCon
 
 // answer judges one requested dataset at now, and returns the entry to apply
 // for it: nil for an unsupported or unavailable dataset, which is not changed.
-func answer(ctx context.Context, cfg RefreshConfig, d DatasetRequest, now time.Time) (DatasetAnswer, *Enrollment, error) {
+// A held series is available only when its published data passes the
+// manifest's audit (validates): a current series that fails it is acquired
+// like a missing one, and stays pending until it passes.
+func answer(ctx context.Context, log *slog.Logger, cfg RefreshConfig, d DatasetRequest, now time.Time) (DatasetAnswer, *Enrollment, error) {
 	a := DatasetAnswer{DatasetRequest: d}
 	if err := supplies(d.SeriesKey); err != nil {
 		a.Answer, a.Reason = AnswerUnsupported, err.Error()
@@ -222,27 +231,83 @@ func answer(ctx context.Context, cfg RefreshConfig, d DatasetRequest, now time.T
 	if err != nil {
 		return a, nil, fmt.Errorf("request %s: %w", d.SeriesKey, err)
 	}
+	var notes []string
 	if gap != nil {
-		a.Reason = fmt.Sprintf("history from %s to %s is not held; it is recorded as unfetched_history for a backfill",
-			gap.From, gap.To.Format(time.RFC3339))
+		notes = append(notes, fmt.Sprintf("history from %s to %s is not held; it is recorded as unfetched_history for a backfill",
+			gap.From, gap.To.Format(time.RFC3339)))
 	}
+	valid, why := false, ""
+	if held && (d.Source == SourceStooq || inv.State == mdservice.Current) {
+		if valid, why, err = validates(ctx, log, inv, now); err != nil {
+			return a, nil, fmt.Errorf("request %s: %w", d.SeriesKey, err)
+		}
+		if !valid {
+			notes = append(notes, "the held data fails validation: "+why)
+		}
+	}
+	a.Reason = strings.Join(notes, "; ")
 	w := &Enrollment{SeriesKey: d.SeriesKey, From: d.From, UnfetchedHistory: gap}
 	switch {
-	case d.Source == SourceStooq && held:
+	case d.Source == SourceStooq && held && valid:
 		// A historical source: what is held is all there is.
 		a.Answer, w.State = AnswerAvailable, EnrollmentActive
 	case d.Source == SourceStooq:
-		a.Answer, a.Reason = AnswerUnavailable, "stooq is a historical source: Trader does not download it, and holds none of this series"
+		a.Answer = AnswerUnavailable
+		if a.Reason == "" {
+			a.Reason = "stooq is a historical source: Trader does not download it, and holds none of this series"
+		} else {
+			a.Reason += "; stooq is a historical source, so Trader cannot download it again"
+		}
 		return a, nil, nil
-	case inv.State == mdservice.Current:
+	case inv.State == mdservice.Current && valid:
 		a.Answer, w.State = AnswerAvailable, EnrollmentActive
 	case !credentialed(cfg, d.Source):
-		a.Answer, a.Reason = AnswerUnavailable, "credentials not configured for "+d.Source
+		a.Answer = AnswerUnavailable
+		a.Reason = strings.TrimPrefix(a.Reason+"; credentials not configured for "+d.Source, "; ")
 		return a, nil, nil
 	default:
 		a.Answer, w.State = AnswerWillAcquire, EnrollmentPending
 	}
 	return a, w, nil
+}
+
+// validates reports whether the series' published data passes the audit the
+// manifest runs (its validation), and if not, why.
+func validates(ctx context.Context, log *slog.Logger, inv mdservice.SeriesInventory, now time.Time) (bool, string, error) {
+	if inv.Months == 0 || inv.FirstBar.IsZero() {
+		return false, "no canonical bars are published", nil
+	}
+	d, err := manifestDataset(ctx, log, inv, now, Audit)
+	if err != nil {
+		return false, "", err
+	}
+	v := d.Validation
+	if v == nil {
+		return false, "it could not be audited", nil
+	}
+	if v.OK {
+		return true, "", nil
+	}
+	var why []string
+	if v.LoadError != "" {
+		why = append(why, v.LoadError)
+	}
+	if c := d.Coverage; c != nil && c.GapsUnexplained > 0 {
+		why = append(why, fmt.Sprintf("%d unexplained gaps", c.GapsUnexplained))
+	}
+	for _, n := range []struct {
+		n    int
+		what string
+	}{{v.MonthsBad, "bad months"}, {v.MonthsMissing, "missing months"}, {v.MonthsStale, "stale months"},
+		{v.BadRecords, "bad records"}, {v.RawFailed, "raw partitions failing verification"}} {
+		if n.n > 0 {
+			why = append(why, fmt.Sprintf("%d %s", n.n, n.what))
+		}
+	}
+	if len(why) == 0 {
+		why = append(why, "the audit did not pass")
+	}
+	return false, strings.Join(why, ", "), nil
 }
 
 // credentialed reports whether cfg has the credential the source's downloads

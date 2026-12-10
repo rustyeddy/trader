@@ -307,18 +307,23 @@ Also with `--manage-data`, a client sends its whole desired set of datasets
 `answers.datasets` has one entry per dataset: the series and `from`, its `answer`, a
 `reason`, and its `enrollment` after the request.
 
-- `available`: held and current. It is enrolled, `active`, now.
+- `available`: held and current, and its published data passes the manifest's audit.
+  It is enrolled, `active`, now.
 - `will_acquire`: the job downloads, builds and validates it. It is `pending` until
-  that passes, then `active`. One that fails stays `pending`, and the nightly refresh
-  retries it.
+  that passes, then `active`: the refresh enrolls it only when its data passes the
+  audit. One that fails stays `pending`, and the nightly refresh retries it. A current
+  series whose data fails the audit is answered this way too.
 - `unsupported`: no source supplies it.
 - `unavailable`: a source supports it but cannot supply it now, for the reason given
   (`credentials not configured for alpaca`, a historical source). Nothing changes for
   it, and it is not withdrawn.
 
+`datasets` must be present: an omitted or `null` list is `400 invalid_request` and
+changes nothing; an explicit `[]` withdraws every series the client requested.
 `answers.withdrawn` lists the client's earlier series that the set no longer holds:
 `inactive` now, nothing deleted. A series enrolled by hand, or for another client, is
-never changed. History wanted before a held series' first bar is recorded as the
+never changed, and enrolling a client's series by hand makes it the operator's.
+History wanted before a held series' first bar is recorded as the
 enrollment's `unfetched_history` (`{"from", "to"}`) and named in `reason`. `changed`
 says whether the store changed. A request takes the refresh lock before changing
 anything: while a refresh or another request holds it, here or in another process, the
