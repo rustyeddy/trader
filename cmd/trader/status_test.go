@@ -414,4 +414,14 @@ func TestDataStatus_NoSourceReadsTheInstrumentsDefault(t *testing.T) {
 
 	_, _, err = runData(t, nil, args("EURUSD,SPY")...)
 	assert.ErrorContains(t, err, "EURUSD reads from oanda and SPY from composite; name a source")
+
+	// The interval is read in lower case, as the range is: D1 is d1 (review of #825).
+	for _, interval := range []string{"d1", "D1"} {
+		out, _, err := runData(t, nil, append(args("SPY"), "--interval", interval)...)
+		require.ErrorIs(t, err, service.ErrNotLoadable, interval)
+		var got service.StatusReport
+		require.NoError(t, json.Unmarshal([]byte(out), &got), interval)
+		assert.Equal(t, "composite", got.Source, interval)
+		assert.Equal(t, "d1", got.Interval, interval)
+	}
 }

@@ -102,15 +102,16 @@ instrument list and interval are not used.`
 // resolveSourceRange resolves the options of a read from one source, and the
 // source itself (opts.source). With no --source it is the instruments' default
 // (service.DefaultSource, #821): composite, Alpaca or Stooq for a US equity, OANDA
-// for a pair, judged at --interval or, when that is not set, d1, the only interval
-// an equity has; with no --instrument it is OANDA. For stooq, alpaca and composite
-// the config file's instrument list and interval describe the OANDA data and are
-// not used: --instrument is required and --interval defaults to d1.
+// for a pair, judged at --interval, in lower case as resolveRange reads it, or,
+// when that is not set, d1, the only interval an equity has; with no --instrument
+// it is OANDA. For stooq, alpaca and composite the config file's instrument list
+// and interval describe the OANDA data and are not used: --instrument is required
+// and --interval defaults to d1.
 func (a *app) resolveSourceRange(cmd *cobra.Command, f buildFlags, source string) (rangeOptions, error) {
 	if source == "" {
 		source = service.SourceOANDA
 		if cmd.Flags().Changed("instrument") {
-			interval := f.interval
+			interval := strings.ToLower(f.interval)
 			if !cmd.Flags().Changed("interval") {
 				interval = "d1"
 			}
