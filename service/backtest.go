@@ -124,7 +124,7 @@ func (r *BacktestRun) BacktestSummary() BacktestSummary {
 // and are not traded (warmupBars). Cancellation stops the run and returns the
 // context's error. log may be nil.
 func RunBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest) (*BacktestRun, error) {
-	source, err := backtestSource(req.Source)
+	source, err := backtestSource(req.Source, req.Instruments, req.Interval)
 	if err != nil {
 		return nil, fmt.Errorf("backtest: %w", err)
 	}
@@ -193,11 +193,15 @@ func RunBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest) (*B
 // one place a source is enabled for `trader backtest` and the strategy protocol.
 var backtestSources = []string{SourceOANDA, SourceStooq, SourceComposite}
 
-// backtestSource is the source a backtest of source trades (empty means
-// SourceOANDA), or why it cannot: a source not in backtestSources.
-func backtestSource(source string) (string, error) {
+// backtestSource is the source a backtest of source trades (empty means the
+// instruments' DefaultSource), or why it cannot: no one default, or a source not
+// in backtestSources.
+func backtestSource(source string, instruments []string, interval string) (string, error) {
 	if source == "" {
-		source = SourceOANDA
+		var err error
+		if source, err = DefaultSource(instruments, interval); err != nil {
+			return "", err
+		}
 	}
 	if !slices.Contains(backtestSources, source) {
 		return "", fmt.Errorf("source %q is not supported (supported: %s)", source, strings.Join(backtestSources, ", "))

@@ -74,7 +74,7 @@ the config file, then the default ` + store.DefaultRoot + `.`,
 	fl := cmd.Flags()
 	fl.StringVar(&f.config, "config", "", configFlagUsage)
 	fl.StringVar(&f.dataRoot, "data-root", "", "data root (default: "+envDataRoot+", then marketdata.root in the config file, then "+store.DefaultRoot+")")
-	fl.StringVar(&f.source, "source", service.SourceOANDA, sourceFlagUsage)
+	fl.StringVar(&f.source, "source", "", sourceFlagUsage)
 	fl.StringSliceVar(&f.instruments, "instrument", nil, "instrument, such as EURUSD or SPY; repeat or separate with commas (default for oanda: marketdata.instruments)")
 	fl.StringVar(&f.interval, "interval", "", "h1 or d1 (default: marketdata.interval for oanda, d1 for stooq, alpaca and composite)")
 	fl.StringVar(&f.from, "from", "", "first instant, UTC: YYYY-MM-DD or RFC 3339 (required)")
@@ -99,7 +99,7 @@ func (a *app) runAudit(cmd *cobra.Command, f auditFlags) error {
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 	defer stop()
 
-	req := service.AuditRequest{Source: f.source, Instruments: opts.symbols, Interval: opts.interval, From: opts.from, To: opts.to,
+	req := service.AuditRequest{Source: opts.source, Instruments: opts.symbols, Interval: opts.interval, From: opts.from, To: opts.to,
 		AllowBad: f.allowBad, AllowMissing: f.allowMissing, Sample: f.sample}
 	report, err := service.Audit(ctx, logging.WithComponent(slog.Default(), logging.ComponentMarketData), req)
 	if err != nil && !errors.Is(err, service.ErrAuditFailed) {

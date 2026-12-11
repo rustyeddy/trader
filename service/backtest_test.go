@@ -571,14 +571,29 @@ func TestRunBacktest_NothingRunsWithoutSomewhereToRecordIt(t *testing.T) {
 
 func TestBacktestSource(t *testing.T) {
 	for in, want := range map[string]string{"": SourceOANDA, SourceOANDA: SourceOANDA, SourceStooq: SourceStooq, SourceComposite: SourceComposite} {
-		got, err := backtestSource(in)
+		got, err := backtestSource(in, []string{"EURUSD"}, "h1")
 		require.NoError(t, err, in)
 		assert.Equal(t, want, got, in)
 	}
 	for _, in := range []string{"alpaca", "Oanda", "Stooq"} {
-		_, err := backtestSource(in)
+		_, err := backtestSource(in, []string{"EURUSD"}, "h1")
 		assert.EqualError(t, err, fmt.Sprintf("source %q is not supported (supported: oanda, stooq, composite)", in))
 	}
+}
+
+// An omitted source is the instruments' default (#821): composite SPY, Stooq QQQ
+// until Alpaca has it, OANDA for a pair; a pair and an equity have none.
+func TestBacktestSource_AnOmittedSourceIsTheInstrumentsDefault(t *testing.T) {
+	for _, tc := range []struct {
+		instruments []string
+		want        string
+	}{{[]string{"SPY"}, SourceComposite}, {[]string{"QQQ"}, SourceStooq}, {[]string{"EURUSD", "USDJPY"}, SourceOANDA}} {
+		got, err := backtestSource("", tc.instruments, "d1")
+		require.NoError(t, err, tc.instruments)
+		assert.Equal(t, tc.want, got, tc.instruments)
+	}
+	_, err := backtestSource("", []string{"EURUSD", "SPY"}, "d1")
+	assert.EqualError(t, err, "no one default source for EURUSD,SPY: EURUSD reads from oanda and SPY from composite; name a source")
 }
 
 // A request that names oanda is the request that names no source: the same

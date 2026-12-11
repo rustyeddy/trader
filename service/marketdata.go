@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -330,7 +331,7 @@ const (
 // instrument; AllowMissing and AllowBad accept them. A stale month never loads.
 type LoadRequest struct {
 	// Source is SourceOANDA, SourceStooq, SourceAlpaca or SourceComposite; empty
-	// means SourceOANDA.
+	// means the instruments' default (DefaultSource).
 	Source      string
 	Instruments []string
 	// Interval is the lower-case token, h1 or d1.
@@ -365,18 +366,50 @@ type SeriesResult struct {
 	Err error
 }
 
-// DefaultSource is the source a read that names none reads (a backtest, a REST
-// bars request, a strategy run): SourceOANDA, for every instrument and interval.
-// The manifest marks the dataset it resolves to as the default.
-func DefaultSource() string { return SourceOANDA }
+// equityDefaults are the sources a US equity's default is chosen from, in order
+// (#821): the composed series (Stooq's history before its cutover, Alpaca's bars
+// from it on), then Alpaca's, then Stooq's.
+var equityDefaults = []string{SourceComposite, SourceAlpaca, SourceStooq}
+
+// DefaultSource is the source a read of the instruments at interval that names
+// none reads (a backtest, a REST bars request, a strategy run, an audit), as Rusty
+// decided on #821. Alpaca is the primary US equity source and Stooq a historical
+// one: an instrument that a trade-price source has at interval reads from the first
+// of equityDefaults that has it, so an equity moves to Alpaca as soon as Trader
+// supplies it there (#812). Any other instrument, an FX pair, reads from
+// SourceOANDA. One read is from one source: instruments whose defaults differ are
+// an error that asks for a source. The manifest marks the dataset each series
+// resolves to as its default.
+func DefaultSource(instruments []string, interval string) (string, error) {
+	source := ""
+	for _, symbol := range instruments {
+		d := SourceOANDA
+		if i := slices.IndexFunc(equityDefaults, func(s string) bool { return mdservice.SupportsSeries(s, symbol, interval) }); i >= 0 {
+			d = equityDefaults[i]
+		}
+		if source != "" && d != source {
+			return "", fmt.Errorf("no one default source for %s: %s reads from %s and %s from %s; name a source",
+				strings.Join(instruments, ","), instruments[0], source, symbol, d)
+		}
+		source = d
+	}
+	if source == "" {
+		source = SourceOANDA
+	}
+	return source, nil
+}
 
 // readableSource is the source a read of the instruments names (empty means
-// DefaultSource), or why they cannot be read from it: a source other than
+// DefaultSource), or why they cannot be read from it: instruments with no one
+// default, a source other than
 // SourceOANDA, SourceStooq, SourceAlpaca and SourceComposite, or a trade-price series the source
 // does not have (mdservice.SupportsSeries).
 func readableSource(source string, instruments []string, interval string) (string, error) {
 	if source == "" {
-		source = DefaultSource()
+		var err error
+		if source, err = DefaultSource(instruments, interval); err != nil {
+			return "", err
+		}
 	}
 	switch {
 	case source == SourceOANDA:

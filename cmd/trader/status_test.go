@@ -391,3 +391,27 @@ func TestDataStatus_OANDAReportsItsCoverageToo(t *testing.T) {
 	assert.Equal(t, "2024-01-02T00:00:00Z", inst["first_bar"])
 	assert.Equal(t, "2024-01-02T01:00:00Z", inst["last_bar"])
 }
+
+// With no --source an instrument reads from its default (#821): SPY's is the
+// composite, so a root holding only Stooq SPY has no default SPY data, and EURUSD
+// reads OANDA; a pair and an equity together have no one default.
+func TestDataStatus_NoSourceReadsTheInstrumentsDefault(t *testing.T) {
+	root := storetest.Root(t)
+	buildSPY(t, root, spyAroundEaster)
+	config := writeConfig(t, "marketdata:\n  instruments: [EURUSD]\n  interval: h1\n")
+	args := func(instruments string) []string {
+		return []string{"data", "status", "--config", config, "--data-root", root, "--instrument", instruments,
+			"--from", "2024-03-01", "--to", "2024-05-01", "--format", "json"}
+	}
+
+	out, _, err := runData(t, nil, args("SPY")...)
+
+	require.ErrorIs(t, err, service.ErrNotLoadable, "no composite SPY is held")
+	var got service.StatusReport
+	require.NoError(t, json.Unmarshal([]byte(out), &got))
+	assert.Equal(t, "composite", got.Source)
+	assert.Equal(t, "d1", got.Interval, "an equity's interval defaults to d1")
+
+	_, _, err = runData(t, nil, args("EURUSD,SPY")...)
+	assert.ErrorContains(t, err, "EURUSD reads from oanda and SPY from composite; name a source")
+}

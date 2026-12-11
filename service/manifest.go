@@ -306,7 +306,8 @@ func attach(d *ManifestDataset, series []Enrollment) {
 		e = series[i]
 	}
 	d.Enrollment = manifestEnrollment(e)
-	d.Default = k.Source == DefaultSource()
+	def, err := DefaultSource([]string{k.Instrument}, k.Interval)
+	d.Default = err == nil && k.Source == def
 }
 
 // manifestEnrollment is a store entry as the manifest reports it; the zero
