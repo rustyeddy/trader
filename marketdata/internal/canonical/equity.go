@@ -320,6 +320,15 @@ func FirstUSEquitySessionIn(policy string, from, to, now time.Time) (Session, bo
 // nothing before the first or after the last bar is judged. Bars out of order are
 // not detected.
 func USEquityGaps(bars []marketdata.Bar) ([]Gap, error) {
+	return USEquityGapsWith(bars, nil)
+}
+
+// USEquityGapsWith is USEquityGaps where a missing session is classified KnownHole
+// when known says the provider does not have it (nil: none are), as GapsWith does
+// for quote data. A run splits where the classification changes: each gap is all
+// Open or all KnownHole, and ends at the open of the session after its last
+// missing one (the next stored bar's, for the last run before it).
+func USEquityGapsWith(bars []marketdata.Bar, known func(open time.Time) (bool, error)) ([]Gap, error) {
 	var gaps []Gap
 	ny, err := newYork()
 	if err != nil {
@@ -332,7 +341,7 @@ func USEquityGaps(bars []marketdata.Bar) ([]Gap, error) {
 		if n == 0 {
 			continue
 		}
-		var gap Gap
+		run := -1 // the index in gaps of the run the last missing session extended
 		y, m, d := bars[n-1].Time.In(ny).Date()
 		for day := time.Date(y, m, d+1, 12, 0, 0, 0, ny); ; day = day.AddDate(0, 0, 1) {
 			s, err := USEquitySession(day.Year(), day.Month(), day.Day())
@@ -343,16 +352,30 @@ func USEquityGaps(bars []marketdata.Bar) ([]Gap, error) {
 				return nil, err
 			}
 			if !s.Open.Before(bars[n].Time) {
+				if run >= 0 {
+					gaps[run].End = bars[n].Time.UTC()
+				}
 				break
 			}
-			if gap.Bars == 0 {
-				gap = Gap{Start: s.Open, Closure: Open}
+			c := Open
+			if known != nil {
+				hole, err := known(s.Open)
+				if err != nil {
+					return nil, err
+				}
+				if hole {
+					c = KnownHole
+				}
 			}
-			gap.Bars++
-		}
-		if gap.Bars > 0 {
-			gap.End = bars[n].Time.UTC()
-			gaps = append(gaps, gap)
+			if run >= 0 && gaps[run].Closure == c {
+				gaps[run].Bars++
+				continue
+			}
+			if run >= 0 {
+				gaps[run].End = s.Open
+			}
+			gaps = append(gaps, Gap{Start: s.Open, Closure: c, Bars: 1})
+			run = len(gaps) - 1
 		}
 	}
 	return gaps, nil

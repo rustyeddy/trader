@@ -12,7 +12,7 @@ import (
 )
 
 // knownHolesCSV is the reviewed list of runs of bars a provider does not have
-// (known-provider-holes-v1). See the file's own header for what belongs in it.
+// (known-provider-holes-v2). See the file's own header for what belongs in it.
 //
 //go:embed known_holes.csv
 var knownHolesCSV []byte
@@ -76,10 +76,8 @@ func parseHoles(data []byte) (map[holeKey][]hole, error) {
 		if !end.After(start) {
 			return nil, fmt.Errorf("known holes line %d: the end is not after the start", n)
 		}
-		for _, t := range []time.Time{start, end} {
-			if ok, err := Aligned(interval, t); err != nil || !ok {
-				return nil, fmt.Errorf("known holes line %d: %s is not on a %s boundary", n, t.Format(time.RFC3339), string(interval))
-			}
+		if err := holeBounds(interval, start, end); err != nil {
+			return nil, fmt.Errorf("known holes line %d: %w", n, err)
 		}
 		if prev != "" && line <= prev {
 			return nil, fmt.Errorf("known holes line %d: not sorted after the line before it", n)
@@ -98,6 +96,31 @@ func parseHoles(data []byte) (map[holeKey][]hole, error) {
 		return nil, fmt.Errorf("known holes: no header")
 	}
 	return out, nil
+}
+
+// holeBounds checks that a run's start and end are both bar opens of one calendar:
+// interval boundaries of the FX calendar (Aligned), or, for D1, both US equity
+// session opens (USEquitySessionAt), where a trade-price series' daily bars open.
+func holeBounds(i Interval, start, end time.Time) error {
+	fx := true
+	for _, t := range []time.Time{start, end} {
+		ok, err := Aligned(i, t)
+		if err != nil {
+			return err
+		}
+		fx = fx && ok
+	}
+	if fx {
+		return nil
+	}
+	if i == D1 {
+		_, serr := USEquitySessionAt(start)
+		_, eerr := USEquitySessionAt(end)
+		if serr == nil && eerr == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s and %s are not both %s bar opens of one calendar", start.Format(time.RFC3339), end.Format(time.RFC3339), string(i))
 }
 
 // InKnownHole reports whether the bar of the series that would open at open lies in a

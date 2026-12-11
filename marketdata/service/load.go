@@ -389,16 +389,17 @@ func MissingTail(req MissingTailRequest) (int, error) {
 
 // interiorGaps returns the gaps between bars, which are in ascending order, under
 // the calendar of their schema: the US equity calendar for trade data
-// (canonical.USEquityGaps), the FX calendar with the series' known provider holes
-// for quote data (canonical.GapsWith). A gap whose Closure is canonical.Open is
-// one neither explains.
+// (canonical.USEquityGapsWith), the FX calendar for quote data
+// (canonical.GapsWith), each with the series' known provider holes. A gap whose
+// Closure is canonical.Open is one neither explains.
 func interiorGaps(source, instrument string, interval canonical.Interval, trade bool, bars []marketdata.Bar) ([]canonical.Gap, error) {
-	if trade {
-		return canonical.USEquityGaps(bars)
-	}
-	return canonical.GapsWith(interval, bars, func(open time.Time) (bool, error) {
+	known := func(open time.Time) (bool, error) {
 		return canonical.InKnownHole(source, instrument, interval, open)
-	})
+	}
+	if trade {
+		return canonical.USEquityGapsWith(bars, known)
+	}
+	return canonical.GapsWith(interval, bars, known)
 }
 
 // dataInfo describes a trade file's data, or nil for a quote file.

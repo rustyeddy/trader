@@ -271,7 +271,10 @@ inside a year-end holiday (around December 25 and January 1) is reported as a
 `closure` and is fine. A run on the reviewed list of bars OANDA does not have (it was
 checked, and downloaded again, and the candles are not there) is reported as a
 `known_hole` and is fine too. Any other missing bar, even one hour, is an
-`unexplained` gap.
+`unexplained` gap. A Stooq or composite series is judged the same way on the US
+equity calendar: the sessions missing from Stooq's archived snapshot (SPY on
+2011-02-17, QQQ on 1999-11-16, and the composite SPY's copy of the first) are on the
+list, since Stooq is a historical source that is never downloaded again.
 `status` does not judge the ends of the range. `audit` and the REST bars coverage also
 count the bars missing after the last one (see [Auditing a range](#auditing-a-range)).
 
@@ -1216,7 +1219,11 @@ missing). Three files are enough to read a run:
   metrics below). A run that was cut off, say by a crash, still says `running`. A
   research-only run (Stooq) also has `evidence` from the start and, once its bars
   loaded, `data`; an OANDA run has neither (see
-  [SPY from Stooq](#spy-from-stooq-research-only)).
+  [SPY from Stooq](#spy-from-stooq-research-only)). A run whose range has a
+  `known_hole` (bars the provider does not have) is replayed across it and has
+  `warnings`, one per hole: `instrument`, `kind`, `start`, `end` (exclusive) and
+  `bars`. Each is also logged as a warning on stderr. An unexplained gap still
+  fails the run unless missing data is allowed.
 - `events.jsonl`: one JSON line for every order transition, in the order it
   happened: `requested` (what was asked: instrument, action, direction, type, price,
   stop, target), `sized` (the account's size; for a market open whose `price` differs

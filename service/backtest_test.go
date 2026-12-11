@@ -1179,3 +1179,71 @@ func TestRunBacktest_ASnapshotPublishedBetweenTheLoadsFailsTheRun(t *testing.T) 
 	assert.Equal(t, second, data["snapshot_fingerprint"])
 	assert.Equal(t, float64(20), data["warmup_bars"])
 }
+
+// spyFebruary2011 builds Stooq SPY d1 for February 2011 without the session on
+// skip (YYYYMMDD). The 21st is Washington's Birthday, a closure.
+func spyFebruary2011(t *testing.T, skip string) {
+	t.Helper()
+	var rows []string
+	c := 500
+	for d := utc(2011, 2, 1, 0); d.Month() == time.February; d = d.AddDate(0, 0, 1) {
+		date := d.Format("20060102")
+		if d.Weekday() == time.Saturday || d.Weekday() == time.Sunday || d.Day() == 21 || date == skip {
+			continue
+		}
+		c += 2 * (d.Day()%3 - 1)
+		rows = append(rows, fmt.Sprintf("SPY.US,D,%s,000000,%d.5,%d.9,%d.1,%d,1000,0\r\n", date, c, c+1, c-1, c))
+	}
+	buildSPY(t, rows...)
+}
+
+// A run across a known provider hole, the session Stooq does not have on
+// 2011-02-17 (#822), completes and warns in run.json and its result.
+func TestRunBacktest_AKnownProviderHoleInTheRangeIsAWarningNotAFailure(t *testing.T) {
+	storetest.Root(t)
+	spyFebruary2011(t, "20110217")
+	req := BacktestRequest{Source: SourceStooq, Instruments: []string{"SPY"}, Interval: "d1",
+		From: utc(2011, 2, 1, 0), To: utc(2011, 3, 1, 0), ResearchOnly: true, ResultsRoot: t.TempDir()}
+
+	res, err := RunBacktest(context.Background(), nil, req)
+
+	require.NoError(t, err)
+	assert.Equal(t, results.Completed, res.Status)
+	want := RunWarning{Instrument: "SPY", Kind: GapKnownHole, Start: utc(2011, 2, 17, 14).Add(30 * time.Minute),
+		End: utc(2011, 2, 18, 14).Add(30 * time.Minute), Bars: 1}
+	assert.Equal(t, []RunWarning{want}, res.Warnings)
+	assert.Equal(t, "SPY: known_hole, 1 bars missing from 2011-02-17T14:30:00Z to 2011-02-18T14:30:00Z", want.String())
+	run := readRunDir(t, res.Dir)
+	assert.Equal(t, []any{map[string]any{"instrument": "SPY", "kind": "known_hole",
+		"start": "2011-02-17T14:30:00Z", "end": "2011-02-18T14:30:00Z", "bars": float64(1)}}, run.rec["warnings"])
+}
+
+// A session missing that is not on the list still fails the run, and a run with
+// no known hole has no warnings.
+func TestRunBacktest_AnUnlistedMissingSessionStillFailsAndACompleteRangeHasNoWarnings(t *testing.T) {
+	req := func(t *testing.T) BacktestRequest {
+		return BacktestRequest{Source: SourceStooq, Instruments: []string{"SPY"}, Interval: "d1",
+			From: utc(2011, 2, 1, 0), To: utc(2011, 3, 1, 0), ResearchOnly: true, ResultsRoot: t.TempDir()}
+	}
+	t.Run("unlisted", func(t *testing.T) {
+		storetest.Root(t)
+		spyFebruary2011(t, "20110216")
+
+		res, err := RunBacktest(context.Background(), nil, req(t))
+
+		require.ErrorIs(t, err, ErrNotLoadable)
+		assert.Equal(t, results.Failed, res.Status)
+		assert.Empty(t, res.Warnings)
+	})
+	t.Run("complete", func(t *testing.T) {
+		storetest.Root(t)
+		spyFebruary2011(t, "")
+
+		res, err := RunBacktest(context.Background(), nil, req(t))
+
+		require.NoError(t, err)
+		assert.Empty(t, res.Warnings)
+		_, ok := readRunDir(t, res.Dir).rec["warnings"]
+		assert.False(t, ok, "no warnings key when there are none")
+	})
+}

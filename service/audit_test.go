@@ -349,3 +349,18 @@ func TestAudit_AKnownProviderHoleIsCountedAndTheAuditPasses(t *testing.T) {
 	assert.Zero(t, got.Summary.GapsUnexplained)
 	assert.Equal(t, []AuditGap{{Kind: "known_hole", Start: utc(2007, 1, 8, 23), End: utc(2007, 1, 9, 21), Bars: 22}}, got.Instruments[0].Gaps)
 }
+
+// The session Stooq does not have on 2011-02-17 is a known provider hole (#822):
+// the audit passes and reports it as one.
+func TestAudit_AStooqSessionOnTheKnownHolesListIsAKnownHoleNotAFailure(t *testing.T) {
+	storetest.Root(t)
+	buildSPY(t, stooqRow("20110216", "10"), stooqRow("20110218", "20"))
+	req := AuditRequest{Source: SourceStooq, Instruments: []string{"SPY"}, Interval: "d1", From: utc(2011, 2, 16, 0), To: utc(2011, 2, 19, 0)}
+
+	got, err := Audit(context.Background(), nil, req)
+
+	require.NoError(t, err)
+	assert.True(t, got.Instruments[0].OK)
+	assert.Equal(t, 0, got.Summary.GapsUnexplained)
+	assert.Equal(t, 1, got.Summary.GapsKnownHole)
+}
