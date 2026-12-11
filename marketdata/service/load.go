@@ -352,6 +352,41 @@ func firstExpectedSession(policy string, from, to, now time.Time) (time.Time, bo
 	return s.Open, ok, err
 }
 
+// MissingTailRequest asks how many bars a series should have after the last one
+// observed in a range, which Load does not judge.
+type MissingTailRequest struct {
+	Source, Instrument, Interval string
+	// Data is the loaded series' description (LoadResult.Data): nil for quote
+	// data, which follows the FX calendar.
+	Data *DataInfo
+	// From and To are the range by opening time; To is exclusive.
+	From, To time.Time
+	// LastBar is when the last observed bar opens; zero when the range has none,
+	// and then every expected bar of the range is missing.
+	LastBar time.Time
+	// AsOf is the instant a bar must be available by to be expected: the current
+	// time, or an earlier instant a replay reads at.
+	AsOf time.Time
+}
+
+// MissingTail counts the bars opening in [From, To), after LastBar, that the
+// series' calendar expects and that are available at AsOf. Weekends, closures,
+// known provider holes and bars not yet available are not counted. It reads and
+// creates no bar.
+func MissingTail(req MissingTailRequest) (int, error) {
+	from := req.From.UTC()
+	if after := req.LastBar.UTC().Add(time.Nanosecond); !req.LastBar.IsZero() && after.After(from) {
+		from = after
+	}
+	if req.Data != nil {
+		return canonical.CountUSEquityExpected(req.Data.AvailabilityPolicy, from, req.To.UTC(), req.AsOf)
+	}
+	interval := canonical.Interval(req.Interval)
+	return canonical.CountExpected(interval, from, req.To.UTC(), req.AsOf, func(open time.Time) (bool, error) {
+		return canonical.InKnownHole(req.Source, req.Instrument, interval, open)
+	})
+}
+
 // interiorGaps returns the gaps between bars, which are in ascending order, under
 // the calendar of their schema: the US equity calendar for trade data
 // (canonical.USEquityGaps), the FX calendar with the series' known provider holes

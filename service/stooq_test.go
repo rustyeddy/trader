@@ -61,7 +61,7 @@ func TestBuildStooq_BuildsEveryMonthAndReadBarsServesItWithItsData(t *testing.T)
 	assert.Equal(t, input, raw)
 
 	page, err := ReadBars(context.Background(), nil, BarsRequest{Source: "stooq", Instrument: "SPY", Interval: "d1",
-		From: utc(2024, 3, 1, 0), To: utc(2024, 5, 1, 0), Strict: true})
+		From: utc(2024, 3, 1, 0), To: utc(2024, 4, 2, 0), Strict: true})
 	require.NoError(t, err)
 	require.Len(t, page.Bars, 2)
 	assert.Equal(t, "500.1234", page.Bars[0].Trade.Open.String())
@@ -273,7 +273,7 @@ func TestRefreshStooq_BuildsADownloadAsANewSnapshotThatIsCurrent(t *testing.T) {
 	assert.Contains(t, string(record), `"file": "spy_us_d.csv"`)
 
 	page, err := ReadBars(context.Background(), nil, BarsRequest{Source: "stooq", Instrument: "SPY", Interval: "d1",
-		From: utc(2024, 3, 1, 0), To: utc(2024, 4, 1, 0), Strict: true})
+		From: utc(2024, 3, 1, 0), To: utc(2024, 3, 6, 0), Strict: true})
 	require.NoError(t, err)
 	assert.Len(t, page.Bars, 2)
 	assert.Equal(t, r.Fingerprint, page.Data.SnapshotFingerprint)

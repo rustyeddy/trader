@@ -141,7 +141,7 @@ query it came from (`instrument`, `interval`, `from`, `to`, `as_of`, `partial`;
 **and says what does not**. `coverage` tells you:
 
 - `complete`: `true` when no month is bad, missing or stale and no bars are missing that
-  nothing explains. It describes the range **from this page's start to `to`**: the first
+  nothing explains, inside the series or after its last bar. It describes the range **from this page's start to `to`**: the first
   page describes the whole range, a later page only what remains.
 - `summary`: counts of months by state and of gaps by kind.
 - `months`: the months overlapping this page that are not fully loaded, each with its
@@ -153,6 +153,12 @@ query it came from (`instrument`, `interval`, `from`, `to`, `as_of`, `partial`;
   Weekends are not reported. Closures and known holes are explained and still
   `complete`; an `unexplained` gap, or a bad, missing or stale month, makes it
   `complete: false`. Every gap appears on exactly one page.
+- `missing_tail`: bars expected after the last observed one are not a gap. When there are
+  any, the **last page** has `"missing_tail": {"last_bar": "...", "bars": N}` (`last_bar` is
+  `null` when the range has no bar), every page has `summary.tail_missing_bars`, and
+  `complete` is `false`. Both are absent otherwise. A bar is expected when it opens before
+  `to`, the market calendar has it (not a weekend, closure or known hole) and it is
+  available now, or by `as_of` if that is earlier.
 
 With `partial=false` an incomplete range is refused (`422 incomplete`, below) instead of
 served, with the same `coverage` in the error.

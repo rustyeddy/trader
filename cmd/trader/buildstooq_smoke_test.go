@@ -90,6 +90,7 @@ func (c stooqSmoke) run(t *testing.T) {
 	require.NoError(t, err)
 	n, early := 0, 0
 	var gaps []service.Gap
+	var last time.Time
 	for {
 		page, err := service.ReadBars(context.Background(), nil, req)
 		require.NoError(t, err)
@@ -116,6 +117,7 @@ func (c stooqSmoke) run(t *testing.T) {
 			require.Equal(t, f[8], strconv.FormatInt(b.Volume, 10), f[2])
 			require.True(t, b.Bid.IsZero() && b.Ask.IsZero() && b.Mid.IsZero())
 			n++
+			last = b.Time
 		}
 		if page.NextAfter.IsZero() {
 			break
@@ -134,7 +136,7 @@ func (c stooqSmoke) run(t *testing.T) {
 	req.After, req.Strict = time.Time{}, true
 	_, err = service.ReadBars(context.Background(), nil, req)
 	assert.ErrorIs(t, err, service.ErrBarsIncomplete, "a strict read covering the hole fails")
-	req.From = c.after
+	req.From, req.To = c.after, last.Add(time.Nanosecond) // the bundle ends here
 	_, err = service.ReadBars(context.Background(), nil, req)
 	assert.NoError(t, err, "a strict read after it succeeds")
 

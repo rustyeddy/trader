@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/rustyeddy/trader/internal/clock"
 	"github.com/rustyeddy/trader/marketdata"
 	mdservice "github.com/rustyeddy/trader/marketdata/service"
 )
@@ -69,13 +70,16 @@ type BarsRequest struct {
 type CoverageSummary struct {
 	Months, Loaded, Bad, Missing, Stale              int
 	GapsUnexplained, GapsKnownHole, GapsKnownClosure int
+	// TailMissingBars counts the expected bars missing after the last observed one
+	// (MissingTail.Bars), on every page.
+	TailMissingBars int
 }
 
 // BarsCoverage says how complete the data is, so a partial result can never pass for
 // a complete one.
 type BarsCoverage struct {
-	// Complete is true when no month is bad, missing or stale and no gap is
-	// unexplained, over the range from the start of the page (the gap just before
+	// Complete is true when no month is bad, missing or stale, no gap is
+	// unexplained and no expected bar is missing after the last observed one, over the range from the start of the page (the gap just before
 	// the page's first bar included) to the end of the range: the first page
 	// describes the whole range, a later page only what remains. Known closures and known provider holes are reported and still
 	// complete.
@@ -87,6 +91,10 @@ type BarsCoverage struct {
 	// Gaps are the runs of missing bars that start in this page's window, of every
 	// kind (closure, known hole, unexplained): the rows that are missing.
 	Gaps []Gap
+	// MissingTail is set on the last page only, where the tail falls, when
+	// expected bars are missing after the last observed one by the current time (or
+	// AsOf, if earlier).
+	MissingTail *MissingTail
 }
 
 // DataInfo describes a trade-price series, as the domain service defines it: its
@@ -159,6 +167,27 @@ func ReadBars(ctx context.Context, log *slog.Logger, req BarsRequest) (BarsPage,
 		return BarsPage{}, err
 	}
 
+	// The tail is judged from the last bar observed by AsOf, which may be the bar
+	// the page continues from.
+	tailReq := mdservice.MissingTailRequest{Source: source, Instrument: req.Instrument, Interval: req.Interval,
+		Data: got.Data, From: from, To: to, AsOf: clock.Clock()}
+	if !req.AsOf.IsZero() && req.AsOf.Before(tailReq.AsOf) {
+		tailReq.AsOf = req.AsOf.UTC()
+	}
+	if !req.After.IsZero() {
+		tailReq.From = start.Add(time.Nanosecond)
+	}
+	for _, b := range got.Series.Bars {
+		if !req.AsOf.IsZero() && b.AvailableAt.After(req.AsOf) {
+			break
+		}
+		tailReq.LastBar = b.Time
+	}
+	tail, err := missingTail(tailReq, got.Months)
+	if err != nil {
+		return BarsPage{}, fmt.Errorf("bars: judging the bars expected after the last one: %w", err)
+	}
+
 	bars := got.Series.Bars
 	for len(bars) > 0 && !req.After.IsZero() && !bars[0].Time.After(req.After.UTC()) {
 		bars = bars[1:] // the bar the page continues from
@@ -196,14 +225,21 @@ func ReadBars(ctx context.Context, log *slog.Logger, req BarsRequest) (BarsPage,
 		lo = req.After.UTC().Add(time.Nanosecond)
 	}
 	page.Coverage = coverageOf(got, lo, end)
+	if tail != nil {
+		page.Coverage.Complete = false
+		page.Coverage.Summary.TailMissingBars = tail.Bars
+		if page.NextAfter.IsZero() {
+			page.Coverage.MissingTail = tail
+		}
+	}
 
 	switch {
 	case onlyMissingMonths(got.Months):
 		return page, fmt.Errorf("%w: %s %s %s to %s", ErrNoData, req.Instrument, req.Interval, from.Format(time.RFC3339), to.Format(time.RFC3339))
 	case req.Strict && !page.Coverage.Complete:
-		return page, fmt.Errorf("%w: %s %s: %d bad, %d missing and %d stale months, %d unexplained gaps",
+		return page, fmt.Errorf("%w: %s %s: %d bad, %d missing and %d stale months, %d unexplained gaps, %d bars missing after the last",
 			ErrBarsIncomplete, req.Instrument, req.Interval, page.Coverage.Summary.Bad, page.Coverage.Summary.Missing,
-			page.Coverage.Summary.Stale, page.Coverage.Summary.GapsUnexplained)
+			page.Coverage.Summary.Stale, page.Coverage.Summary.GapsUnexplained, page.Coverage.Summary.TailMissingBars)
 	}
 	log.Info("bars read", "symbol", req.Instrument, "interval", req.Interval, "bars", len(page.Bars), "complete", page.Coverage.Complete)
 	return page, nil

@@ -43,7 +43,9 @@ For each instrument it combines:
            shown also for a series that is not loadable, from its usable months
   gaps     bars missing inside the series against the market calendar of its
            source (see below)
-  raw      oanda only: each canonical file against the raw partition it was built
+  tail     how many bars the calendar expects after the last observed one, before
+           --to and available by now; shown only when there are any
+  raw     oanda only: each canonical file against the raw partition it was built
            from (the checks of trader data verify): raw rows accounted for, exact
            prices and volume, bad-record reasons, the raw fingerprint and build, and
            canonical validity (duplicate or out-of-order times, invalid OHLC). A
@@ -55,8 +57,8 @@ For each instrument it combines:
 ` + sourceHelp + `
 
 The command exits non-zero if the data is not sound: a stale month, a bad or
-missing month or an unexplained gap (unless --allow-bad / --allow-missing accept
-them, as they do for status), a stooq, alpaca or composite series with no bar in a range that
+missing month, an unexplained gap or a missing tail (unless --allow-bad /
+--allow-missing accept them), a stooq, alpaca or composite series with no bar in a range that
 expects a trading session available by now under its availability policy (unless --allow-missing; a range of only weekends and
 exchange holidays expects none), or a file that disagrees with its raw. --format json
 prints the whole report as one JSON object for tools; the default is text. --sample N
@@ -164,6 +166,13 @@ func writeAuditText(say func(string, ...any), r service.AuditReport) {
 			}
 		}
 		say("  %s\n", coverageText(ia.SeriesStatus, time.RFC3339))
+		if t := ia.MissingTail; t != nil {
+			after := "no bar observed"
+			if t.LastBar != nil {
+				after = "last bar " + t.LastBar.Format(time.RFC3339)
+			}
+			say("  missing tail: %d expected bars, %s\n", t.Bars, after)
+		}
 		if ia.LoadError != "" {
 			say("  not loadable: %s\n", ia.LoadError)
 		}

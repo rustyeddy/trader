@@ -204,7 +204,7 @@ func TestReadBars_ACoverageGapIsListedOnExactlyOnePage(t *testing.T) {
 		return out
 	}()...)
 	require.NoError(t, BuildCanonical(context.Background(), nil, janToMar("EURUSD"), nil))
-	req := barsReq(utc(2024, 1, 9, 0), utc(2024, 1, 10, 0))
+	req := barsReq(utc(2024, 1, 9, 0), utc(2024, 1, 9, 21))
 	req.Limit = 5
 
 	got := pages(t, req)
@@ -230,7 +230,7 @@ func TestReadBars_ClosuresAndKnownHolesAreListedAndStillComplete(t *testing.T) {
 	require.NoError(t, BuildCanonical(context.Background(), nil,
 		BuildRequest{Instruments: []string{"EURUSD"}, Interval: "h1", From: utc(2007, 1, 1, 0), To: utc(2007, 2, 1, 0)}, nil))
 
-	got, err := ReadBars(context.Background(), nil, barsReq(utc(2007, 1, 1, 0), utc(2007, 2, 1, 0)))
+	got, err := ReadBars(context.Background(), nil, barsReq(utc(2007, 1, 1, 0), utc(2007, 1, 9, 22)))
 
 	require.NoError(t, err)
 	assert.True(t, got.Coverage.Complete, "a known provider hole is explained")
