@@ -24,6 +24,16 @@ func TestParseHoles_ReadsRunsSkippingCommentsAndBlankLines(t *testing.T) {
 	assert.Len(t, got[holeKey{"oanda", "EURUSD", D1}], 1)
 }
 
+// A trade-price d1 run is bounded by US equity session opens (#822).
+func TestParseHoles_ReadsATradePriceRunOnSessionOpens(t *testing.T) {
+	data := holesHeader + "stooq,SPY,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z\n"
+
+	got, err := parseHoles([]byte(data))
+
+	require.NoError(t, err)
+	assert.Equal(t, []hole{{minute(2011, 2, 17, 14, 30), minute(2011, 2, 18, 14, 30)}}, got[holeKey{"stooq", "SPY", D1}])
+}
+
 func TestParseHoles_IsStrictBecauseAWrongEntryWouldExcuseARealGap(t *testing.T) {
 	tests := map[string]string{
 		"no header":           "oanda,EURUSD,h1,2013-07-23T21:00:00Z,2013-07-23T22:00:00Z\n",
@@ -38,6 +48,9 @@ func TestParseHoles_IsStrictBecauseAWrongEntryWouldExcuseARealGap(t *testing.T) 
 		"end not after start": holesHeader + "oanda,EURUSD,h1,2013-07-23T22:00:00Z,2013-07-23T22:00:00Z\n",
 		"off the boundary":    holesHeader + "oanda,EURUSD,h1,2013-07-23T21:30:00Z,2013-07-23T22:00:00Z\n",
 		"d1 off its boundary": holesHeader + "oanda,EURUSD,d1,2008-10-13T00:00:00Z,2008-10-14T21:00:00Z\n",
+		// A d1 run is FX boundaries or US equity session opens, not one of each.
+		"d1 of two calendars": holesHeader + "stooq,SPY,d1,2011-02-17T14:30:00Z,2011-02-17T22:00:00Z\n",
+		"d1 not a session":    holesHeader + "stooq,SPY,d1,2011-02-19T14:30:00Z,2011-02-22T14:30:00Z\n",
 		"not sorted": holesHeader +
 			"oanda,EURUSD,h1,2014-02-27T15:00:00Z,2014-02-27T16:00:00Z\n" +
 			"oanda,EURUSD,h1,2013-07-23T21:00:00Z,2013-07-23T22:00:00Z\n",
@@ -54,14 +67,30 @@ func TestParseHoles_IsStrictBecauseAWrongEntryWouldExcuseARealGap(t *testing.T) 
 	}
 }
 
-func TestKnownHoles_TheEmbeddedListIsValidAndIsOnlyOANDAHourAndDayRuns(t *testing.T) {
+// The trade-price runs (#822): sessions missing from Stooq's archived snapshot,
+// and the one the composite SPY series carries from it.
+var tradeHoles = map[holeKey][]hole{
+	{"composite", "SPY", D1}: {{minute(2011, 2, 17, 14, 30), minute(2011, 2, 18, 14, 30)}},
+	{"stooq", "QQQ", D1}:     {{minute(1999, 11, 16, 14, 30), minute(1999, 11, 17, 14, 30)}},
+	{"stooq", "SPY", D1}:     {{minute(2011, 2, 17, 14, 30), minute(2011, 2, 18, 14, 30)}},
+}
+
+func TestKnownHoles_TheEmbeddedListIsValidOANDARunsAndTheReviewedTradeRuns(t *testing.T) {
 	m, err := holes()
 
 	require.NoError(t, err)
 	assert.NotEmpty(t, m)
 	runs := 0
 	for k, rs := range m {
-		assert.Equal(t, "oanda", k.source)
+		if k.source != "oanda" {
+			assert.Equal(t, tradeHoles[k], rs, "%s %s %s", k.source, k.instrument, string(k.interval))
+			for _, r := range rs {
+				// Each run is US equity sessions, never a weekend or a closure.
+				_, err := USEquitySessionAt(r.start)
+				assert.NoError(t, err)
+			}
+			continue
+		}
 		assert.True(t, k.interval.Valid())
 		runs += len(rs)
 		for _, r := range rs {
@@ -78,6 +107,9 @@ func TestKnownHoles_TheEmbeddedListIsValidAndIsOnlyOANDAHourAndDayRuns(t *testin
 		}
 	}
 	assert.Greater(t, runs, 250, "the baseline list is the 2026-11-18 audit's")
+	for k := range tradeHoles {
+		assert.Contains(t, m, k)
+	}
 }
 
 func TestInKnownHole_StartIsInsideAndEndIsOutsideAndOnlyTheNamedSeriesHasIt(t *testing.T) {
@@ -173,6 +205,27 @@ func TestGapsWith_ANilPredicateIsGapsAndAnErrorFromItStops(t *testing.T) {
 
 func TestKnownHolesHeader_NamesWhatBelongsInTheList(t *testing.T) {
 	head := string(knownHolesCSV)
-	assert.True(t, strings.HasPrefix(head, "# known-provider-holes-v1"), "the list is versioned")
+	assert.True(t, strings.HasPrefix(head, "# known-provider-holes-v2"), "the list is versioned")
 	assert.Contains(t, head, "downloaded again")
+}
+
+// KnownHolesIn lists the runs that overlap the range, cut to it, with their bars
+// on the series' calendar; a range that misses every run has none.
+func TestKnownHolesIn_CutsTheRunsToTheRangeAndCountsTheirBars(t *testing.T) {
+	spy, err := KnownHolesIn("stooq", "SPY", D1, true, minute(2011, 2, 1, 0, 0), minute(2011, 2, 18, 0, 0))
+	require.NoError(t, err)
+	assert.Equal(t, []Gap{{Start: minute(2011, 2, 17, 14, 30), End: minute(2011, 2, 18, 0, 0), Bars: 1, Closure: KnownHole}}, spy)
+
+	none, err := KnownHolesIn("stooq", "SPY", D1, true, minute(2011, 2, 18, 0, 0), minute(2011, 3, 1, 0, 0))
+	require.NoError(t, err)
+	assert.Empty(t, none)
+
+	// An FX run counts the FX calendar's bars: a two-hour USDJPY run.
+	fx, err := KnownHolesIn("oanda", "USDJPY", H1, false, minute(2022, 8, 28, 0, 0), minute(2022, 8, 29, 0, 0))
+	require.NoError(t, err)
+	assert.Equal(t, []Gap{{Start: minute(2022, 8, 28, 21, 0), End: minute(2022, 8, 28, 23, 0), Bars: 2, Closure: KnownHole}}, fx)
+
+	unknown, err := KnownHolesIn("stooq", "IWM", D1, true, minute(2011, 1, 1, 0, 0), minute(2012, 1, 1, 0, 0))
+	require.NoError(t, err)
+	assert.Empty(t, unknown)
 }

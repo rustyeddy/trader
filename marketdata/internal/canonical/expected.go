@@ -63,9 +63,11 @@ func CountExpected(i Interval, from, to, now time.Time, known func(open time.Tim
 
 // CountUSEquityExpected counts the sessions of CalendarUSEquityV3 whose daily bar
 // opens in [from, to) and is available at now under policy (TradeAvailable).
-// Weekends and full closures are not sessions. It reports ErrOutsideCalendar
-// when the count reaches a date the calendar does not cover.
-func CountUSEquityExpected(policy string, from, to, now time.Time) (int, error) {
+// Weekends and full closures are not sessions, and a session known says the
+// provider does not have (a known provider hole; nil: none) is not counted, as
+// for CountExpected. It reports ErrOutsideCalendar when the count reaches a date
+// the calendar does not cover.
+func CountUSEquityExpected(policy string, from, to, now time.Time, known func(open time.Time) (bool, error)) (int, error) {
 	ny, err := newYork()
 	if err != nil {
 		return 0, fmt.Errorf("canonical: %w", err)
@@ -91,6 +93,15 @@ func CountUSEquityExpected(policy string, from, to, now time.Time) (int, error) 
 		}
 		if !s.Open.Before(to) || available.After(now) {
 			break
+		}
+		if known != nil {
+			hole, err := known(s.Open)
+			if err != nil {
+				return 0, err
+			}
+			if hole {
+				continue
+			}
 		}
 		n++
 	}

@@ -287,6 +287,49 @@ func TestUSEquityGaps_RefusesABarThatIsNotASessionOpen(t *testing.T) {
 	assert.Empty(t, gaps)
 }
 
+// knownSessions is a known-holes predicate for the sessions opening on the given
+// February 2011 days.
+func knownSessions(t *testing.T, days ...int) func(time.Time) (bool, error) {
+	t.Helper()
+	set := map[time.Time]bool{}
+	for _, d := range days {
+		set[tradeBar(t, 2011, 2, d).Time] = true
+	}
+	return func(open time.Time) (bool, error) { return set[open], nil }
+}
+
+func TestUSEquityGapsWith_AKnownMissingSessionIsAKnownHole(t *testing.T) {
+	gaps, err := USEquityGapsWith(tradeBars(t, 16, 18), knownSessions(t, 17))
+
+	require.NoError(t, err)
+	assert.Equal(t, []Gap{{Start: minute(2011, 2, 17, 14, 30), End: minute(2011, 2, 18, 14, 30), Bars: 1, Closure: KnownHole}}, gaps)
+}
+
+// A run splits where the classification changes, and each part ends at the next
+// session's open: 17 and 22 missing and unlisted, 18 listed (21 is a holiday).
+func TestUSEquityGapsWith_ARunSplitsWhereTheClassificationChanges(t *testing.T) {
+	gaps, err := USEquityGapsWith(tradeBars(t, 16, 23), knownSessions(t, 18))
+
+	require.NoError(t, err)
+	assert.Equal(t, []Gap{
+		{Start: minute(2011, 2, 17, 14, 30), End: minute(2011, 2, 18, 14, 30), Bars: 1, Closure: Open},
+		{Start: minute(2011, 2, 18, 14, 30), End: minute(2011, 2, 22, 14, 30), Bars: 1, Closure: KnownHole},
+		{Start: minute(2011, 2, 22, 14, 30), End: minute(2011, 2, 23, 14, 30), Bars: 1, Closure: Open},
+	}, gaps)
+}
+
+func TestUSEquityGapsWith_ANilPredicateIsUSEquityGapsAndAnErrorFromItStops(t *testing.T) {
+	bars := tradeBars(t, 16, 23)
+	plain, err := USEquityGaps(bars)
+	require.NoError(t, err)
+	nilKnown, err := USEquityGapsWith(bars, nil)
+	require.NoError(t, err)
+	assert.Equal(t, plain, nilKnown)
+
+	_, err = USEquityGapsWith(bars, func(time.Time) (bool, error) { return false, assert.AnError })
+	assert.ErrorIs(t, err, assert.AnError)
+}
+
 func TestLatestUSEquitySession(t *testing.T) {
 	tests := []struct {
 		name   string

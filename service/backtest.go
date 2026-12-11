@@ -15,6 +15,7 @@ import (
 	"github.com/rustyeddy/trader/internal/id"
 	"github.com/rustyeddy/trader/internal/results"
 	"github.com/rustyeddy/trader/marketdata"
+	mdservice "github.com/rustyeddy/trader/marketdata/service"
 	remotestrat "github.com/rustyeddy/trader/strategy"
 )
 
@@ -79,6 +80,63 @@ type BacktestRun struct {
 	// Data is what the run's bars were, run.json's data (RunData): absent for
 	// quote data (OANDA) and for a run whose bars did not load.
 	Data []RunData
+	// Warnings are run.json's warnings (RunWarning): the known provider holes in
+	// the range that the run was replayed across.
+	Warnings []RunWarning
+}
+
+// RunWarning is something a run's reader should know that did not stop it: a run
+// of bars inside the range that is on the reviewed list of known provider holes
+// (GapKnownHole), bars the provider does not have, so the replay went from the bar
+// before them to the bar after (#822). An unexplained gap is never a warning: it
+// fails the load unless missing data is allowed.
+type RunWarning struct {
+	Instrument string  `json:"instrument"`
+	Kind       GapKind `json:"kind"`
+	// Start is when the first missing bar would open and End when the bar after the
+	// last one opens, [Start, End), UTC; Bars counts the missing bars.
+	Start time.Time `json:"start"`
+	End   time.Time `json:"end"`
+	Bars  int       `json:"bars"`
+}
+
+func (w RunWarning) String() string {
+	return fmt.Sprintf("%s: %s, %d bars missing from %s to %s", w.Instrument, w.Kind, w.Bars,
+		w.Start.UTC().Format(time.RFC3339), w.End.UTC().Format(time.RFC3339))
+}
+
+// runWarnings is a RunWarning for every known provider hole in the range of the
+// loaded series, in instrument and time order: those before the first bar and
+// after the last (the ends of the range, which a load does not judge,
+// mdservice.KnownHolesIn) as well as those between bars (SeriesResult.Gaps). A
+// series with no bar has none: its run fails for want of bars.
+func runWarnings(source, interval string, from, to time.Time, loaded []SeriesResult) ([]RunWarning, error) {
+	var ws []RunWarning
+	add := func(instrument string, gs []Gap) {
+		for _, g := range gs {
+			if g.Kind == GapKnownHole {
+				ws = append(ws, RunWarning{Instrument: instrument, Kind: g.Kind, Start: g.Start.UTC(), End: g.End.UTC(), Bars: g.Bars})
+			}
+		}
+	}
+	for _, r := range loaded {
+		if r.FirstBar.IsZero() {
+			continue
+		}
+		trade := r.Data != nil
+		head, err := mdservice.KnownHolesIn(source, r.Instrument, interval, trade, from, r.FirstBar)
+		if err != nil {
+			return nil, err
+		}
+		tail, err := mdservice.KnownHolesIn(source, r.Instrument, interval, trade, r.LastBar.Add(time.Nanosecond), to)
+		if err != nil {
+			return nil, err
+		}
+		add(r.Instrument, head)
+		add(r.Instrument, r.Gaps)
+		add(r.Instrument, tail)
+	}
+	return ws, nil
 }
 
 // BacktestSummary is a completed run's summary: the engine's, and what its bars
@@ -170,9 +228,12 @@ func RunBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest) (*B
 		err = req.OnStart(runID.String())
 	}
 	if err == nil {
-		done.Result, done.Data, err = runBacktest(ctx, log, req, source, run.Journal(), run.AccountJournal())
+		done.Result, done.Data, done.Warnings, err = runBacktest(ctx, log, req, source, run.Journal(), run.AccountJournal())
 		if len(done.Data) > 0 {
 			run.SetData(done.Data)
+		}
+		if len(done.Warnings) > 0 {
+			run.SetWarnings(done.Warnings)
 		}
 	}
 	var summary any
@@ -252,9 +313,10 @@ func withWarmup(data []RunData, warm map[string][]marketdata.Bar) {
 var betweenLoads func()
 
 // runBacktest loads and replays, writing the engine's journal to journal. It
-// returns what the loaded bars were (runData) whenever they loaded, also when the
+// returns what the loaded bars were (runData) and their known provider holes
+// (runWarnings, each also logged as a warning) whenever they loaded, also when the
 // replay then fails.
-func runBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest, source string, journal, account io.Writer) (*trader.Result, []RunData, error) {
+func runBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest, source string, journal, account io.Writer) (*trader.Result, []RunData, []RunWarning, error) {
 	what := fmt.Sprintf("%s %s %s [%s, %s)", source, strings.Join(req.Instruments, ","), req.Interval,
 		req.From.UTC().Format(time.RFC3339), req.To.UTC().Format(time.RFC3339))
 
@@ -268,25 +330,34 @@ func runBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest, sou
 			}
 		}
 		if len(causes) == 0 {
-			return nil, nil, fmt.Errorf("backtest %s: %w", what, err)
+			return nil, nil, nil, fmt.Errorf("backtest %s: %w", what, err)
 		}
-		return nil, nil, fmt.Errorf("backtest %s: %w: %w", what, err, errors.Join(causes...))
+		return nil, nil, nil, fmt.Errorf("backtest %s: %w: %w", what, err, errors.Join(causes...))
 	}
 	data := runData(results)
+	warnings, err := runWarnings(source, req.Interval, req.From, req.To, results)
+	if err != nil {
+		return nil, data, nil, fmt.Errorf("backtest %s: %w", what, err)
+	}
+	if log != nil {
+		for _, w := range warnings {
+			log.Warn("known provider hole in the range", "warning", w.String())
+		}
+	}
 
 	bars := 0
 	for _, r := range results {
 		bars += len(r.Series.Bars)
 	}
 	if bars == 0 {
-		return nil, data, fmt.Errorf("backtest %s: no bars in the range", what)
+		return nil, data, warnings, fmt.Errorf("backtest %s: no bars in the range", what)
 	}
 	if betweenLoads != nil {
 		betweenLoads()
 	}
 	warm, err := warmupBars(ctx, log, req, source, results)
 	if err != nil {
-		return nil, data, fmt.Errorf("backtest %s: %w", what, err)
+		return nil, data, warnings, fmt.Errorf("backtest %s: %w", what, err)
 	}
 	withWarmup(data, warm)
 	series := make([]marketdata.Series, 0, len(results))
@@ -300,9 +371,9 @@ func runBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest, sou
 	res, err := trader.RunSeriesWith(ctx, trader.RunOptions{Journal: journal, Account: account, Remote: req.Remote,
 		ResearchOnly: req.ResearchOnly}, what, req.From, series...)
 	if err != nil {
-		return nil, data, fmt.Errorf("backtest %s: %w", what, err)
+		return nil, data, warnings, fmt.Errorf("backtest %s: %w", what, err)
 	}
-	return res, data, nil
+	return res, data, warnings, nil
 }
 
 // ErrDataChanged reports a run whose warm-up was read from other data than its

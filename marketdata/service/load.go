@@ -378,27 +378,47 @@ func MissingTail(req MissingTailRequest) (int, error) {
 	if after := req.LastBar.UTC().Add(time.Nanosecond); !req.LastBar.IsZero() && after.After(from) {
 		from = after
 	}
-	if req.Data != nil {
-		return canonical.CountUSEquityExpected(req.Data.AvailabilityPolicy, from, req.To.UTC(), req.AsOf)
-	}
 	interval := canonical.Interval(req.Interval)
-	return canonical.CountExpected(interval, from, req.To.UTC(), req.AsOf, func(open time.Time) (bool, error) {
+	known := func(open time.Time) (bool, error) {
 		return canonical.InKnownHole(req.Source, req.Instrument, interval, open)
-	})
+	}
+	if req.Data != nil {
+		return canonical.CountUSEquityExpected(req.Data.AvailabilityPolicy, from, req.To.UTC(), req.AsOf, known)
+	}
+	return canonical.CountExpected(interval, from, req.To.UTC(), req.AsOf, known)
+}
+
+// KnownHolesIn returns the runs on the reviewed list of known provider holes of
+// the series that overlap [from, to), each cut to it, in time order, with the bars
+// each holds under the series' calendar: US equity sessions when trade (a
+// trade-price series, LoadResult.Data not nil), the FX calendar otherwise. It
+// reads no bar: a caller asks for a range with no bars in it, such as the part of
+// a load's range before its first bar or after its last, which Load does not judge.
+func KnownHolesIn(source, instrument, interval string, trade bool, from, to time.Time) ([]Gap, error) {
+	gs, err := canonical.KnownHolesIn(source, instrument, canonical.Interval(interval), trade, from, to)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Gap, 0, len(gs))
+	for _, g := range gs {
+		out = append(out, Gap{Kind: KnownHole, Start: g.Start.UTC(), End: g.End.UTC(), Bars: g.Bars})
+	}
+	return out, nil
 }
 
 // interiorGaps returns the gaps between bars, which are in ascending order, under
 // the calendar of their schema: the US equity calendar for trade data
-// (canonical.USEquityGaps), the FX calendar with the series' known provider holes
-// for quote data (canonical.GapsWith). A gap whose Closure is canonical.Open is
-// one neither explains.
+// (canonical.USEquityGapsWith), the FX calendar for quote data
+// (canonical.GapsWith), each with the series' known provider holes. A gap whose
+// Closure is canonical.Open is one neither explains.
 func interiorGaps(source, instrument string, interval canonical.Interval, trade bool, bars []marketdata.Bar) ([]canonical.Gap, error) {
-	if trade {
-		return canonical.USEquityGaps(bars)
-	}
-	return canonical.GapsWith(interval, bars, func(open time.Time) (bool, error) {
+	known := func(open time.Time) (bool, error) {
 		return canonical.InKnownHole(source, instrument, interval, open)
-	})
+	}
+	if trade {
+		return canonical.USEquityGapsWith(bars, known)
+	}
+	return canonical.GapsWith(interval, bars, known)
 }
 
 // dataInfo describes a trade file's data, or nil for a quote file.
