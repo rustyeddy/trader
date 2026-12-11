@@ -208,3 +208,24 @@ func TestKnownHolesHeader_NamesWhatBelongsInTheList(t *testing.T) {
 	assert.True(t, strings.HasPrefix(head, "# known-provider-holes-v2"), "the list is versioned")
 	assert.Contains(t, head, "downloaded again")
 }
+
+// KnownHolesIn lists the runs that overlap the range, cut to it, with their bars
+// on the series' calendar; a range that misses every run has none.
+func TestKnownHolesIn_CutsTheRunsToTheRangeAndCountsTheirBars(t *testing.T) {
+	spy, err := KnownHolesIn("stooq", "SPY", D1, true, minute(2011, 2, 1, 0, 0), minute(2011, 2, 18, 0, 0))
+	require.NoError(t, err)
+	assert.Equal(t, []Gap{{Start: minute(2011, 2, 17, 14, 30), End: minute(2011, 2, 18, 0, 0), Bars: 1, Closure: KnownHole}}, spy)
+
+	none, err := KnownHolesIn("stooq", "SPY", D1, true, minute(2011, 2, 18, 0, 0), minute(2011, 3, 1, 0, 0))
+	require.NoError(t, err)
+	assert.Empty(t, none)
+
+	// An FX run counts the FX calendar's bars: a two-hour USDJPY run.
+	fx, err := KnownHolesIn("oanda", "USDJPY", H1, false, minute(2022, 8, 28, 0, 0), minute(2022, 8, 29, 0, 0))
+	require.NoError(t, err)
+	assert.Equal(t, []Gap{{Start: minute(2022, 8, 28, 21, 0), End: minute(2022, 8, 28, 23, 0), Bars: 2, Closure: KnownHole}}, fx)
+
+	unknown, err := KnownHolesIn("stooq", "IWM", D1, true, minute(2011, 1, 1, 0, 0), minute(2012, 1, 1, 0, 0))
+	require.NoError(t, err)
+	assert.Empty(t, unknown)
+}

@@ -123,6 +123,53 @@ func holeBounds(i Interval, start, end time.Time) error {
 	return fmt.Errorf("%s and %s are not both %s bar opens of one calendar", start.Format(time.RFC3339), end.Format(time.RFC3339), string(i))
 }
 
+// KnownHolesIn returns the runs on the list for the series that overlap [from, to),
+// each cut to it, in time order, as KnownHole gaps. Bars counts the bars each
+// holds under the series' calendar: US equity sessions for a trade-price series
+// (trade), the FX calendar's bars otherwise. An unknown series has none.
+func KnownHolesIn(source, instrument string, i Interval, trade bool, from, to time.Time) ([]Gap, error) {
+	m, err := holes()
+	if err != nil {
+		return nil, fmt.Errorf("canonical: known holes: %w", err)
+	}
+	// Every bar of a past run is available; the count must only not stop early.
+	always := time.Date(9999, time.January, 1, 0, 0, 0, 0, time.UTC)
+	var gaps []Gap
+	for _, r := range m[holeKey{source: source, instrument: instrument, interval: i}] {
+		start, end := maxTime(r.start, from.UTC()), minTime(r.end, to.UTC())
+		if !start.Before(end) {
+			continue
+		}
+		var n int
+		if trade {
+			n, err = CountUSEquityExpected(PolicyUSEquityCloseV2, start, end, always, nil)
+		} else {
+			n, err = CountExpected(i, start, end, always, nil)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if n > 0 {
+			gaps = append(gaps, Gap{Start: start, End: end, Bars: n, Closure: KnownHole})
+		}
+	}
+	return gaps, nil
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
 // InKnownHole reports whether the bar of the series that would open at open lies in a
 // run the provider is known not to have. The series is named by its source (for
 // example "oanda"), instrument and interval; an unknown series has no holes. The

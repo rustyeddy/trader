@@ -15,6 +15,7 @@ import (
 	"github.com/rustyeddy/trader/internal/id"
 	"github.com/rustyeddy/trader/internal/results"
 	"github.com/rustyeddy/trader/marketdata"
+	mdservice "github.com/rustyeddy/trader/marketdata/service"
 	remotestrat "github.com/rustyeddy/trader/strategy"
 )
 
@@ -104,18 +105,38 @@ func (w RunWarning) String() string {
 		w.Start.UTC().Format(time.RFC3339), w.End.UTC().Format(time.RFC3339))
 }
 
-// runWarnings is a RunWarning for every known provider hole of the loaded series,
-// in instrument and time order.
-func runWarnings(loaded []SeriesResult) []RunWarning {
+// runWarnings is a RunWarning for every known provider hole in the range of the
+// loaded series, in instrument and time order: those before the first bar and
+// after the last (the ends of the range, which a load does not judge,
+// mdservice.KnownHolesIn) as well as those between bars (SeriesResult.Gaps). A
+// series with no bar has none: its run fails for want of bars.
+func runWarnings(source, interval string, from, to time.Time, loaded []SeriesResult) ([]RunWarning, error) {
 	var ws []RunWarning
-	for _, r := range loaded {
-		for _, g := range r.Gaps {
+	add := func(instrument string, gs []Gap) {
+		for _, g := range gs {
 			if g.Kind == GapKnownHole {
-				ws = append(ws, RunWarning{Instrument: r.Instrument, Kind: g.Kind, Start: g.Start.UTC(), End: g.End.UTC(), Bars: g.Bars})
+				ws = append(ws, RunWarning{Instrument: instrument, Kind: g.Kind, Start: g.Start.UTC(), End: g.End.UTC(), Bars: g.Bars})
 			}
 		}
 	}
-	return ws
+	for _, r := range loaded {
+		if r.FirstBar.IsZero() {
+			continue
+		}
+		trade := r.Data != nil
+		head, err := mdservice.KnownHolesIn(source, r.Instrument, interval, trade, from, r.FirstBar)
+		if err != nil {
+			return nil, err
+		}
+		tail, err := mdservice.KnownHolesIn(source, r.Instrument, interval, trade, r.LastBar.Add(time.Nanosecond), to)
+		if err != nil {
+			return nil, err
+		}
+		add(r.Instrument, head)
+		add(r.Instrument, r.Gaps)
+		add(r.Instrument, tail)
+	}
+	return ws, nil
 }
 
 // BacktestSummary is a completed run's summary: the engine's, and what its bars
@@ -313,7 +334,11 @@ func runBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest, sou
 		}
 		return nil, nil, nil, fmt.Errorf("backtest %s: %w: %w", what, err, errors.Join(causes...))
 	}
-	data, warnings := runData(results), runWarnings(results)
+	data := runData(results)
+	warnings, err := runWarnings(source, req.Interval, req.From, req.To, results)
+	if err != nil {
+		return nil, data, nil, fmt.Errorf("backtest %s: %w", what, err)
+	}
 	if log != nil {
 		for _, w := range warnings {
 			log.Warn("known provider hole in the range", "warning", w.String())

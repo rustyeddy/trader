@@ -1220,9 +1220,11 @@ missing). Three files are enough to read a run:
   research-only run (Stooq) also has `evidence` from the start and, once its bars
   loaded, `data`; an OANDA run has neither (see
   [SPY from Stooq](#spy-from-stooq-research-only)). A run whose range has a
-  `known_hole` (bars the provider does not have) is replayed across it and has
-  `warnings`, one per hole: `instrument`, `kind`, `start`, `end` (exclusive) and
-  `bars`. Each is also logged as a warning on stderr. An unexplained gap still
+  `known_hole` (bars the provider does not have), between bars or at either end of
+  the range, is replayed across it and has `warnings`, one per hole cut to the
+  range: `instrument`, `kind`, `start`, `end` (exclusive) and `bars`. A known hole
+  is not counted as a missing bar after the last one, so a strict read of a range
+  that ends on one is complete. Each is also logged as a warning on stderr. An unexplained gap still
   fails the run unless missing data is allowed.
 - `events.jsonl`: one JSON line for every order transition, in the order it
   happened: `requested` (what was asked: instrument, action, direction, type, price,

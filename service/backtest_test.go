@@ -1247,3 +1247,39 @@ func TestRunBacktest_AnUnlistedMissingSessionStillFailsAndACompleteRangeHasNoWar
 		assert.False(t, ok, "no warnings key when there are none")
 	})
 }
+
+// A listed session at either end of the range, before the first bar or after the
+// last, warns as one between bars does, and a strict read of the range is
+// complete (review of #824): [Feb 1, Feb 18) ends on the missing 17th, and
+// [Feb 17, Mar 1) starts on it.
+func TestRunBacktest_AKnownProviderHoleAtTheRangesEndsIsAWarning(t *testing.T) {
+	hole := RunWarning{Instrument: "SPY", Kind: GapKnownHole, Start: utc(2011, 2, 17, 14).Add(30 * time.Minute), Bars: 1}
+	for name, tc := range map[string]struct {
+		from, to time.Time
+		end      time.Time
+	}{
+		"at the end":   {utc(2011, 2, 1, 0), utc(2011, 2, 18, 0), utc(2011, 2, 18, 0)},
+		"at the start": {utc(2011, 2, 17, 0), utc(2011, 3, 1, 0), utc(2011, 2, 18, 14).Add(30 * time.Minute)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storetest.Root(t)
+			spyFebruary2011(t, "20110217")
+			req := BacktestRequest{Source: SourceStooq, Instruments: []string{"SPY"}, Interval: "d1",
+				From: tc.from, To: tc.to, ResearchOnly: true, ResultsRoot: t.TempDir()}
+
+			page, rerr := ReadBars(context.Background(), nil, BarsRequest{Source: SourceStooq, Instrument: "SPY", Interval: "d1",
+				From: tc.from, To: tc.to, Strict: true})
+			res, err := RunBacktest(context.Background(), nil, req)
+
+			require.NoError(t, rerr, "a strict read is complete")
+			assert.Zero(t, page.Coverage.Summary.TailMissingBars)
+			require.NoError(t, err)
+			want := hole
+			want.End = tc.end
+			assert.Equal(t, []RunWarning{want}, res.Warnings)
+			w := readRunDir(t, res.Dir).rec["warnings"].([]any)
+			require.Len(t, w, 1)
+			assert.Equal(t, "2011-02-17T14:30:00Z", w[0].(map[string]any)["start"])
+		})
+	}
+}
