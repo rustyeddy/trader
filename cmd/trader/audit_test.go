@@ -230,15 +230,16 @@ func TestDataAudit_ARangeRunningPastTheLastBarIsNotComplete(t *testing.T) {
 	friday := []time.Time{utc(2024, 1, 12, 19), utc(2024, 1, 12, 20), utc(2024, 1, 12, 21)}
 
 	for name, tc := range map[string]struct {
-		bars     []time.Time
-		to       string
-		complete bool
+		bars    []time.Time
+		to      string
+		missing int // expected bars after the last one; zero is a complete range
 	}{
-		"ends exactly at the last bar":        {tuesday, "2024-01-09T05:00:00Z", true},
-		"ends hours after the last bar":       {tuesday, "2024-01-09T10:00:00Z", false},
-		"the final month stops part way":      {tuesday, "2024-02-01", false},
-		"only the weekly close follows":       {friday, "2024-01-14T22:00:00Z", true},
-		"bars expected after the weekly open": {friday, "2024-01-15T03:00:00Z", false},
+		"ends exactly at the last bar":  {tuesday, "2024-01-09T05:00:00Z", 0},
+		"ends hours after the last bar": {tuesday, "2024-01-09T10:00:00Z", 5}, // 05:00 to 09:00
+		// 89 hours to Friday's close, two weeks of 120, and 74 to the end of January.
+		"the final month stops part way":      {tuesday, "2024-02-01", 403},
+		"only the weekly close follows":       {friday, "2024-01-14T22:00:00Z", 0},
+		"bars expected after the weekly open": {friday, "2024-01-15T03:00:00Z", 5}, // Sunday 22:00 to Monday 02:00
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := storetest.Root(t)
@@ -251,16 +252,39 @@ func TestDataAudit_ARangeRunningPastTheLastBarIsNotComplete(t *testing.T) {
 			require.NoError(t, err)
 
 			out, _, err := runData(t, nil, auditArgs(t, root, tc.to)...)
+			jsonOut, _, jerr := runData(t, nil, auditArgs(t, root, tc.to, "--format", "json")...)
 
-			if tc.complete {
-				require.NoError(t, err, out)
-				assert.True(t, strings.HasSuffix(out, "audit: OK\n"), out)
-				return
-			}
-			assert.ErrorIs(t, err, service.ErrAuditFailed, out)
-			assert.True(t, strings.HasSuffix(out, "audit: FAILED\n"), out)
+			assertAuditTail(t, out, err, jsonOut, jerr, tc.missing, tc.bars[len(tc.bars)-1])
 		})
 	}
+}
+
+// assertAuditTail checks the verdict and the published tail of a one-instrument
+// audit, in its text and JSON forms; missing zero is a complete range.
+func assertAuditTail(t *testing.T, out string, err error, jsonOut string, jerr error, missing int, last time.Time) {
+	t.Helper()
+	var got service.AuditReport
+	require.NoError(t, json.Unmarshal([]byte(jsonOut), &got), jsonOut)
+	require.Len(t, got.Instruments, 1)
+	if missing == 0 {
+		require.NoError(t, err, out)
+		require.NoError(t, jerr, jsonOut)
+		assert.True(t, strings.HasSuffix(out, "audit: OK\n"), out)
+		assert.NotContains(t, out, "missing tail")
+		assert.NotContains(t, jsonOut, "missing_tail")
+		assert.True(t, got.OK)
+		return
+	}
+	assert.ErrorIs(t, err, service.ErrAuditFailed, out)
+	assert.ErrorIs(t, jerr, service.ErrAuditFailed, jsonOut)
+	assert.True(t, strings.HasSuffix(out, "audit: FAILED\n"), out)
+	assert.Contains(t, out, "  missing tail: "+strconv.Itoa(missing)+" expected bars, last bar "+last.Format(time.RFC3339)+"\n")
+	assert.False(t, got.OK)
+	tail := got.Instruments[0].MissingTail
+	require.NotNil(t, tail, jsonOut)
+	assert.Equal(t, missing, tail.Bars)
+	require.NotNil(t, tail.LastBar, jsonOut)
+	assert.Equal(t, last, *tail.LastBar)
 }
 
 func TestDataAudit_AStooqRangeRunningPastTheLastSessionIsNotComplete(t *testing.T) {
@@ -270,30 +294,30 @@ func TestDataAudit_AStooqRangeRunningPastTheLastSessionIsNotComplete(t *testing.
 	throughFriday, _, found := strings.Cut(septemberSPY, "SPY.US,D,20260908")
 	require.True(t, found)
 
+	thursday10 := time.Date(2026, 9, 10, 13, 30, 0, 0, time.UTC)
+	friday4 := time.Date(2026, 9, 4, 13, 30, 0, 0, time.UTC)
+
 	for name, tc := range map[string]struct {
-		rows     string
-		to       string
-		complete bool
+		rows    string
+		to      string
+		missing int // expected sessions after the last bar; zero is a complete range
+		last    time.Time
 	}{
-		"ends the day after the last bar":  {septemberSPY, "2026-09-11", true},
-		"a session follows without a bar":  {septemberSPY, "2026-09-12", false},
-		"the final month stops part way":   {septemberSPY, "2026-10-01", false},
-		"only closures follow":             {throughFriday, "2026-09-08", true},
-		"a session follows after closures": {throughFriday, "2026-09-09", false},
+		"ends the day after the last bar": {septemberSPY, "2026-09-11", 0, thursday10},
+		"a session follows without a bar": {septemberSPY, "2026-09-12", 1, thursday10},
+		// 11, 14 to 18, 21 to 25 and 28 to 30 September.
+		"the final month stops part way":   {septemberSPY, "2026-10-01", 14, thursday10},
+		"only closures follow":             {throughFriday, "2026-09-08", 0, friday4},
+		"a session follows after closures": {throughFriday, "2026-09-09", 1, friday4}, // the 8th, not Labor Day
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := storetest.Root(t)
 			buildSPY(t, root, tc.rows)
 
 			out, _, err := runData(t, nil, septemberArgs(t, root, "audit", "2026-09-01", tc.to)...)
+			jsonOut, _, jerr := runData(t, nil, septemberArgs(t, root, "audit", "2026-09-01", tc.to, "--format", "json")...)
 
-			if tc.complete {
-				require.NoError(t, err, out)
-				assert.True(t, strings.HasSuffix(out, "audit: OK\n"), out)
-				return
-			}
-			assert.ErrorIs(t, err, service.ErrAuditFailed, out)
-			assert.True(t, strings.HasSuffix(out, "audit: FAILED\n"), out)
+			assertAuditTail(t, out, err, jsonOut, jerr, tc.missing, tc.last)
 		})
 	}
 }

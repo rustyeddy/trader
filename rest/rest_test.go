@@ -412,15 +412,16 @@ func TestEndToEnd_ARangeRunningPastTheLastBarIsNotComplete(t *testing.T) {
 	friday := []time.Time{utc(2024, 1, 12, 19), utc(2024, 1, 12, 20), utc(2024, 1, 12, 21)}
 
 	for name, tc := range map[string]struct {
-		bars     []time.Time
-		to       string
-		complete bool
+		bars    []time.Time
+		to      string
+		missing int // expected bars after the last one; zero is a complete range
 	}{
-		"ends exactly at the last bar":        {tuesday, "2024-01-09T05:00:00Z", true},
-		"ends hours after the last bar":       {tuesday, "2024-01-09T10:00:00Z", false},
-		"the final month stops part way":      {tuesday, "2024-02-01", false},
-		"only the weekly close follows":       {friday, "2024-01-14T22:00:00Z", true},
-		"bars expected after the weekly open": {friday, "2024-01-15T03:00:00Z", false},
+		"ends exactly at the last bar":  {tuesday, "2024-01-09T05:00:00Z", 0},
+		"ends hours after the last bar": {tuesday, "2024-01-09T10:00:00Z", 5}, // 05:00 to 09:00
+		// 89 hours to Friday's close, two weeks of 120, and 74 to the end of January.
+		"the final month stops part way":      {tuesday, "2024-02-01", 403},
+		"only the weekly close follows":       {friday, "2024-01-14T22:00:00Z", 0},
+		"bars expected after the weekly open": {friday, "2024-01-15T03:00:00Z", 5}, // Sunday 22:00 to Monday 02:00
 	} {
 		t.Run(name, func(t *testing.T) {
 			storetest.Root(t)
@@ -438,15 +439,87 @@ func TestEndToEnd_ARangeRunningPastTheLastBarIsNotComplete(t *testing.T) {
 			require.Equal(t, http.StatusOK, partial.Code, partial.Body.String())
 			page := decode[barsJSON](t, partial)
 			assert.Len(t, page.Bars, len(tc.bars), "what is stored is still served")
-			assert.Equal(t, tc.complete, page.Coverage.Complete)
-			if tc.complete {
-				assert.Equal(t, http.StatusOK, strict.Code, strict.Body.String())
+			assert.Equal(t, tc.missing == 0, page.Coverage.Complete)
+			assert.Equal(t, tc.missing, page.Coverage.Summary.TailMissingBars)
+			if tc.missing == 0 {
+				require.Equal(t, http.StatusOK, strict.Code, strict.Body.String())
+				for _, rec := range []*httptest.ResponseRecorder{partial, strict} {
+					assert.NotContains(t, rec.Body.String(), "missing_tail")
+					assert.NotContains(t, rec.Body.String(), "tail_missing_bars")
+				}
 				return
 			}
+			want := &missingTailJSON{LastBar: &tc.bars[len(tc.bars)-1], Bars: tc.missing}
+			assert.Equal(t, want, page.Coverage.MissingTail)
 			require.Equal(t, http.StatusUnprocessableEntity, strict.Code, strict.Body.String())
-			assert.Equal(t, "incomplete", decode[errorBody](t, strict).Error.Code)
+			body := decode[errorBody](t, strict)
+			assert.Equal(t, "incomplete", body.Error.Code)
+			require.NotNil(t, body.Coverage)
+			assert.False(t, body.Coverage.Complete)
+			assert.Equal(t, tc.missing, body.Coverage.Summary.TailMissingBars)
+			assert.Equal(t, want, body.Coverage.MissingTail)
 		})
 	}
+}
+
+func TestEndToEnd_TheTailIsCountedOnEveryPageAndDetailedOnTheLast(t *testing.T) {
+	storetest.Root(t)
+	var recs []oanda.Record
+	for h := range 5 {
+		recs = append(recs, rawRec(utc(2024, 1, 9, h)))
+	}
+	writeRaw(t, recs...)
+	h := realHandler()
+	base := BarsPath + "?instrument=EURUSD&interval=h1&from=2024-01-09&to=2024-01-09T10:00:00Z&limit=2"
+	lastBar := utc(2024, 1, 9, 4)
+	want := &missingTailJSON{LastBar: &lastBar, Bars: 5}
+
+	target := base
+	for n, size := range []int{2, 2, 1} {
+		rec := get(t, h, target)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		page := decode[barsJSON](t, rec)
+
+		assert.Len(t, page.Bars, size, "page %d", n+1)
+		assert.False(t, page.Coverage.Complete, "page %d", n+1)
+		assert.Equal(t, 5, page.Coverage.Summary.TailMissingBars, "page %d", n+1)
+		if n < 2 {
+			require.NotEmpty(t, page.NextCursor, "page %d", n+1)
+			assert.NotContains(t, rec.Body.String(), `"missing_tail"`, "page %d", n+1)
+			target = base + "&cursor=" + url.QueryEscape(page.NextCursor)
+			continue
+		}
+		assert.Empty(t, page.NextCursor)
+		assert.Equal(t, want, page.Coverage.MissingTail)
+		assert.Equal(t, rec.Body.String(), get(t, h, target).Body.String(), "replaying a cursor gives the same page")
+	}
+}
+
+func TestEndToEnd_TheTailAsOfCountsOnlyBarsAvailableByThen(t *testing.T) {
+	storetest.Root(t)
+	var recs []oanda.Record
+	for h := range 5 {
+		recs = append(recs, rawRec(utc(2024, 1, 9, h)))
+	}
+	writeRaw(t, recs...)
+	h := realHandler()
+	q := BarsPath + "?instrument=EURUSD&interval=h1&from=2024-01-09&to=2024-01-09T10:00:00Z&as_of="
+	lastBar := utc(2024, 1, 9, 4)
+
+	// The 05:00 and 06:00 bars are available by 07:30; the 07:00 bar, at 08:00, is not.
+	rec := get(t, h, q+"2024-01-09T07:30:00Z")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	page := decode[barsJSON](t, rec)
+	assert.False(t, page.Coverage.Complete)
+	assert.Equal(t, 2, page.Coverage.Summary.TailMissingBars)
+	assert.Equal(t, &missingTailJSON{LastBar: &lastBar, Bars: 2}, page.Coverage.MissingTail)
+
+	// At 05:30 even the 05:00 bar is still forming: nothing is missing yet.
+	early := get(t, h, q+"2024-01-09T05:30:00Z&partial=false")
+	require.Equal(t, http.StatusOK, early.Code, early.Body.String())
+	assert.True(t, decode[barsJSON](t, early).Coverage.Complete)
+	assert.NotContains(t, early.Body.String(), "missing_tail")
+	assert.NotContains(t, early.Body.String(), "tail_missing_bars")
 }
 
 func TestEndToEnd_AnUnknownInstrumentIsNoDataAndAnInvalidOneIsABadRequest(t *testing.T) {
