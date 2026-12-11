@@ -145,6 +145,7 @@ type rangeOptions struct {
 	interval    string
 	from, to    time.Time
 	resultsRoot string // results.root of the config file; the flag and the environment are not here
+	source      string // the source of the read (resolveSourceRange); empty for a build
 }
 
 // resolveRange resolves the shared options (flag, environment, file) and points

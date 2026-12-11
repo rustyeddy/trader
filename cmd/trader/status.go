@@ -65,7 +65,7 @@ only, needs no token and makes no network call. The data root is --data-root, th
 	fl := cmd.Flags()
 	fl.StringVar(&f.config, "config", "", configFlagUsage)
 	fl.StringVar(&f.dataRoot, "data-root", "", "data root (default: "+envDataRoot+", then marketdata.root in the config file, then "+store.DefaultRoot+")")
-	fl.StringVar(&f.source, "source", service.SourceOANDA, sourceFlagUsage)
+	fl.StringVar(&f.source, "source", "", sourceFlagUsage)
 	fl.StringSliceVar(&f.instruments, "instrument", nil, "instrument, such as EURUSD or SPY; repeat or separate with commas (default for oanda: marketdata.instruments)")
 	fl.StringVar(&f.interval, "interval", "", "h1 or d1 (default: marketdata.interval for oanda, d1 for stooq, alpaca and composite)")
 	fl.StringVar(&f.from, "from", "", "first instant, UTC: YYYY-MM-DD or RFC 3339 (required)")
@@ -78,8 +78,10 @@ only, needs no token and makes no network call. The data root is --data-root, th
 
 // sourceFlagUsage and sourceHelp describe --source for status and audit.
 const (
-	sourceFlagUsage = "where the data came from: oanda, stooq, alpaca or composite"
-	sourceHelp      = `--source oanda (the default) reads OANDA's quote bars and judges them on the FX
+	sourceFlagUsage = "where the data came from: oanda, stooq, alpaca or composite (default: the instruments' default source)"
+	sourceHelp      = `With no --source, each instrument reads from its default source (#821):
+composite for SPY, then Alpaca, then Stooq for a US equity, and oanda for a pair.
+--source oanda reads OANDA's quote bars and judges them on the FX
 calendar: weekends are not gaps, year-end holidays are known closures and runs on
 the reviewed list of provider holes are known holes. --source stooq reads Stooq's
 SPY or QQQ daily trade bars, and --source alpaca Alpaca's SPY daily trade bars
@@ -97,10 +99,28 @@ cutover and the rebase factor. With --source stooq, alpaca or composite,
 instrument list and interval are not used.`
 )
 
-// resolveSourceRange resolves the options of a read from one source. For stooq and
-// alpaca the config file's instrument list and interval describe the OANDA data
-// and are not used: --instrument is required and --interval defaults to d1.
+// resolveSourceRange resolves the options of a read from one source, and the
+// source itself (opts.source). With no --source it is the instruments' default
+// (service.DefaultSource, #821): composite, Alpaca or Stooq for a US equity, OANDA
+// for a pair, judged at --interval, in lower case as resolveRange reads it, or,
+// when that is not set, d1, the only interval an equity has; with no --instrument
+// it is OANDA. For stooq, alpaca and composite the config file's instrument list
+// and interval describe the OANDA data and are not used: --instrument is required
+// and --interval defaults to d1.
 func (a *app) resolveSourceRange(cmd *cobra.Command, f buildFlags, source string) (rangeOptions, error) {
+	if source == "" {
+		source = service.SourceOANDA
+		if cmd.Flags().Changed("instrument") {
+			interval := strings.ToLower(f.interval)
+			if !cmd.Flags().Changed("interval") {
+				interval = "d1"
+			}
+			var err error
+			if source, err = service.DefaultSource(f.instruments, interval); err != nil {
+				return rangeOptions{}, err
+			}
+		}
+	}
 	if source == service.SourceStooq || source == service.SourceAlpaca || source == service.SourceComposite {
 		fl := cmd.Flags()
 		if !fl.Changed("instrument") {
@@ -113,7 +133,9 @@ func (a *app) resolveSourceRange(cmd *cobra.Command, f buildFlags, source string
 			}
 		}
 	}
-	return a.resolveRange(cmd, f)
+	opts, err := a.resolveRange(cmd, f)
+	opts.source = source
+	return opts, err
 }
 
 // runStatus resolves the options (flag, environment, file) and hands the request
@@ -130,7 +152,7 @@ func (a *app) runStatus(cmd *cobra.Command, f statusFlags) error {
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 	defer stop()
 
-	req := service.LoadRequest{Source: f.source, Instruments: opts.symbols, Interval: opts.interval, From: opts.from, To: opts.to,
+	req := service.LoadRequest{Source: opts.source, Instruments: opts.symbols, Interval: opts.interval, From: opts.from, To: opts.to,
 		AllowBad: f.allowBad, AllowMissing: f.allowMissing}
 	report, err := service.Status(ctx, logging.WithComponent(slog.Default(), logging.ComponentMarketData), req)
 	out := cmd.OutOrStdout()

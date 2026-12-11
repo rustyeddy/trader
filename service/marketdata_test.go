@@ -668,3 +668,29 @@ func verifyOne(t *testing.T, symbol string) (PartitionVerification, error) {
 	require.Len(t, got, 1)
 	return got[0], err
 }
+
+// The default source of a series (#821): a US equity's first of composite,
+// Alpaca and Stooq that has it, OANDA for anything else; one read, one source.
+func TestDefaultSource(t *testing.T) {
+	for _, tc := range []struct {
+		instruments []string
+		interval    string
+		want        string
+	}{
+		{[]string{"SPY"}, "d1", SourceComposite},
+		{[]string{"QQQ"}, "d1", SourceStooq}, // until Alpaca has QQQ (#812)
+		{[]string{"SPY", "QQQ"}, "d1", ""},
+		{[]string{"EURUSD"}, "h1", SourceOANDA},
+		{[]string{"EURUSD", "GBPUSD"}, "d1", SourceOANDA},
+		{[]string{"SPY"}, "h1", SourceOANDA}, // no equity source has h1: OANDA, which refuses it on read
+		{nil, "h1", SourceOANDA},
+	} {
+		got, err := DefaultSource(tc.instruments, tc.interval)
+		if tc.want == "" {
+			assert.ErrorContains(t, err, "name a source", tc.instruments)
+			continue
+		}
+		require.NoError(t, err, tc.instruments)
+		assert.Equal(t, tc.want, got, tc.instruments)
+	}
+}

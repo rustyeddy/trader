@@ -75,7 +75,7 @@ selectable: --source stooq is unchanged.
 	fl := cmd.Flags()
 	fl.StringVar(&f.config, "config", "", configFlagUsage)
 	fl.StringVar(&f.dataRoot, "data-root", "", "data root (default: "+envDataRoot+", then marketdata.root in the config file, then "+store.DefaultRoot+")")
-	fl.StringVar(&f.source, "source", service.SourceOANDA, "the source whose canonical bars are traded (one Trader can backtest: oanda, stooq or composite)")
+	fl.StringVar(&f.source, "source", "", "the source whose canonical bars are traded (one Trader can backtest: oanda, stooq or composite; default: the instruments' default source)")
 	fl.BoolVar(&f.researchOnly, "research-only", false, "accept a research-only run: required by --source stooq and composite")
 	fl.StringSliceVar(&f.instruments, "instrument", nil, "instrument, such as EURUSD or SPY; repeat or separate with commas (default for oanda: marketdata.instruments)")
 	fl.StringVar(&f.interval, "interval", "", "h1 or d1 (default: marketdata.interval for oanda, d1 for stooq and composite)")
@@ -98,7 +98,7 @@ func (a *app) runBacktest(cmd *cobra.Command, f backtestFlags) error {
 	defer stop()
 
 	res, err := service.RunBacktest(ctx, logging.WithComponent(slog.Default(), logging.ComponentMarketData), service.BacktestRequest{
-		Source: f.source, Instruments: opts.symbols, Interval: opts.interval, From: opts.from, To: opts.to,
+		Source: opts.source, Instruments: opts.symbols, Interval: opts.interval, From: opts.from, To: opts.to,
 		AllowBad: f.allowBad, AllowMissing: f.allowMissing, ResearchOnly: f.researchOnly,
 		ResultsRoot: orDefault(resolveRoot(f.resultsRoot, a.getenv(envResultsRoot), opts.resultsRoot), service.DefaultResultsRoot),
 	})

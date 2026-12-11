@@ -386,11 +386,21 @@ func TestBuildManifest_ReportsARequestedSeries(t *testing.T) {
 	assert.Equal(t, gap, e.Enrollment.UnfetchedHistory)
 }
 
+// The default is per series (#821): SPY's is the composite, so Stooq SPY is not;
+// QQQ's is Stooq until Alpaca has it.
 func TestBuildManifest_OnlyTheDefaultSourceIsMarkedDefault(t *testing.T) {
 	storetest.Root(t)
 	buildSPY(t, stooqRow("20240327", "10"), stooqRow("20240328", "20"))
+	qqq := "QQQ.US,D,20240327,000000,440.5,441,439,440.2,10,0\r\n" + "QQQ.US,D,20240328,000000,440.5,441,439,440.2,20,0\r\n"
+	require.NoError(t, store.Write(context.Background(), "stooq/raw/qqq.us.txt", []byte(stooqHeader+qqq)))
+	_, err := BuildStooq(context.Background(), nil, StooqBuildRequest{Instrument: "QQQ", Interval: "d1",
+		Input: "stooq/raw/qqq.us.txt", SnapshotAsOf: "2026-09-10"}, nil)
+	require.NoError(t, err)
+
 	m := manifestAt(t, utc(2024, 4, 2, 12))
-	assert.False(t, datasetOf(t, m, "stooq", "SPY", "d1").Default, "an unqualified read reads OANDA, which has no SPY")
+
+	assert.False(t, datasetOf(t, m, "stooq", "SPY", "d1").Default, "an unqualified read of SPY reads the composite")
+	assert.True(t, datasetOf(t, m, "stooq", "QQQ", "d1").Default, "an unqualified read of QQQ reads Stooq until Alpaca has it")
 }
 
 // TestBuildManifest_ARefreshAfterARowsAuditDoesNotCertifyCoverageItDidNotSee is the

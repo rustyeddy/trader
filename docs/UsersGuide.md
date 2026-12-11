@@ -254,8 +254,19 @@ trader data status --instrument EURUSD --interval h1 --from 2024-01-01 --to 2024
 ```
 
 A read-only check of the canonical bars a range would load, with the same options as
-`build` plus `--allow-bad` and `--allow-missing`. For each instrument it reads every
-UTC month the range touches and reports:
+`build` plus `--allow-bad` and `--allow-missing`.
+
+**The default source.** A read that names no `--source` (`status`, `audit`,
+`backtest`, a REST bars request) reads each instrument from its default (#821). A
+US equity's default is the first of `composite`, `alpaca` and `stooq` that Trader
+has the series for: SPY d1 reads the composed series (Stooq before the cutover,
+Alpaca after), and QQQ d1 reads Stooq until Alpaca supplies it (#812). Any other
+instrument, an FX pair, reads `oanda`. An equity's `--interval` defaults to `d1`.
+Instruments with different defaults (EURUSD and SPY, say) are an error that asks
+for `--source`. The corpus manifest marks the dataset each series resolves to as
+`default`, and `run.json` records the source a backtest resolved.
+
+For each instrument it reads every UTC month the range touches and reports:
 
 - `loaded`: a valid file from the build in force with no bad records;
 - `bad`: the file has bad records, so it is not complete data; their reasons
