@@ -116,7 +116,7 @@ func TestServe_ServesTheBarsOverHTTPFromTheCanonicalFilesAndStopsCleanly(t *test
 	buildMonths(t, root, time.January) // EURUSD h1 2024-01-02 00:00 and 01:00
 	base, stop := startServer(t, nil, "--config", writeConfig(t, ""), "--data-root", root, "--listen", "127.0.0.1:0")
 
-	code, body := httpGet(t, base+"/v1/marketdata/bars?instrument=EURUSD&interval=h1&from=2024-01-01&to=2024-02-01")
+	code, body := httpGet(t, base+"/v1/marketdata/bars?instrument=EURUSD&interval=h1&from=2024-01-01&to=2024-01-02T02:00:00Z")
 
 	require.Equal(t, http.StatusOK, code, body)
 	var page struct {

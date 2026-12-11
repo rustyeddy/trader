@@ -378,7 +378,7 @@ func auditDataset(ctx context.Context, log *slog.Logger, s mdservice.SeriesInven
 	from := monthStart(s.FirstBar)
 	to := monthStart(s.LastBar).AddDate(0, 1, 0)
 	report, err := audit(ctx, log, AuditRequest{Source: s.Source, Instruments: []string{s.Instrument}, Interval: s.Interval,
-		From: from, To: to, AllowBad: true, AllowMissing: true})
+		From: from, To: to, AllowBad: true, AllowMissing: true, observedOnly: true})
 	if cerr := ctx.Err(); cerr != nil {
 		return cerr
 	}

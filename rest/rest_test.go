@@ -402,6 +402,53 @@ func TestEndToEnd_APartialRangeIsServedAndStrictRefusesItWithTheSameCoverage(t *
 	assert.Equal(t, page.Coverage, *body.Coverage, "the same description of what is missing")
 }
 
+// Coverage must not claim a range that expects bars after the last stored one
+// (#773). "to" is exclusive, so a range ending where the last bar ends is whole.
+func TestEndToEnd_ARangeRunningPastTheLastBarIsNotComplete(t *testing.T) {
+	// Tuesday 9 January 2024, 00:00 to 04:00: the last bar ends at 05:00.
+	tuesday := []time.Time{utc(2024, 1, 9, 0), utc(2024, 1, 9, 1), utc(2024, 1, 9, 2), utc(2024, 1, 9, 3), utc(2024, 1, 9, 4)}
+	// Friday 12 January: the 21:00Z bar is the last before the weekly close at
+	// 22:00Z; the market reopens Sunday 14 January at 22:00Z.
+	friday := []time.Time{utc(2024, 1, 12, 19), utc(2024, 1, 12, 20), utc(2024, 1, 12, 21)}
+
+	for name, tc := range map[string]struct {
+		bars     []time.Time
+		to       string
+		complete bool
+	}{
+		"ends exactly at the last bar":        {tuesday, "2024-01-09T05:00:00Z", true},
+		"ends hours after the last bar":       {tuesday, "2024-01-09T10:00:00Z", false},
+		"the final month stops part way":      {tuesday, "2024-02-01", false},
+		"only the weekly close follows":       {friday, "2024-01-14T22:00:00Z", true},
+		"bars expected after the weekly open": {friday, "2024-01-15T03:00:00Z", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storetest.Root(t)
+			var recs []oanda.Record
+			for _, at := range tc.bars {
+				recs = append(recs, rawRec(at))
+			}
+			writeRaw(t, recs...)
+			h := realHandler()
+			q := BarsPath + "?instrument=EURUSD&interval=h1&from=2024-01-01&to=" + tc.to
+
+			partial := get(t, h, q)
+			strict := get(t, h, q+"&partial=false")
+
+			require.Equal(t, http.StatusOK, partial.Code, partial.Body.String())
+			page := decode[barsJSON](t, partial)
+			assert.Len(t, page.Bars, len(tc.bars), "what is stored is still served")
+			assert.Equal(t, tc.complete, page.Coverage.Complete)
+			if tc.complete {
+				assert.Equal(t, http.StatusOK, strict.Code, strict.Body.String())
+				return
+			}
+			require.Equal(t, http.StatusUnprocessableEntity, strict.Code, strict.Body.String())
+			assert.Equal(t, "incomplete", decode[errorBody](t, strict).Error.Code)
+		})
+	}
+}
+
 func TestEndToEnd_AnUnknownInstrumentIsNoDataAndAnInvalidOneIsABadRequest(t *testing.T) {
 	storetest.Root(t)
 	writeRaw(t, rawRec(utc(2024, 1, 9, 0)))

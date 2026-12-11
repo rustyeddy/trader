@@ -32,6 +32,9 @@ type AuditRequest struct {
 	AllowBad     bool
 	AllowMissing bool
 	Sample       int
+	// observedOnly judges the data held and not how far it reaches: the manifest
+	// audits whole months and reports freshness on its own.
+	observedOnly bool
 }
 
 // AuditMonth is what one month's canonical file came to (see MonthStatus), in
@@ -50,7 +53,7 @@ type AuditMonth struct {
 }
 
 // AuditGap is a run of missing bars inside the series (see Gap): "closure" for a
-// year-end holiday, "known_hole" for a run on the reviewed list of bars the provider
+// year-end holiday (bars after the last one are a MissingTail), "known_hole" for a run on the reviewed list of bars the provider
 // does not have, "unexplained" for anything else. Weekends are not reported.
 type AuditGap struct {
 	Kind  string    `json:"kind"`
@@ -94,6 +97,9 @@ type AuditPartition struct {
 type InstrumentAudit struct {
 	SeriesStatus
 	Raw []AuditPartition `json:"raw"`
+	// MissingTail is the bars expected after the last observed one; absent when
+	// there are none. It fails the audit unless AllowMissing.
+	MissingTail *MissingTail `json:"missing_tail,omitempty"`
 	// OK is true when nothing about this instrument fails the audit.
 	OK bool `json:"ok"`
 }
@@ -198,6 +204,15 @@ func Audit(ctx context.Context, log *slog.Logger, req AuditRequest) (AuditReport
 				ia.LoadError, ia.OK = reason, false
 			}
 		}
+		if !req.observedOnly {
+			tail, err := auditTail(req, source, r)
+			if err != nil { // the bars expected cannot be told: fail closed
+				ia.LoadError, ia.OK = fmt.Sprintf("the bars expected after the last one cannot be judged: %v", err), false
+			}
+			if ia.MissingTail = tail; tail != nil && !req.AllowMissing {
+				ia.OK = false
+			}
+		}
 		if source == SourceOANDA {
 			if err := crossCheck(ctx, log, req, r, &ia, &report.Summary); err != nil {
 				return AuditReport{}, err
@@ -213,6 +228,19 @@ func Audit(ctx context.Context, log *slog.Logger, req AuditRequest) (AuditReport
 		return report, fmt.Errorf("%w: %d of %d instruments", ErrAuditFailed, report.Summary.InstrumentsFailing, len(report.Instruments))
 	}
 	return report, nil
+}
+
+// auditTail is the missing tail of one instrument's load. A stale month, or a bad
+// one not allowed, holds bars the load did not read: where the data ends is then
+// unknown, and the month already fails the audit.
+func auditTail(req AuditRequest, source string, r SeriesResult) (*MissingTail, error) {
+	for _, m := range r.Months {
+		if m.State == MonthStale || (m.State == MonthBad && !req.AllowBad) {
+			return nil, nil
+		}
+	}
+	return missingTail(mdservice.MissingTailRequest{Source: source, Instrument: r.Instrument, Interval: req.Interval,
+		Data: r.Data, From: req.From, To: req.To, LastBar: r.LastBar, AsOf: clock.Clock()}, r.Months)
 }
 
 // noCoverage is why a strict audit of a trade-price series that observed no bar

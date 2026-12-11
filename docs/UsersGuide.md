@@ -272,7 +272,8 @@ inside a year-end holiday (around December 25 and January 1) is reported as a
 checked, and downloaded again, and the candles are not there) is reported as a
 `known_hole` and is fine too. Any other missing bar, even one hour, is an
 `unexplained` gap.
-The ends of the range are not judged, since the newest candle may still be forming.
+`status` does not judge the ends of the range. `audit` and the REST bars coverage also
+count the bars missing after the last one (see [Auditing a range](#auditing-a-range)).
 
 By default the command fails if any month is stale, missing or bad, or if the series
 has an unexplained gap. `--allow-bad` accepts months with bad records (their good
@@ -592,7 +593,8 @@ For each dataset it gives:
 - **Validation**: what `trader data audit` finds, judged strictly (`Audit` is `OK` or
   `FAILED`): months bad, missing or stale, the bad records by reason, unexplained gaps
   and, for OANDA, the cross-check of every month against its raw partition. The JSON
-  lists only the months and partitions with a problem.
+  lists only the months and partitions with a problem. It judges the data held, so a
+  missing tail does not fail it: how far a series reaches is its freshness.
 
 A dataset with only raw files has a state and nothing else. The manifest audits
 every dataset, so it takes some seconds per series: about 25 seconds for `/srv/data`
@@ -625,9 +627,14 @@ does), with the instrument's coverage as `status` shows it (`  coverage: first b
 [Stooq and Alpaca daily bars](#stooq-and-alpaca-daily-bars)), with its `data` line:
 the series is built from one snapshot, not raw partition by partition, so there is no
 raw cross-check, and the report says so (`note: no raw cross-check: ...`; JSON
-`raw_skipped`). The command exits non-zero when the data is not sound: a stale month, a bad
-or missing month or an unexplained gap (unless `--allow-bad` / `--allow-missing`
-accept them, as for `status`), a Stooq or Alpaca series with no bar in a range that
+`raw_skipped`). The audit also counts the bars the calendar expects after the last
+observed one that open before `--to` and are available now (`  missing tail: N expected
+bars, last bar <open>`, or `no bar observed`; JSON `missing_tail` with `bars` and
+`last_bar`). Weekends, closures and known holes are not counted, nothing is shown when
+none is missing, and no tail is judged when a stale month, or a bad one not allowed,
+leaves the end of the data unknown. The command exits non-zero when the data is not
+sound: a stale month, a bad or missing month, an unexplained gap or a missing tail
+(unless `--allow-bad` / `--allow-missing` accept them), a Stooq or Alpaca series with no bar in a range that
 expects a trading session already available under its availability policy (`  not loadable: no bars, but the range expects
 the session opening <open>`; unless `--allow-missing`; a range of only weekends and
 exchange holidays expects none, and its coverage stays `none`), or a file that

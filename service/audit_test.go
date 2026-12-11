@@ -21,8 +21,10 @@ func auditReq(instruments ...string) AuditRequest {
 func TestAudit_SoundDataPassesAndIsCounted(t *testing.T) {
 	storetest.Root(t)
 	buildHours(t, "EURUSD", utc(2024, 1, 9, 0), 5)
+	req := auditReq("EURUSD")
+	req.To = utc(2024, 1, 9, 5)
 
-	got, err := Audit(context.Background(), nil, auditReq("EURUSD"))
+	got, err := Audit(context.Background(), nil, req)
 
 	require.NoError(t, err)
 	assert.True(t, got.OK)
@@ -66,7 +68,7 @@ func TestAudit_AYearEndHolidayIsReportedAsAClosureAndPasses(t *testing.T) {
 	require.NoError(t, BuildCanonical(context.Background(), nil,
 		BuildRequest{Instruments: []string{"EURUSD"}, Interval: "h1", From: utc(2024, 12, 1, 0), To: utc(2025, 1, 1, 0)}, nil))
 	req := auditReq("EURUSD")
-	req.From, req.To = utc(2024, 12, 1, 0), utc(2025, 1, 1, 0)
+	req.From, req.To = utc(2024, 12, 1, 0), utc(2024, 12, 26, 0)
 
 	got, err := Audit(context.Background(), nil, req)
 
@@ -120,11 +122,13 @@ func TestAudit_AMissingMonthFailsUnlessAllowedAndABadMonthToo(t *testing.T) {
 
 func TestAudit_OneFailingInstrumentDoesNotHideTheOthers(t *testing.T) {
 	storetest.Root(t)
-	buildHours(t, "EURUSD", utc(2024, 1, 9, 0), 3)
+	buildHours(t, "EURUSD", utc(2024, 1, 9, 0), 6)
 	putRaw(t, "GBPUSD", 2024, time.January, rec(utc(2024, 1, 9, 0), true), rec(utc(2024, 1, 9, 5), true))
 	require.NoError(t, BuildCanonical(context.Background(), nil, janToMar("GBPUSD"), nil))
+	req := auditReq("EURUSD", "GBPUSD")
+	req.To = utc(2024, 1, 9, 6)
 
-	got, err := Audit(context.Background(), nil, auditReq("EURUSD", "GBPUSD"))
+	got, err := Audit(context.Background(), nil, req)
 
 	require.ErrorIs(t, err, ErrAuditFailed)
 	require.Len(t, got.Instruments, 2)
@@ -156,7 +160,9 @@ func TestAudit_SampleLimitsTheRawCrossCheckOnly(t *testing.T) {
 func TestAudit_TheReportIsMachineReadable(t *testing.T) {
 	storetest.Root(t)
 	buildHours(t, "EURUSD", utc(2024, 1, 9, 0), 2)
-	got, err := Audit(context.Background(), nil, auditReq("EURUSD"))
+	req := auditReq("EURUSD")
+	req.To = utc(2024, 1, 9, 2)
+	got, err := Audit(context.Background(), nil, req)
 	require.NoError(t, err)
 
 	data, err := json.Marshal(got)
@@ -178,7 +184,7 @@ func TestAudit_TheReportIsMachineReadable(t *testing.T) {
 func TestAudit_AStooqSeriesIsJudgedOnTheEquityCalendarAndSkipsTheRawCrossCheck(t *testing.T) {
 	storetest.Root(t)
 	fingerprint := buildSPY(t, stooqRow("20240328", "10"), stooqRow("20240401", "20"))
-	req := AuditRequest{Source: SourceStooq, Instruments: []string{"SPY"}, Interval: "d1", From: utc(2024, 3, 1, 0), To: utc(2024, 5, 1, 0), Sample: 1}
+	req := AuditRequest{Source: SourceStooq, Instruments: []string{"SPY"}, Interval: "d1", From: utc(2024, 3, 1, 0), To: utc(2024, 4, 2, 0), Sample: 1}
 
 	got, err := Audit(context.Background(), nil, req)
 
@@ -333,7 +339,7 @@ func TestAudit_AKnownProviderHoleIsCountedAndTheAuditPasses(t *testing.T) {
 	require.NoError(t, BuildCanonical(context.Background(), nil,
 		BuildRequest{Instruments: []string{"EURUSD"}, Interval: "h1", From: utc(2007, 1, 1, 0), To: utc(2007, 2, 1, 0)}, nil))
 	req := auditReq("EURUSD")
-	req.From, req.To = utc(2007, 1, 1, 0), utc(2007, 2, 1, 0)
+	req.From, req.To = utc(2007, 1, 1, 0), utc(2007, 1, 9, 22)
 
 	got, err := Audit(context.Background(), nil, req)
 

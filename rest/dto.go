@@ -58,17 +58,27 @@ type summaryJSON struct {
 	GapsUnexplained  int `json:"gaps_unexplained"`
 	GapsKnownHole    int `json:"gaps_known_hole"`
 	GapsKnownClosure int `json:"gaps_known_closure"`
+	TailMissingBars  int `json:"tail_missing_bars,omitempty"`
+}
+
+type missingTailJSON struct {
+	// LastBar is when the last observed bar opens; null when the range has none.
+	LastBar *time.Time `json:"last_bar"`
+	Bars    int        `json:"bars"`
 }
 
 type coverageJSON struct {
 	// Complete is false when a month is bad, missing or stale or bars are missing
-	// that nothing explains, over the range from this page on.
+	// that nothing explains, inside the series or after its last bar, over the range from this page on.
 	Complete bool        `json:"complete"`
 	Summary  summaryJSON `json:"summary"`
 	// Months are the months overlapping this page that are not fully loaded, and Gaps
 	// are the runs of missing bars that start in this page: the rows that are missing.
 	Months []monthJSON `json:"months"`
 	Gaps   []gapJSON   `json:"gaps"`
+	// MissingTail is on the last page only, when expected bars are missing after
+	// the last observed one.
+	MissingTail *missingTailJSON `json:"missing_tail,omitempty"`
 }
 
 type barsJSON struct {
@@ -165,7 +175,10 @@ func coverageOf(c service.BarsCoverage) coverageJSON {
 	out := coverageJSON{Complete: c.Complete, Months: []monthJSON{}, Gaps: []gapJSON{},
 		Summary: summaryJSON{Months: c.Summary.Months, Loaded: c.Summary.Loaded, Bad: c.Summary.Bad, Missing: c.Summary.Missing,
 			Stale: c.Summary.Stale, GapsUnexplained: c.Summary.GapsUnexplained, GapsKnownHole: c.Summary.GapsKnownHole,
-			GapsKnownClosure: c.Summary.GapsKnownClosure}}
+			GapsKnownClosure: c.Summary.GapsKnownClosure, TailMissingBars: c.Summary.TailMissingBars}}
+	if t := c.MissingTail; t != nil {
+		out.MissingTail = &missingTailJSON{LastBar: t.LastBar, Bars: t.Bars}
+	}
 	for _, m := range c.Months {
 		out.Months = append(out.Months, monthJSON{Year: m.Year, Month: int(m.Month), State: string(m.State), Good: m.Good, Bad: m.Bad, Reason: m.Reason})
 	}

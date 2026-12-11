@@ -30,7 +30,7 @@ func TestDataAudit_SoundDataPrintsTextAndExitsZeroWithoutAToken(t *testing.T) {
 	root := storetest.Root(t)
 	buildMonths(t, root, time.January)
 
-	out, _, err := runData(t, map[string]string{}, auditArgs(t, root, "2024-02-01")...)
+	out, _, err := runData(t, map[string]string{}, auditArgs(t, root, "2024-01-02T02:00:00Z")...)
 
 	require.NoError(t, err)
 	assert.Contains(t, out, "EURUSD\n")
@@ -79,7 +79,7 @@ func TestDataAudit_JSONIsOneObjectForTools(t *testing.T) {
 	root := storetest.Root(t)
 	buildMonths(t, root, time.January)
 
-	out, _, err := runData(t, nil, auditArgs(t, root, "2024-02-01", "--format", "json")...)
+	out, _, err := runData(t, nil, auditArgs(t, root, "2024-01-02T02:00:00Z", "--format", "json")...)
 
 	require.NoError(t, err)
 	var got service.AuditReport
@@ -155,12 +155,12 @@ func TestDataAudit_ASampleSaysSoNextToTheVerdict(t *testing.T) {
 	root := storetest.Root(t)
 	buildMonths(t, root, time.January, time.February)
 
-	out, _, err := runData(t, nil, auditArgs(t, root, "2024-03-01", "--sample", "1")...)
+	out, _, err := runData(t, nil, auditArgs(t, root, "2024-02-01T02:00:00Z", "--sample", "1")...)
 
 	require.NoError(t, err)
 	assert.Contains(t, out, "note: sampled: the raw cross-check covered 1 of 2 months\n")
 	assert.True(t, strings.HasSuffix(out, "audit: OK\n"))
-	full, _, _ := runData(t, nil, auditArgs(t, root, "2024-03-01")...)
+	full, _, _ := runData(t, nil, auditArgs(t, root, "2024-02-01T02:00:00Z")...)
 	assert.NotContains(t, full, "note: sampled")
 }
 
@@ -168,7 +168,7 @@ func TestDataAudit_AStooqSeriesShowsItsDataAndSaysTheRawCrossCheckIsSkipped(t *t
 	root := storetest.Root(t)
 	buildSPY(t, root, spyAroundEaster)
 
-	out, _, err := runData(t, map[string]string{}, spyStatusArgs(t, root, "audit", "2024-05-01", "--sample", "1")...)
+	out, _, err := runData(t, map[string]string{}, spyStatusArgs(t, root, "audit", "2024-04-02", "--sample", "1")...)
 
 	require.NoError(t, err)
 	assert.Regexp(t, `^SPY\n  data: trade prices in USD, adjustment total-return \(observed\), calendar us-equity-calendar-v3; snapshot sha256:[0-9a-f]{64} as of 2026-09-10, version \d{8}T\d{6}\.\d{9}Z-[0-9a-f]{12}\n`, out)
@@ -205,8 +205,8 @@ func TestDataAudit_ReportsTheObservedCoverageAndNoneWhenEmpty(t *testing.T) {
 	root := storetest.Root(t)
 	buildSPY(t, root, septemberSPY)
 
-	september, _, err := runData(t, nil, septemberArgs(t, root, "audit", "2026-09-01", "2026-10-01")...)
-	jsonOut, _, jerr := runData(t, nil, septemberArgs(t, root, "audit", "2026-09-01", "2026-10-01", "--format", "json")...)
+	september, _, err := runData(t, nil, septemberArgs(t, root, "audit", "2026-09-01", "2026-09-11")...)
+	jsonOut, _, jerr := runData(t, nil, septemberArgs(t, root, "audit", "2026-09-01", "2026-09-11", "--format", "json")...)
 	october, _, oerr := runData(t, nil, septemberArgs(t, root, "audit", "2026-10-01", "2026-11-01", "--allow-missing")...)
 
 	require.NoError(t, err)
@@ -220,11 +220,89 @@ func TestDataAudit_ReportsTheObservedCoverageAndNoneWhenEmpty(t *testing.T) {
 	assert.Contains(t, october, "  coverage: none\n")
 }
 
+// A strict audit must not pass a range that expects bars after the last stored
+// one (#773). To is exclusive, so a range ending where the last bar ends is whole.
+func TestDataAudit_ARangeRunningPastTheLastBarIsNotComplete(t *testing.T) {
+	// Tuesday 9 January 2024, 00:00 to 04:00: the last bar ends at 05:00.
+	tuesday := []time.Time{utc(2024, 1, 9, 0), utc(2024, 1, 9, 1), utc(2024, 1, 9, 2), utc(2024, 1, 9, 3), utc(2024, 1, 9, 4)}
+	// Friday 12 January: the 21:00Z bar is the last before the weekly close at
+	// 22:00Z; the market reopens Sunday 14 January at 22:00Z.
+	friday := []time.Time{utc(2024, 1, 12, 19), utc(2024, 1, 12, 20), utc(2024, 1, 12, 21)}
+
+	for name, tc := range map[string]struct {
+		bars     []time.Time
+		to       string
+		complete bool
+	}{
+		"ends exactly at the last bar":        {tuesday, "2024-01-09T05:00:00Z", true},
+		"ends hours after the last bar":       {tuesday, "2024-01-09T10:00:00Z", false},
+		"the final month stops part way":      {tuesday, "2024-02-01", false},
+		"only the weekly close follows":       {friday, "2024-01-14T22:00:00Z", true},
+		"bars expected after the weekly open": {friday, "2024-01-15T03:00:00Z", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := storetest.Root(t)
+			var recs []oanda.Record
+			for _, at := range tc.bars {
+				recs = append(recs, rawRec(at, true))
+			}
+			putRawMonth(t, "EURUSD", oanda.RawH1, 2024, time.January, recs...)
+			_, _, err := runData(t, nil, buildArgs(t, root, "2024-02-01")...)
+			require.NoError(t, err)
+
+			out, _, err := runData(t, nil, auditArgs(t, root, tc.to)...)
+
+			if tc.complete {
+				require.NoError(t, err, out)
+				assert.True(t, strings.HasSuffix(out, "audit: OK\n"), out)
+				return
+			}
+			assert.ErrorIs(t, err, service.ErrAuditFailed, out)
+			assert.True(t, strings.HasSuffix(out, "audit: FAILED\n"), out)
+		})
+	}
+}
+
+func TestDataAudit_AStooqRangeRunningPastTheLastSessionIsNotComplete(t *testing.T) {
+	// Every range stays inside September 2026, whose file exists, so no case can
+	// fail merely as a missing month. throughFriday ends on the 4th, before a
+	// weekend and Labor Day; septemberSPY ends on Thursday the 10th.
+	throughFriday, _, found := strings.Cut(septemberSPY, "SPY.US,D,20260908")
+	require.True(t, found)
+
+	for name, tc := range map[string]struct {
+		rows     string
+		to       string
+		complete bool
+	}{
+		"ends the day after the last bar":  {septemberSPY, "2026-09-11", true},
+		"a session follows without a bar":  {septemberSPY, "2026-09-12", false},
+		"the final month stops part way":   {septemberSPY, "2026-10-01", false},
+		"only closures follow":             {throughFriday, "2026-09-08", true},
+		"a session follows after closures": {throughFriday, "2026-09-09", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := storetest.Root(t)
+			buildSPY(t, root, tc.rows)
+
+			out, _, err := runData(t, nil, septemberArgs(t, root, "audit", "2026-09-01", tc.to)...)
+
+			if tc.complete {
+				require.NoError(t, err, out)
+				assert.True(t, strings.HasSuffix(out, "audit: OK\n"), out)
+				return
+			}
+			assert.ErrorIs(t, err, service.ErrAuditFailed, out)
+			assert.True(t, strings.HasSuffix(out, "audit: FAILED\n"), out)
+		})
+	}
+}
+
 func TestDataAudit_OANDAReportsItsCoverage(t *testing.T) {
 	root := storetest.Root(t)
 	buildMonths(t, root, time.January)
 
-	out, _, err := runData(t, nil, auditArgs(t, root, "2024-02-01")...)
+	out, _, err := runData(t, nil, auditArgs(t, root, "2024-01-02T02:00:00Z")...)
 
 	require.NoError(t, err)
 	assert.Contains(t, out, "  coverage: first bar 2024-01-02T00:00:00Z, last bar 2024-01-02T01:00:00Z\n  OK: 2 bars\n")

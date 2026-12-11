@@ -166,7 +166,7 @@ func TestDataMigrate_MigratedRawIsWhatBuildReads(t *testing.T) {
 	built, _, err := runData(t, nil, buildArgs(t, root, "2024-02-01")...)
 	require.NoError(t, err)
 	assert.Contains(t, built, "built, good 2")
-	audited, _, err := runData(t, nil, auditArgs(t, root, "2024-02-01")...)
+	audited, _, err := runData(t, nil, auditArgs(t, root, "2024-01-09T02:00:00Z")...)
 	require.NoError(t, err)
 	assert.True(t, strings.HasSuffix(audited, "audit: OK\n"), audited)
 }
