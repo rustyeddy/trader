@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"strconv"
 	"strings"
 	"time"
 
@@ -133,6 +134,62 @@ type result struct {
 	drawdown        *Drawdown // largest by amount
 	percentDrawdown *Drawdown // largest by percentage
 	netReturnPct    num.Rate
+
+	// Trade statistics over the closed trades (tradeStats); nil where there is
+	// nothing to average or divide.
+	averageWin, averageLoss, expectancy *num.Money
+	profitFactor                        *num.Rate
+}
+
+// tradeStats sets the trade statistics from the gross profit (the sum of the
+// winning trades, positive) and the gross loss (the sum of the losing trades,
+// negative), which newResult has added up, and from the counts and realized
+// already in r. A divide error is returned, never read as no data.
+func (r *result) tradeStats(grossProfit, grossLoss num.Money) error {
+	count := func(n int) (num.Rate, error) { return num.ParseRate(strconv.Itoa(n)) }
+	if r.wins > 0 {
+		n, err := count(r.wins)
+		if err != nil {
+			return err
+		}
+		avg, err := grossProfit.DivRate(n)
+		if err != nil {
+			return err
+		}
+		r.averageWin = &avg
+	}
+	if r.losses > 0 {
+		n, err := count(r.losses)
+		if err != nil {
+			return err
+		}
+		avg, err := grossLoss.DivRate(n)
+		if err != nil {
+			return err
+		}
+		r.averageLoss = &avg
+		abs, err := grossLoss.Abs()
+		if err != nil {
+			return err
+		}
+		factor, err := grossProfit.Div(abs)
+		if err != nil {
+			return err
+		}
+		r.profitFactor = &factor
+	}
+	if r.trades > 0 {
+		n, err := count(r.trades)
+		if err != nil {
+			return err
+		}
+		e, err := r.realized.DivRate(n)
+		if err != nil {
+			return err
+		}
+		r.expectancy = &e
+	}
+	return nil
 }
 
 func newResult(scenario string, bars int, tr *trader) (*result, error) {
@@ -185,6 +242,7 @@ func newResult(scenario string, bars int, tr *trader) (*result, error) {
 		}
 	}
 
+	grossProfit, grossLoss := r.realized, r.realized // both zero here: realized starts at zero
 	for _, t := range act.trades {
 		r.trades++
 		sign, err := moneySign(t.pnl)
@@ -194,14 +252,23 @@ func newResult(scenario string, bars int, tr *trader) (*result, error) {
 		switch {
 		case sign > 0:
 			r.wins++
+			if grossProfit, err = grossProfit.Add(t.pnl); err != nil {
+				return nil, err
+			}
 		case sign < 0:
 			r.losses++
+			if grossLoss, err = grossLoss.Add(t.pnl); err != nil {
+				return nil, err
+			}
 		default:
 			r.breakEven++
 		}
 		if r.realized, err = r.realized.Add(t.pnl); err != nil {
 			return nil, err
 		}
+	}
+	if err := r.tradeStats(grossProfit, grossLoss); err != nil {
+		return nil, err
 	}
 	for _, instrument := range act.positionSymbols() {
 		r.open = append(r.open, *act.positions[instrument])

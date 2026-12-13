@@ -1352,6 +1352,18 @@ account observations and the run's trade counts (nothing else is measured):
   (`1.5` is 1.5%). Equity includes open positions at their latest mark.
 - `win_rate`: `wins / trades` as a fraction, `null` when no trade closed. A trade is
   a closed position; break-even trades count in `trades`, not in `wins`.
+- `average_win`, `average_loss`, `expectancy` (money) and `profit_factor` (a rate),
+  over the closed trades' realized P&L, in the account currency, from the fills:
+  - `average_win` = gross profit / `wins` (positive); `null` with no winners.
+  - `average_loss` = gross loss / `losses`, signed (negative); `null` with no losers.
+  - `expectancy` = `realized` / `trades`; a break-even trade counts in `trades`.
+    `null` with no trades.
+  - `profit_factor` = gross profit / |gross loss|. It is `0` when there are losses and
+    no winning trade, and `null` when there is no loss (nothing to divide by).
+  - A bid/ask spread is in the P&L when the bar is quoted; an unquoted bar has no
+    spread. No commission, financing or standalone slippage is modeled.
+  - The four keys are always present. A division error fails the run rather than
+    reading as `null`. The text summary and the six scenario summaries are unchanged.
 - `max_drawdown` and `max_percent_drawdown`: mark-to-market equity drawdowns, not
   balance drawdowns, so open-position losses count. Replaying `account.jsonl`: the
   peak is the highest `equity` so far (the first line takes part, and a later equal

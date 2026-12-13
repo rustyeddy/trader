@@ -47,6 +47,18 @@ type Summary struct {
 	// WinRate is Wins / Trades as a fraction, null when no trade closed (a rate over
 	// nothing is not zero). A break-even trade counts in Trades, not in Wins.
 	WinRate *num.Rate `json:"win_rate"`
+	// AverageWin is gross profit / Wins and AverageLoss is gross loss / Losses
+	// (negative), each over the closed trades' realized P&L in the account's
+	// currency; null when there are no winners (losers). Expectancy is Realized /
+	// Trades (a break-even trade counts), null with no trades. ProfitFactor is gross
+	// profit / |gross loss|: zero when there are losses and no profit, null when
+	// there is no loss. Money rounds half-even at its scale. The P&L is from fills,
+	// so a quoted bid/ask spread is in it; no commission, financing or standalone
+	// slippage is modeled, and a bar without a quote has no spread.
+	AverageWin   *num.Money `json:"average_win"`
+	AverageLoss  *num.Money `json:"average_loss"`
+	Expectancy   *num.Money `json:"expectancy"`
+	ProfitFactor *num.Rate  `json:"profit_factor"`
 	// MaxDrawdown is the equity drawdown with the largest amount and
 	// MaxPercentDrawdown the one with the largest percentage; they can be different
 	// falls. See Drawdown. Both are absent for a result that was not observed per
@@ -142,6 +154,7 @@ func (r *Result) Summary() Summary {
 			s.WinRate = &r
 		}
 	}
+	s.AverageWin, s.AverageLoss, s.Expectancy, s.ProfitFactor = x.averageWin, x.averageLoss, x.expectancy, x.profitFactor
 	s.MaxDrawdown, s.MaxPercentDrawdown = x.drawdown, x.percentDrawdown
 	if e := x.evidence; e != nil {
 		s.Evidence = &Evidence{Class: e.Class, Reasons: slices.Clone(e.Reasons)}
