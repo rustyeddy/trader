@@ -1000,6 +1000,153 @@ func TestRunSeriesWith_TheSourceChoosesTheMarkets(t *testing.T) {
 	require.ErrorContains(t, err, "a run trades one source")
 }
 
+// summaryKeys is Summary as the JSON object a run record keeps. The additive
+// trade-statistics keys are read from it by name, so a Summary that does not yet
+// carry them fails these tests on the absent key, not at compile time.
+func summaryKeys(t *testing.T, s Summary) map[string]json.RawMessage {
+	t.Helper()
+	b, err := json.Marshal(s)
+	require.NoError(t, err)
+	var m map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(b, &m))
+	return m
+}
+
+// assertTradeStats checks the four keys against the given values: a nil value is
+// JSON null, anything else is compared as its own JSON encoding (num.Money, num.Rate).
+func assertTradeStats(t *testing.T, s Summary, avgWin, avgLoss, factor, expectancy any) {
+	t.Helper()
+	got := summaryKeys(t, s)
+	for key, want := range map[string]any{"average_win": avgWin, "average_loss": avgLoss,
+		"profit_factor": factor, "expectancy": expectancy} {
+		raw, ok := got[key]
+		require.True(t, ok, "summary JSON has the key %q", key)
+		wantJSON, err := json.Marshal(want)
+		require.NoError(t, err)
+		assert.JSONEq(t, string(wantJSON), string(raw), key)
+	}
+}
+
+// A run that closed nothing has nothing to average or divide: all four are null,
+// not zero. The AUDUSD wave's long is refused one point past its bound (#770).
+func TestSummaryJSON_NoClosedTradesGivesNullTradeStatistics(t *testing.T) {
+	captureLogs(t)
+	mids := wave("AUDUSD", 1, 70000, 70000, 70000, 70000, 70350, 70700, 71050, 71400, 71750, 71400, 71050, 70700)
+	mids.Bars[5].Mid.Open = px(70381)
+
+	res, err := RunSeriesWith(context.Background(), RunOptions{}, "x", time.Time{}, quote(mids, 7))
+
+	require.NoError(t, err)
+	s := res.Summary()
+	require.Equal(t, 0, s.Trades)
+	assertTradeStats(t, s, nil, nil, nil, nil)
+}
+
+// Only winners: no losers means no average loss and no profit factor (a gross
+// profit over nothing is not a number); the average win and the expectancy are the
+// one trade's profit, 13,513 x 0.00666 = 89.99658 USD (#770).
+func TestSummaryJSON_OnlyWinnersHasNullAverageLossAndProfitFactor(t *testing.T) {
+	captureLogs(t)
+	mids := wave("AUDUSD", 1, 70000, 70000, 70000, 70000, 70350, 70700, 71050, 71400, 71750, 71400, 71050, 70700)
+	mids.Bars[5].Mid.Open = px(70370)
+
+	res, err := RunSeriesWith(context.Background(), RunOptions{}, "x", time.Time{}, quote(mids, 7))
+
+	require.NoError(t, err)
+	s := res.Summary()
+	require.Equal(t, 1, s.Wins)
+	require.Equal(t, 0, s.Losses)
+	require.Equal(t, 0, s.BreakEven)
+	win := num.MustParseMoney("89.99658", usdCurrency)
+	require.Equal(t, win, s.Realized, "the only closed trade is the whole of realized")
+	assertTradeStats(t, s, win, nil, nil, win)
+}
+
+// Only losers: no average win, a profit factor of zero (there are losses and no
+// profit), and the signed loss as both average loss and expectancy. The SPY
+// scenario's one close is 32 x (104.5 - 101) = 112 USD lost.
+func TestSummaryJSON_OnlyLosersHasNullAverageWinAndZeroProfitFactor(t *testing.T) {
+	captureLogs(t)
+	res, _, _ := runSPYScenario(t)
+
+	s := res.Summary()
+
+	require.Equal(t, 0, s.Wins)
+	require.Equal(t, 1, s.Losses)
+	require.Equal(t, 0, s.BreakEven)
+	loss := num.MustParseMoney("-112", usdCurrency)
+	require.Equal(t, loss, s.Realized)
+	assertTradeStats(t, s, nil, loss, num.MustParseRate("0"), loss)
+}
+
+// A mixed run with a break-even trade: the real March 2024 EURUSD and GBPUSD
+// replay (50 wins, 160 losses, 1 break-even). Each close's profit is recomputed
+// from its own journal lines (units x the move from entry fill to exit fill, in
+// USD, which both pairs are quoted in), then:
+//
+//	average_win   = gross profit / wins          (positive)
+//	average_loss  = gross loss / losses          (negative)
+//	profit_factor = gross profit / |gross loss|  (a rate)
+//	expectancy    = realized / all closed trades (the break-even one counts)
+func TestSummaryJSON_MixedRunHasExactAveragesProfitFactorAndExpectancy(t *testing.T) {
+	captureLogs(t)
+	eur, gbp := realPair(t, marchFrom, marchTo)
+	var journal bytes.Buffer
+
+	res, err := RunSeriesWith(context.Background(), RunOptions{Journal: &journal}, "x", time.Time{}, eur, gbp)
+
+	require.NoError(t, err)
+	s := res.Summary()
+	require.Equal(t, 50, s.Wins)
+	require.Equal(t, 160, s.Losses)
+	require.Equal(t, 1, s.BreakEven)
+	entries := map[string]journalLine{}
+	profit, loss, all := new(big.Rat), new(big.Rat), new(big.Rat)
+	wins, losses, closed := 0, 0, 0
+	for _, line := range bytes.Split(bytes.TrimSpace(journal.Bytes()), []byte("\n")) {
+		var l journalLine
+		require.NoError(t, json.Unmarshal(line, &l))
+		switch {
+		case l.State == "filled" && l.Action == "open":
+			entries[l.ID] = l
+		case l.State == "filled" && l.Action == "close":
+			entry, ok := entries[l.OpenOrder]
+			require.True(t, ok)
+			dist, up, err := priceDiff(l.FillPrice, entry.FillPrice)
+			require.NoError(t, err)
+			pnl := must1(dist.MulQuantity(l.Units, usdCurrency))
+			if up != (entry.Direction == "long") {
+				pnl = mneg(pnl)
+			}
+			r := ratM(pnl)
+			all.Add(all, r)
+			closed++
+			switch r.Sign() {
+			case 1:
+				profit.Add(profit, r)
+				wins++
+			case -1:
+				loss.Add(loss, r)
+				losses++
+			}
+		}
+	}
+	require.Equal(t, s.Trades, closed)
+	require.Equal(t, s.Wins, wins)
+	require.Equal(t, s.Losses, losses)
+	require.Equal(t, s.Realized, usdOf(all), "the journal's closes add up to the summary's realized")
+
+	avgWin := usdOf(new(big.Rat).Quo(profit, big.NewRat(int64(wins), 1)))
+	avgLoss := usdOf(new(big.Rat).Quo(loss, big.NewRat(int64(losses), 1)))
+	expectancy := usdOf(new(big.Rat).Quo(all, big.NewRat(int64(closed), 1)))
+	grossLoss := new(big.Rat).Neg(loss)
+	factor, err := num.MustParseRate(round8(profit)).DivRate(num.MustParseRate(round8(grossLoss)))
+	require.NoError(t, err)
+	assert.Positive(t, ratM(avgWin).Sign())
+	assert.Negative(t, ratM(avgLoss).Sign())
+	assertTradeStats(t, s, avgWin, avgLoss, factor, expectancy)
+}
+
 // journalLines decodes a journal, one JSON object per line.
 func journalLines(t *testing.T, journal string) []map[string]any {
 	t.Helper()
