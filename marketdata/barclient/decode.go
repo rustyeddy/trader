@@ -12,6 +12,15 @@
 // are returned as the server sent them (Result.Pages), along with the server's
 // data.version and data.snapshot_fingerprint when it reports them. Nothing is
 // hashed here, and a source that reports no version is not claimed to be pinned.
+//
+// Client.Bars reads a live range and follows every page. Decode reads one saved
+// response and accepts it only if it is shown to be the whole requested range: no
+// next_cursor, and a coverage.from equal to the response's from, because a page's
+// coverage starts where the page does and the final page of a longer read looks
+// otherwise identical (ErrNotWholeRange). DecodeUnverified is the explicit opt-in
+// for an older export the caller independently knows is whole. Covering the whole
+// range is not the same as complete data: check Result.Complete, or make the
+// request strict.
 package barclient
 
 import (
@@ -153,8 +162,11 @@ func Decode(src []byte) (Result, error) {
 	switch {
 	case page.CoverageFrom.IsZero():
 		return Result{}, fmt.Errorf("%w: its coverage does not say where it starts (an export from before coverage.from); DecodeUnverified accepts it if you know it is whole", ErrNotWholeRange)
-	case !page.CoverageFrom.Equal(res.From):
+	case page.CoverageFrom.After(res.From):
 		return Result{}, fmt.Errorf("%w: its coverage starts at %s, after the range start %s, so it continues an earlier page",
+			ErrNotWholeRange, page.CoverageFrom.UTC().Format(time.RFC3339Nano), res.From.UTC().Format(time.RFC3339Nano))
+	case !page.CoverageFrom.Equal(res.From):
+		return Result{}, fmt.Errorf("%w: its coverage starts at %s, before the range start %s, which is not a window this response was served for",
 			ErrNotWholeRange, page.CoverageFrom.UTC().Format(time.RFC3339Nano), res.From.UTC().Format(time.RFC3339Nano))
 	}
 	return res, nil

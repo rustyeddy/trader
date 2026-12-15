@@ -807,6 +807,7 @@ func TestEndToEnd_ASavedPageShowsWhetherItIsTheWholeRange(t *testing.T) {
 	t.Run("a paged read: no saved page is a whole export", func(t *testing.T) {
 		target, n := base+"&limit=10", 0
 		for {
+			require.Less(t, n, 10, "pagination must end")
 			rec := get(t, h, target)
 			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 			saved := rec.Body.Bytes()
@@ -842,7 +843,89 @@ func TestEndToEnd_ASavedPageShowsWhetherItIsTheWholeRange(t *testing.T) {
 		live, err := barclient.Client{BaseURL: srv.URL}.Bars(context.Background(), barclient.Request{
 			Instrument: "EURUSD", Interval: "h1", From: utc(2024, 1, 9, 0), To: utc(2024, 1, 10, 0), Strict: true})
 		require.NoError(t, err)
-		assert.Equal(t, live.Bars, saved.Bars)
+		assert.Equal(t, live, saved, "the whole Result: bars, range, coverage, data and provenance")
 		assert.Len(t, saved.Bars, 24)
 	})
+}
+
+// The wire format of a real handler response, frozen from the response before
+// coverage.from existed (generated on main at d827f48, independently of this
+// change). The only difference is coverage.from.
+const goldenBarsResponse = `{"source":"oanda","instrument":"EURUSD","interval":"h1","from":"2024-01-09T00:00:00Z","to":"2024-01-09T03:00:00Z","as_of":"2024-01-09T04:00:00Z","bars":[` +
+	`{"time":"2024-01-09T00:00:00Z","available_at":"2024-01-09T01:00:00Z","volume":100,"bid":{"open":"1.10000","high":"1.10100","low":"1.09900","close":"1.10050"},"ask":{"open":"1.10010","high":"1.10110","low":"1.09910","close":"1.10060"},"mid":{"open":"1.10005","high":"1.10105","low":"1.09905","close":"1.10055"}},` +
+	`{"time":"2024-01-09T01:00:00Z","available_at":"2024-01-09T02:00:00Z","volume":100,"bid":{"open":"1.10000","high":"1.10100","low":"1.09900","close":"1.10050"},"ask":{"open":"1.10010","high":"1.10110","low":"1.09910","close":"1.10060"},"mid":{"open":"1.10005","high":"1.10105","low":"1.09905","close":"1.10055"}},` +
+	`{"time":"2024-01-09T02:00:00Z","available_at":"2024-01-09T03:00:00Z","volume":100,"bid":{"open":"1.10000","high":"1.10100","low":"1.09900","close":"1.10050"},"ask":{"open":"1.10010","high":"1.10110","low":"1.09910","close":"1.10060"},"mid":{"open":"1.10005","high":"1.10105","low":"1.09905","close":"1.10055"}}],` +
+	`"coverage":{"from":"2024-01-09T00:00:00Z","complete":true,"summary":{"months":1,"loaded":1,"bad":0,"missing":0,"stale":0,"gaps_unexplained":0,"gaps_known_hole":0,"gaps_known_closure":0},"months":[],"gaps":[]}}`
+
+func TestEndToEnd_TheWireFormatIsTheOldOnePlusCoverageFrom(t *testing.T) {
+	storetest.Root(t)
+	var recs []oanda.Record
+	for h := range 3 {
+		recs = append(recs, rawRec(utc(2024, 1, 9, h)))
+	}
+	writeRaw(t, recs...)
+
+	rec := get(t, realHandler(), BarsPath+"?instrument=EURUSD&interval=h1&from=2024-01-09T00:00:00Z&to=2024-01-09T03:00:00Z&as_of=2024-01-09T04:00:00Z")
+
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.JSONEq(t, goldenBarsResponse, rec.Body.String())
+}
+
+// The error bodies that carry coverage carry the same marker, so a refused strict
+// read says where its coverage starts too.
+func TestEndToEnd_ACoverageBearingErrorSaysWhereItsCoverageStarts(t *testing.T) {
+	storetest.Root(t)
+	var recs []oanda.Record
+	for h := range 6 {
+		if h == 3 { // a missing hour on a Tuesday that nothing explains
+			continue
+		}
+		recs = append(recs, rawRec(utc(2024, 1, 9, h)))
+	}
+	writeRaw(t, recs...)
+
+	rec := get(t, realHandler(), BarsPath+"?instrument=EURUSD&interval=h1&from=2024-01-09T00:00:00Z&to=2024-01-09T06:00:00Z&partial=false")
+
+	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+	body := decode[errorBody](t, rec)
+	assert.Equal(t, "incomplete", body.Error.Code)
+	require.NotNil(t, body.Coverage)
+	require.NotNil(t, body.Coverage.From)
+	assert.True(t, body.Coverage.From.Equal(utc(2024, 1, 9, 0)))
+}
+
+// Trader's times carry nanoseconds when they have them; a saved first page with a
+// fractional start is still a whole export, and its continuation is not.
+func TestBars_AFractionalSecondStartSurvivesTheWireAndDecode(t *testing.T) {
+	start := utc(2024, 1, 1, 0).Add(123456789 * time.Nanosecond)
+	more := false // whether the first page has a page behind it
+	f := &fake{page: samplePage()}
+	f.do = func(_ context.Context, req service.BarsRequest) (service.BarsPage, error) {
+		p := samplePage()
+		p.From, p.Coverage.From = start, start
+		switch {
+		case !req.After.IsZero():
+			p.Coverage.From = p.Bars[0].Time // a continuation starts at its first bar
+		case more:
+			p.NextAfter = p.Bars[0].Time
+		}
+		return p, nil
+	}
+	h := NewHandler(Config{ReadBars: f.read})
+	q := BarsPath + "?instrument=EURUSD&interval=h1&from=2024-01-01T00:00:00.123456789Z&to=2024-02-01T00:00:00Z"
+
+	whole := get(t, h, q)
+	require.Equal(t, http.StatusOK, whole.Code, whole.Body.String())
+	res, err := barclient.Decode(whole.Body.Bytes())
+	require.NoError(t, err)
+	assert.True(t, res.Pages[0].CoverageFrom.Equal(start), "the nanoseconds are kept")
+
+	more = true
+	first := get(t, h, q)
+	cursor := decode[barsJSON](t, first).NextCursor
+	require.NotEmpty(t, cursor)
+	last := get(t, h, q+"&cursor="+url.QueryEscape(cursor))
+	require.Equal(t, http.StatusOK, last.Code, last.Body.String())
+	_, err = barclient.Decode(last.Body.Bytes())
+	assert.ErrorIs(t, err, barclient.ErrNotWholeRange)
 }

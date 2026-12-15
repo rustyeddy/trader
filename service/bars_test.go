@@ -332,3 +332,18 @@ func TestReadBars_CoverageFromOfAnEmptyContinuationIsJustAfterThePosition(t *tes
 	assert.Equal(t, req.After.Add(time.Nanosecond), got.Coverage.From)
 	assert.True(t, got.Coverage.From.After(got.From))
 }
+
+// The first page's coverage starts at the request's From even when the series has no
+// bar until later, so a range that opens with a gap is still seen to be whole.
+func TestReadBars_CoverageFromOfAFirstPageIsTheRequestFromEvenIfItsFirstBarOpensLater(t *testing.T) {
+	storetest.Root(t)
+	buildHours(t, "EURUSD", utc(2024, 1, 9, 5), 4)
+	req := barsReq(utc(2024, 1, 9, 0), utc(2024, 1, 9, 10))
+
+	got, err := ReadBars(context.Background(), nil, req)
+
+	require.NoError(t, err)
+	require.NotEmpty(t, got.Bars)
+	assert.True(t, got.Bars[0].Time.After(req.From))
+	assert.Equal(t, req.From, got.Coverage.From)
+}

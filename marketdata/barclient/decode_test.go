@@ -146,6 +146,23 @@ func TestDecode_AcceptsAWholeExportWhoseCoverageStartsAtFrom(t *testing.T) {
 func TestDecode_RefusesACoverageStartingBeforeFrom(t *testing.T) {
 	_, err := barclient.Decode(mustJSON(t, envelope([]map[string]any{goodBar(t0)},
 		map[string]any{"coverage": coverageWith("2024-05-19T00:00:00Z")})))
+	require.ErrorIs(t, err, barclient.ErrNotWholeRange)
+	assert.Contains(t, err.Error(), "before the range start")
+	assert.NotContains(t, err.Error(), "continues an earlier page", "an earlier start is a mismatch, not a continuation")
+}
+
+// Trader writes nanoseconds when it has them: a fractional start is compared as an
+// instant, not as text, and a start one nanosecond off is not the range start.
+func TestDecode_CoverageStartIsComparedToTheNanosecond(t *testing.T) {
+	from := "2024-05-20T00:00:00.123456789Z"
+	whole := envelope([]map[string]any{goodBar(t0.Add(time.Hour))},
+		map[string]any{"from": from, "coverage": coverageWith("2024-05-20T00:00:00.123456789+00:00")})
+	_, err := barclient.Decode(mustJSON(t, whole))
+	assert.NoError(t, err)
+
+	off := envelope([]map[string]any{goodBar(t0.Add(time.Hour))},
+		map[string]any{"from": from, "coverage": coverageWith("2024-05-20T00:00:00.123456790Z")})
+	_, err = barclient.Decode(mustJSON(t, off))
 	assert.ErrorIs(t, err, barclient.ErrNotWholeRange)
 }
 
