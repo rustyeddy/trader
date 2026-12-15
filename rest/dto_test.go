@@ -7,6 +7,7 @@ import (
 
 	"github.com/rustyeddy/trader/marketdata"
 	"github.com/rustyeddy/trader/num"
+	"github.com/rustyeddy/trader/service"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -47,4 +48,16 @@ func TestBarOf_ASixDecimalMidSurvivesTheJSONUnchanged(t *testing.T) {
 	assert.Equal(t, "1.087265", got.Mid.Open)
 	assert.Equal(t, "1.087265", got.Mid.Close)
 	assert.Equal(t, "1.08725", got.Bid.Open)
+}
+
+func TestCoverageOf_ReportsWhereTheCoverageStartsAndOmitsAnUnknownStart(t *testing.T) {
+	from := time.Date(2024, 1, 9, 5, 0, 0, 0, time.FixedZone("x", 3600))
+	raw, err := json.Marshal(coverageOf(service.BarsCoverage{From: from, Complete: true}))
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"from":"2024-01-09T04:00:00Z","complete":true,"summary":{"months":0,"loaded":0,"bad":0,"missing":0,"stale":0,"gaps_unexplained":0,"gaps_known_hole":0,"gaps_known_closure":0},"months":[],"gaps":[]}`, string(raw),
+		"UTC, and the only new field is from")
+
+	raw, err = json.Marshal(coverageOf(service.BarsCoverage{Complete: true}))
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), `"from"`, "a zero start is left out, never written as year 1")
 }

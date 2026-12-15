@@ -38,7 +38,7 @@ func TestDecode_TraderEnvelope(t *testing.T) {
 	assert.Equal(t, want, b.Mid)
 	assert.True(t, b.Bid.IsZero() && b.Ask.IsZero() && b.Trade.IsZero(), "a basis the wire omits is absent, never inferred")
 
-	assert.JSONEq(t, `{"complete":true,"summary":{"months":1,"loaded":1,"bad":0,"missing":0,"stale":0},"months":[],"gaps":[]}`,
+	assert.JSONEq(t, `{"from":"2024-05-20T00:00:00Z","complete":true,"summary":{"months":1,"loaded":1,"bad":0,"missing":0,"stale":0},"months":[],"gaps":[]}`,
 		string(res.Coverage))
 	assert.Empty(t, res.Data, "quote data has no data block")
 }
@@ -87,6 +87,92 @@ func TestDecode_RefusesNextCursor(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorIs(t, err, barclient.ErrNextCursor)
 	assert.Empty(t, res.Bars, "nothing is exposed from a refused envelope")
+}
+
+// coverageWith is the default coverage with its from replaced (nil removes it).
+func coverageWith(from any) map[string]any {
+	cov := envelope(nil, nil)["coverage"].(map[string]any)
+	if from == nil {
+		delete(cov, "from")
+	} else {
+		cov["from"] = from
+	}
+	return cov
+}
+
+// The final page of a longer read repeats the whole requested from/to but its
+// coverage starts where the page does: saved alone it is not a whole export (#830).
+func TestDecode_RefusesAContinuationPage(t *testing.T) {
+	src := mustJSON(t, envelope([]map[string]any{goodBar(t0.Add(10 * time.Hour))},
+		map[string]any{"coverage": coverageWith("2024-05-20T10:00:00Z")}))
+
+	res, err := barclient.Decode(src)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, barclient.ErrNotWholeRange)
+	assert.NotErrorIs(t, err, barclient.ErrNextCursor)
+	assert.Contains(t, err.Error(), "continues an earlier page")
+	assert.Empty(t, res.Bars, "nothing is exposed from a refused envelope")
+}
+
+// An export written before coverage.from existed cannot be told apart from a
+// final page, so Decode refuses it; nothing is inferred from counts or calendars.
+func TestDecode_RefusesAnExportThatDoesNotSayWhereItsCoverageStarts(t *testing.T) {
+	for name, extra := range map[string]map[string]any{
+		"no from in coverage": {"coverage": coverageWith(nil)},
+		"no coverage":         {"coverage": nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := barclient.Decode(mustJSON(t, envelope([]map[string]any{goodBar(t0)}, extra)))
+			require.Error(t, err)
+			assert.ErrorIs(t, err, barclient.ErrNotWholeRange)
+			assert.Contains(t, err.Error(), "DecodeUnverified")
+			assert.Empty(t, res.Bars)
+		})
+	}
+}
+
+func TestDecode_AcceptsAWholeExportWhoseCoverageStartsAtFrom(t *testing.T) {
+	// The same instant in another UTC offset is the same start.
+	src := mustJSON(t, envelope([]map[string]any{goodBar(t0)},
+		map[string]any{"coverage": coverageWith("2024-05-20T02:00:00+02:00")}))
+	res, err := barclient.Decode(src)
+	require.NoError(t, err)
+	assert.True(t, res.Pages[0].CoverageFrom.Equal(t0), "the coverage start is exposed")
+	assert.True(t, res.From.Equal(t0))
+}
+
+// A coverage start before the range start is not a continuation of anything the
+// request asked for; it is not the whole range either, so it is refused.
+func TestDecode_RefusesACoverageStartingBeforeFrom(t *testing.T) {
+	_, err := barclient.Decode(mustJSON(t, envelope([]map[string]any{goodBar(t0)},
+		map[string]any{"coverage": coverageWith("2024-05-19T00:00:00Z")})))
+	assert.ErrorIs(t, err, barclient.ErrNotWholeRange)
+}
+
+func TestDecode_CoverageFromMustBeATime(t *testing.T) {
+	_, err := barclient.Decode(mustJSON(t, envelope([]map[string]any{goodBar(t0)},
+		map[string]any{"coverage": coverageWith("yesterday")})))
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, barclient.ErrNotWholeRange, "a malformed coverage is a decode error, not a guess")
+}
+
+// DecodeUnverified is what Decode was before #830: for an export the caller knows
+// is whole. It accepts a final page and an older export, and still refuses a page
+// that has a next_cursor.
+func TestDecodeUnverified_AcceptsWhatTheCallerKnowsIsWhole(t *testing.T) {
+	for name, extra := range map[string]map[string]any{
+		"final page":   {"coverage": coverageWith("2024-05-20T10:00:00Z")},
+		"older export": {"coverage": coverageWith(nil)},
+		"no coverage":  {"coverage": nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := barclient.DecodeUnverified(mustJSON(t, envelope([]map[string]any{goodBar(t0.Add(10 * time.Hour))}, extra)))
+			require.NoError(t, err)
+			assert.Len(t, res.Bars, 1)
+		})
+	}
+	_, err := barclient.DecodeUnverified(mustJSON(t, envelope([]map[string]any{goodBar(t0)}, map[string]any{"next_cursor": "eyJ2IjoxLC"})))
+	assert.ErrorIs(t, err, barclient.ErrNextCursor)
 }
 
 func TestDecode_EmptyNextCursorIsLastPage(t *testing.T) {

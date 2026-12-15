@@ -53,6 +53,7 @@ An unknown or repeated parameter is a `400`, so a typo is never silently ignored
   ],
   "next_cursor": "eyJ2IjoxLC...",
   "coverage": {
+    "from": "2024-05-20T00:00:00Z",
     "complete": true,
     "summary": {"months": 1, "loaded": 1, "bad": 0, "missing": 0, "stale": 0,
                 "gaps_unexplained": 0, "gaps_known_hole": 0, "gaps_known_closure": 0},
@@ -140,6 +141,12 @@ query it came from (`instrument`, `interval`, `from`, `to`, `as_of`, `partial`;
 `partial=true` is the default, so a request is answered with the data that exists
 **and says what does not**. `coverage` tells you:
 
+- `from`: where the window this `coverage` describes starts (UTC): the response's `from` on
+  the first page, and later on a continuation page, whose coverage describes only what remains.
+  A saved page is therefore a whole export only if it has no `next_cursor` **and** its
+  `coverage.from` equals the response `from`; the final page of a longer read, saved on its own,
+  does not (`barclient.Decode` refuses it, below). Responses written before this field existed
+  lack it and cannot show that they are whole.
 - `complete`: `true` when no month is bad, missing or stale and no bars are missing that
   nothing explains, inside the series or after its last bar. It describes the range **from this page's start to `to`**: the first
   page describes the whole range, a later page only what remains.
@@ -422,7 +429,12 @@ res, err := c.Bars(ctx, barclient.Request{Instrument: "EURUSD", Interval: "h1", 
   Errors give the status and a short plain error code, never the server's message.
 - `barclient.Decode` reads one saved envelope (including an archived Investor envelope
   with extra top-level metadata) offline. It exposes `RetrievedAt` and `Fingerprint` when
-  supplied and refuses a page with a `next_cursor` (`ErrNextCursor`).
+  supplied and accepts it only if it is shown to be the whole range: no `next_cursor`
+  (`ErrNextCursor`) and `coverage.from` equal to the envelope's `from`. A continuation page,
+  or an export that does not say where its coverage starts (written before `coverage.from`),
+  is `ErrNotWholeRange`; nothing is inferred from bar counts or calendars. For an older
+  export you independently know is whole, `barclient.DecodeUnverified` is the unchecked read
+  (it still refuses a `next_cursor`).
 
 An integration without the client, for `investor` or any Go program (it decodes the documented schema,
 follows the cursor and refuses to treat an incomplete range as complete):

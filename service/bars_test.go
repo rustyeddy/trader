@@ -294,3 +294,41 @@ func TestReadBars_ACancelledContextReturnsItsError(t *testing.T) {
 
 	assert.ErrorIs(t, err, context.Canceled)
 }
+
+// Coverage.From is where the window a page's coverage describes starts: the
+// request's From on the first page and later on every continuation, so a saved page
+// can show whether it is the whole range or the tail of a longer read (#830).
+func TestReadBars_CoverageFromIsTheRequestFromOnlyOnTheFirstPage(t *testing.T) {
+	storetest.Root(t)
+	buildHours(t, "EURUSD", utc(2024, 1, 9, 0), 20)
+	req := barsReq(utc(2024, 1, 9, 0), utc(2024, 1, 9, 20))
+	req.Limit = 6
+
+	got := pages(t, req)
+
+	require.Greater(t, len(got), 2)
+	assert.Equal(t, req.From, got[0].Coverage.From)
+	assert.Equal(t, got[0].From, got[0].Coverage.From, "a first page starts where its range does")
+	for i, p := range got[1:] {
+		assert.Equal(t, p.Bars[0].Time, p.Coverage.From, "a continuation's coverage starts at its first bar")
+		assert.True(t, p.Coverage.From.After(p.From), "page %d is not mistakable for a whole range", i+2)
+		assert.Equal(t, time.UTC, p.Coverage.From.Location())
+	}
+	single, err := ReadBars(context.Background(), nil, BarsRequest{Instrument: "EURUSD", Interval: "h1", From: req.From, To: req.To, Limit: MaxBarsLimit})
+	require.NoError(t, err)
+	assert.Equal(t, single.From, single.Coverage.From, "a one-page range is whole")
+}
+
+func TestReadBars_CoverageFromOfAnEmptyContinuationIsJustAfterThePosition(t *testing.T) {
+	storetest.Root(t)
+	buildHours(t, "EURUSD", utc(2024, 1, 9, 0), 4)
+	req := barsReq(utc(2024, 1, 9, 0), utc(2024, 1, 9, 10))
+	req.After = utc(2024, 1, 9, 3) // the last bar: nothing follows it
+
+	got, err := ReadBars(context.Background(), nil, req)
+
+	require.NoError(t, err)
+	assert.Empty(t, got.Bars)
+	assert.Equal(t, req.After.Add(time.Nanosecond), got.Coverage.From)
+	assert.True(t, got.Coverage.From.After(got.From))
+}

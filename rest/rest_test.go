@@ -790,3 +790,59 @@ func TestHandler_ANotFoundNamesBothEndpoints(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 	assert.Contains(t, decode[errorBody](t, rec).Error.Message, BarsPath+", "+ManifestPath)
 }
+
+// A saved page shows whether it is the whole range (#830). Real service and
+// handler over canonical files; each page body is saved as a consumer would, and
+// decoded on its own.
+func TestEndToEnd_ASavedPageShowsWhetherItIsTheWholeRange(t *testing.T) {
+	storetest.Root(t)
+	var recs []oanda.Record
+	for h := range 24 {
+		recs = append(recs, rawRec(utc(2024, 1, 9, h)))
+	}
+	writeRaw(t, recs...)
+	h := realHandler()
+	base := BarsPath + "?instrument=EURUSD&interval=h1&from=2024-01-09T00:00:00Z&to=2024-01-10T00:00:00Z"
+
+	t.Run("a paged read: no saved page is a whole export", func(t *testing.T) {
+		target, n := base+"&limit=10", 0
+		for {
+			rec := get(t, h, target)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			saved := rec.Body.Bytes()
+			page := decode[barsJSON](t, rec)
+			n++
+			_, err := barclient.Decode(saved)
+			if page.NextCursor != "" {
+				assert.ErrorIs(t, err, barclient.ErrNextCursor, "page %d has more behind it", n)
+				target = base + "&limit=10&cursor=" + url.QueryEscape(page.NextCursor)
+				continue
+			}
+			assert.ErrorIs(t, err, barclient.ErrNotWholeRange, "the last page, saved alone, is only the tail")
+			_, err = barclient.DecodeUnverified(saved)
+			assert.NoError(t, err, "the caller who knows better can still read it")
+			break
+		}
+		assert.Equal(t, 3, n, "24 bars in pages of 10")
+	})
+
+	t.Run("a one-page read is a whole export equal to what the client reads", func(t *testing.T) {
+		rec := get(t, h, base)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var env barsJSON
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &env))
+		require.NotNil(t, env.Coverage.From)
+		assert.True(t, env.Coverage.From.Equal(env.From), "a first page's coverage starts at from")
+
+		saved, err := barclient.Decode(rec.Body.Bytes())
+		require.NoError(t, err)
+
+		srv := httptest.NewServer(h)
+		defer srv.Close()
+		live, err := barclient.Client{BaseURL: srv.URL}.Bars(context.Background(), barclient.Request{
+			Instrument: "EURUSD", Interval: "h1", From: utc(2024, 1, 9, 0), To: utc(2024, 1, 10, 0), Strict: true})
+		require.NoError(t, err)
+		assert.Equal(t, live.Bars, saved.Bars)
+		assert.Len(t, saved.Bars, 24)
+	})
+}
