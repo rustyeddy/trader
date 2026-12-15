@@ -388,7 +388,43 @@ curl -s 'http://127.0.0.1:8080/v1/marketdata/manifest'
 curl -s -H "Authorization: Bearer $TRADER_API_TOKEN" 'http://api.example:8080/v1/marketdata/bars?...'
 ```
 
-An integration, for `investor` or any Go program (it decodes the documented schema,
+## Go client
+
+`github.com/rustyeddy/trader/marketdata/barclient` is a public client for this API. It
+imports only `marketdata`, `num` and the standard library.
+
+```go
+c := barclient.Client{BaseURL: "http://127.0.0.1:8080", Token: os.Getenv("TRADER_API_TOKEN")}
+res, err := c.Bars(ctx, barclient.Request{Instrument: "EURUSD", Interval: "h1", From: from, To: to})
+```
+
+- `Bars` follows `next_cursor` and returns one `marketdata.Series` (embedded in `Result`)
+  that passes `Series.Validate` (which applies `Bar.Validate` to each bar; the client has
+  no other validator), with exact `num.Price` prices decoded by `num.Price`'s own JSON.
+  A price that does not decode, or a basis object sent with no prices, is `ErrInvalidBar`. On any error the result is
+  empty: a partial result is never returned.
+- Every page must describe the requested series and range, and every bar must open in
+  `[from, to)` and, with `AsOf`, be available at it. Any mismatch is `ErrMismatch`.
+- Coverage is per page. `Result.Pages` keeps each page's raw `coverage` and `data` in
+  order, and `Result.Complete` is true only if every page was complete. `Strict` sends
+  `partial=false` and fails with `ErrIncomplete` if any page's coverage is missing or
+  incomplete, and also for a 422 `incomplete` refusal, however large its coverage block:
+  the client reads only the leading `error.code` and never decodes the rest.
+  `Result.Coverage` and `Result.Data` are set only for a one-page result.
+- A 404 `no_data` is `ErrNoData`, distinct from `ErrIncomplete` and from any other 404
+  (such as an unknown endpoint), which carry only the status and code.
+- `Result.Version` and `Result.Fingerprint` are the server's `data.version` and
+  `data.snapshot_fingerprint`. A change of either between pages, or one page reporting
+  it and another not, is `ErrVersionChanged`. Nothing is hashed by the client, and an
+  unversioned source (empty `Version`) is not pinned.
+- Redirects are not followed, so the bearer token goes only to `BaseURL`. A request has
+  a 30 s timeout unless your `http.Client` sets one, and a response is limited to 64 MiB.
+  Errors give the status and a short plain error code, never the server's message.
+- `barclient.Decode` reads one saved envelope (including an archived Investor envelope
+  with extra top-level metadata) offline. It exposes `RetrievedAt` and `Fingerprint` when
+  supplied and refuses a page with a `next_cursor` (`ErrNextCursor`).
+
+An integration without the client, for `investor` or any Go program (it decodes the documented schema,
 follows the cursor and refuses to treat an incomplete range as complete):
 
 ```go

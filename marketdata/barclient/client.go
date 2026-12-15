@@ -1,0 +1,315 @@
+package barclient
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"reflect"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/rustyeddy/trader/marketdata"
+)
+
+const (
+	defaultTimeout = 30 * time.Second
+	maxBody        = 64 << 20 // bytes read from one response
+	maxErrBody     = 64 << 10
+	maxPages       = 10000
+)
+
+// Request names the series and range to read.
+type Request struct {
+	Instrument, Interval string
+	// Source is the provider; empty lets the server choose its default.
+	Source string
+	// From (inclusive) and To (exclusive) bound the bars' opening time.
+	From, To time.Time
+	// AsOf, when set, keeps only bars available at that instant; any bar the server
+	// returns that is later is refused.
+	AsOf time.Time
+	// Strict asks for a complete range (partial=false) and fails with ErrIncomplete
+	// unless every page's coverage reports complete. Otherwise an incomplete range
+	// is returned with Result.Complete false.
+	Strict bool
+}
+
+// Client reads bars from a Trader server. The zero HTTP uses a client with a
+// timeout. Redirects are never followed, so a token is sent only to BaseURL.
+type Client struct {
+	BaseURL string
+	// Token, when set, is sent as a bearer token. It never appears in an error.
+	Token string
+	HTTP  *http.Client
+}
+
+// Bars reads every page of the range and returns them as one validated Result, or
+// an error and an empty Result: a partial result is never returned. Each page must
+// describe the requested series and range, and all pages must agree on the series'
+// data.version and data.snapshot_fingerprint (ErrVersionChanged otherwise).
+func (c Client) Bars(ctx context.Context, req Request) (Result, error) {
+	if err := validateRequest(req); err != nil {
+		return Result{}, err
+	}
+	// Parse before appending the path, and never put the URL in an error: it may
+	// carry credentials the consumer logs.
+	base, err := url.Parse(c.BaseURL)
+	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Hostname() == "" ||
+		base.User != nil || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" || strings.Contains(c.BaseURL, "#") {
+		return Result{}, errors.New("barclient: invalid BaseURL: want http(s)://host[/path] without credentials, query or fragment")
+	}
+	base.Path = strings.TrimRight(base.Path, "/") + "/v1/marketdata/bars"
+	base.RawPath = ""
+	hc := http.Client{Timeout: defaultTimeout}
+	if c.HTTP != nil {
+		hc = *c.HTTP
+		if hc.Timeout == 0 {
+			hc.Timeout = defaultTimeout
+		}
+	}
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+	q := url.Values{
+		"instrument": {req.Instrument}, "interval": {req.Interval},
+		"from": {req.From.UTC().Format(time.RFC3339Nano)}, "to": {req.To.UTC().Format(time.RFC3339Nano)},
+	}
+	if req.Source != "" {
+		q.Set("source", req.Source)
+	}
+	if !req.AsOf.IsZero() {
+		q.Set("as_of", req.AsOf.UTC().Format(time.RFC3339Nano))
+	}
+	if req.Strict {
+		q.Set("partial", "false")
+	}
+
+	var out Result
+	seen := map[string]bool{}
+	for n := 0; ; n++ {
+		if n >= maxPages {
+			return Result{}, errors.New("barclient: too many pages")
+		}
+		base.RawQuery = q.Encode()
+		body, err := c.get(ctx, &hc, base.String())
+		if err != nil {
+			return Result{}, err
+		}
+		page, cursor, err := decodePage(body)
+		if err != nil {
+			return Result{}, err
+		}
+		if err := checkPage(req, page); err != nil {
+			return Result{}, err
+		}
+		if req.Strict && !page.Complete {
+			return Result{}, fmt.Errorf("%w: page %d", ErrIncomplete, n+1)
+		}
+		if n == 0 {
+			out = page
+		} else if err := out.join(page); err != nil {
+			return Result{}, err
+		}
+		if cursor == "" {
+			break
+		}
+		if seen[cursor] {
+			return Result{}, errors.New("barclient: repeated cursor")
+		}
+		seen[cursor] = true
+		q.Set("cursor", cursor)
+	}
+	if len(out.Pages) > 1 {
+		out.Coverage, out.Data = nil, nil
+	}
+	return out, nil
+}
+
+// validateRequest checks the outgoing request only; a response is validated by
+// decodePage, through marketdata.Series.Validate.
+func validateRequest(r Request) error {
+	switch {
+	case r.Instrument == "":
+		return errors.New("barclient: no instrument")
+	case r.Interval == "":
+		return errors.New("barclient: no interval")
+	case r.From.IsZero() || r.To.IsZero():
+		return errors.New("barclient: from and to are required")
+	case !r.To.After(r.From):
+		return errors.New("barclient: to must be after from")
+	}
+	return nil
+}
+
+// checkPage refuses a page that does not describe the request.
+func checkPage(req Request, p Result) error {
+	switch {
+	case !strings.EqualFold(p.Instrument, req.Instrument):
+		return fmt.Errorf("%w: instrument", ErrMismatch)
+	case !strings.EqualFold(p.Interval, req.Interval):
+		return fmt.Errorf("%w: interval", ErrMismatch)
+	case req.Source != "" && !strings.EqualFold(p.Source, req.Source):
+		return fmt.Errorf("%w: source", ErrMismatch)
+	case !p.From.Equal(req.From) || !p.To.Equal(req.To):
+		return fmt.Errorf("%w: range", ErrMismatch)
+	case !p.AsOf.Equal(req.AsOf):
+		// The server must echo exactly the as_of that was asked for, and none when
+		// none was. decodePage has already checked every bar against the envelope's
+		// range and as_of, so with these equal the bars are checked against the request.
+		return fmt.Errorf("%w: as_of", ErrMismatch)
+	}
+	return nil
+}
+
+// join appends the next page, which must be of the same series and publication.
+func (r *Result) join(p Result) error {
+	if r.Version != p.Version || r.Fingerprint != p.Fingerprint || r.ArchiveFingerprint != p.ArchiveFingerprint {
+		return ErrVersionChanged
+	}
+	if r.Source != p.Source || r.Instrument != p.Instrument || r.Interval != p.Interval ||
+		!r.From.Equal(p.From) || !r.To.Equal(p.To) || !r.AsOf.Equal(p.AsOf) {
+		return fmt.Errorf("%w: pages describe different series", ErrMismatch)
+	}
+	if !sameJSON(r.Pages[0].Data, p.Pages[0].Data) {
+		return fmt.Errorf("%w: data differs between pages", ErrMismatch)
+	}
+	// Each page is validated on its own; only the order across the boundary is left.
+	if n := len(r.Bars); n > 0 && len(p.Bars) > 0 {
+		prev, next := r.Bars[n-1], p.Bars[0]
+		if !next.Time.After(prev.Time) || !next.AvailableAt.After(prev.AvailableAt) {
+			return fmt.Errorf("%w: page starts at %s, not after the previous page's last bar",
+				marketdata.ErrInvalidSeries, next.Time.UTC().Format(time.RFC3339))
+		}
+	}
+	r.Bars = append(r.Bars, p.Bars...)
+	r.Pages = append(r.Pages, p.Pages...)
+	r.Complete = r.Complete && p.Complete
+	return nil
+}
+
+func sameJSON(a, b json.RawMessage) bool {
+	var x, y any
+	return json.Unmarshal(orNull(a), &x) == nil && json.Unmarshal(orNull(b), &y) == nil && reflect.DeepEqual(x, y)
+}
+
+func orNull(b json.RawMessage) []byte {
+	if len(b) == 0 {
+		return []byte("null")
+	}
+	return b
+}
+
+var safeCode = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+
+// errorCode returns error.code of an error response if it is a short plain token,
+// else "". It streams the body (at most maxErrBody bytes) and stops as soon as the
+// code is read, so a refusal that carries a large coverage block after its leading
+// error object is still classified. The message is never read into the result.
+func errorCode(body io.Reader) string {
+	dec := json.NewDecoder(io.LimitReader(body, maxErrBody))
+	// enter reads the opening brace of an object.
+	enter := func() bool {
+		t, err := dec.Token()
+		return err == nil && t == json.Delim('{')
+	}
+	// next returns the next key of the current object, or "" at its end or on error.
+	next := func() string {
+		if !dec.More() {
+			return ""
+		}
+		t, err := dec.Token()
+		k, _ := t.(string)
+		if err != nil {
+			return ""
+		}
+		return k
+	}
+	skip := func() bool {
+		var v json.RawMessage
+		return dec.Decode(&v) == nil
+	}
+	if !enter() {
+		return ""
+	}
+	for k := next(); k != ""; k = next() {
+		if k != "error" {
+			if !skip() {
+				return ""
+			}
+			continue
+		}
+		if !enter() {
+			return ""
+		}
+		for k := next(); k != ""; k = next() {
+			if k != "code" {
+				if !skip() {
+					return ""
+				}
+				continue
+			}
+			var code string
+			if dec.Decode(&code) != nil || !safeCode.MatchString(code) {
+				return ""
+			}
+			return code
+		}
+		return ""
+	}
+	return ""
+}
+
+// get returns the body of a 200 response. Errors name the status and, only if it
+// is a short plain token, the server's error code: never the server's message,
+// the URL's credentials or the token.
+func (c Client) get(ctx context.Context, hc *http.Client, u string) ([]byte, error) {
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, errors.New("barclient: bad request")
+	}
+	r.Header.Set("Accept", "application/json")
+	if c.Token != "" {
+		r.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	resp, err := hc.Do(r)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("barclient: %w", ctx.Err())
+		}
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err // drop the URL
+		}
+		return nil, fmt.Errorf("barclient: request failed: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		code := errorCode(resp.Body)
+		if code == "" {
+			return nil, fmt.Errorf("barclient: server returned status %d", resp.StatusCode)
+		}
+		switch {
+		case resp.StatusCode == http.StatusUnprocessableEntity && code == "incomplete":
+			// A strict refusal: classifiable as ErrIncomplete, status and code kept.
+			return nil, fmt.Errorf("barclient: server returned status %d (%s): %w", resp.StatusCode, code, ErrIncomplete)
+		case resp.StatusCode == http.StatusNotFound && code == "no_data":
+			// No data for the range: not an incomplete read, and not an unknown endpoint.
+			return nil, fmt.Errorf("barclient: server returned status %d (%s): %w", resp.StatusCode, code, ErrNoData)
+		}
+		return nil, fmt.Errorf("barclient: server returned status %d (%s)", resp.StatusCode, code)
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
+	if err != nil {
+		return nil, fmt.Errorf("barclient: read response: %w", err)
+	}
+	if len(b) > maxBody {
+		return nil, errors.New("barclient: response too large")
+	}
+	return bytes.TrimSpace(b), nil
+}
