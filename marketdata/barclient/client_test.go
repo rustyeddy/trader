@@ -152,6 +152,8 @@ func TestBars_StrictRefusalIsAnError(t *testing.T) {
 	req.Strict = true
 	res, err := barclient.Client{BaseURL: srv.URL, HTTP: srv.Client()}.Bars(context.Background(), req)
 	require.Error(t, err)
+	assert.ErrorIs(t, err, barclient.ErrIncomplete)
+	assert.Contains(t, err.Error(), "422")
 	assert.Contains(t, err.Error(), "incomplete")
 	assert.Empty(t, res.Bars)
 }
@@ -467,4 +469,127 @@ func TestBars_InstrumentIsCaseInsensitive(t *testing.T) {
 	res, err := barclient.Client{BaseURL: srv.URL, HTTP: srv.Client()}.Bars(context.Background(), req)
 	require.NoError(t, err)
 	assert.Equal(t, "EURUSD", res.Instrument, "the result carries the server's spelling")
+}
+
+// A gap reported only by a later page is not hidden by a complete first page.
+func TestBars_LaterPageGapIsReportedNotComplete(t *testing.T) {
+	srv := newPagedServer(t,
+		mustJSON(t, envelope([]map[string]any{goodBar(t0)}, map[string]any{"next_cursor": "c"})),
+		mustJSON(t, envelope([]map[string]any{goodBar(t0.Add(time.Hour))}, map[string]any{"coverage": incompleteCoverage()})))
+
+	res, err := barclient.Client{BaseURL: srv.URL, HTTP: srv.Client()}.Bars(context.Background(), baseRequest())
+	require.NoError(t, err)
+	assert.False(t, res.Complete)
+	require.Len(t, res.Pages, 2)
+	assert.True(t, res.Pages[0].Complete)
+	assert.False(t, res.Pages[1].Complete)
+	assert.Contains(t, string(res.Pages[1].Coverage), "unexplained", "raw coverage is retained")
+}
+
+func TestBars_StrictFailsWhenAnyPageIsIncomplete(t *testing.T) {
+	noCoverage := envelope([]map[string]any{goodBar(t0.Add(time.Hour))}, nil)
+	delete(noCoverage, "coverage")
+	for name, later := range map[string]map[string]any{
+		"gap":     envelope([]map[string]any{goodBar(t0.Add(time.Hour))}, map[string]any{"coverage": incompleteCoverage()}),
+		"missing": noCoverage,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := newPagedServer(t,
+				mustJSON(t, envelope([]map[string]any{goodBar(t0)}, map[string]any{"next_cursor": "c"})),
+				mustJSON(t, later))
+			req := baseRequest()
+			req.Strict = true
+			res, err := barclient.Client{BaseURL: srv.URL, HTTP: srv.Client()}.Bars(context.Background(), req)
+			require.Error(t, err)
+			assert.ErrorIs(t, err, barclient.ErrIncomplete)
+			assert.Empty(t, res.Bars)
+		})
+	}
+}
+
+func TestBars_FingerprintDriftIsRefused(t *testing.T) {
+	day := time.Date(2024, 5, 20, 0, 0, 0, 0, time.UTC)
+	px := ohlc("187.10", "188.00", "186.50", "187.90")
+	other := tradeData("v1")
+	other["snapshot_fingerprint"] = "sha256:other"
+	mk := func(d time.Time, data map[string]any, cursor string) []byte {
+		extra := map[string]any{"source": "stooq", "instrument": "SPY", "interval": "d1", "data": data,
+			"from": "2024-05-20T00:00:00Z", "to": "2024-05-27T00:00:00Z"}
+		if cursor != "" {
+			extra["next_cursor"] = cursor
+		}
+		return mustJSON(t, envelope([]map[string]any{tradeBar(d, px)}, extra))
+	}
+	srv := newPagedServer(t, mk(day, tradeData("v1"), "c"), mk(day.AddDate(0, 0, 1), other, ""))
+	res, err := barclient.Client{BaseURL: srv.URL, HTTP: srv.Client()}.Bars(context.Background(),
+		barclient.Request{Instrument: "SPY", Interval: "d1", Source: "stooq", From: day, To: day.AddDate(0, 0, 7)})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, barclient.ErrVersionChanged)
+	assert.Empty(t, res.Bars)
+}
+
+func TestBars_RefusesMismatchedOrOutOfRangeResponses(t *testing.T) {
+	asOf := t0.Add(2 * time.Hour)
+	cases := map[string]struct {
+		extra map[string]any
+		bars  []map[string]any
+		asOf  time.Time
+	}{
+		"other range":        {extra: map[string]any{"to": "2024-05-22T00:00:00Z"}},
+		"other interval":     {extra: map[string]any{"interval": "d1"}},
+		"other as_of":        {extra: map[string]any{"as_of": "2024-05-20T05:00:00Z"}, asOf: asOf},
+		"bar before range":   {bars: []map[string]any{goodBar(t0.Add(-time.Hour))}},
+		"bar at range end":   {bars: []map[string]any{goodBar(t0.Add(24 * time.Hour))}},
+		"bar later as_of":    {bars: []map[string]any{goodBar(t0.Add(2 * time.Hour))}, asOf: asOf},
+		"invalid decimal":    {bars: []map[string]any{midBar(t0, ohlc("1.1", "1.2", "1.0", "1.0000000001"))}},
+		"source other asked": {extra: map[string]any{"source": "stooq"}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			bars := tc.bars
+			if bars == nil {
+				bars = []map[string]any{goodBar(t0)}
+			}
+			extra := map[string]any{}
+			for k, v := range tc.extra {
+				extra[k] = v
+			}
+			if _, ok := extra["as_of"]; !ok && !tc.asOf.IsZero() {
+				extra["as_of"] = tc.asOf.Format(time.RFC3339) // the server echoes the as_of it was given
+			}
+			srv := newPagedServer(t, mustJSON(t, envelope(bars, extra)))
+			req := baseRequest()
+			req.AsOf = tc.asOf
+			req.Source = "oanda"
+			res, err := barclient.Client{BaseURL: srv.URL, HTTP: srv.Client()}.Bars(context.Background(), req)
+			require.Error(t, err)
+			assert.Empty(t, res.Bars)
+		})
+	}
+}
+
+func TestBars_DoesNotFollowRedirectsOrEchoRemoteErrors(t *testing.T) {
+	var leaked string
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		leaked = r.Header.Get("Authorization")
+	}))
+	defer target.Close()
+	redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusFound)
+	}))
+	defer redir.Close()
+
+	_, err := barclient.Client{BaseURL: redir.URL, Token: "s3cret", HTTP: redir.Client()}.Bars(context.Background(), baseRequest())
+	require.Error(t, err)
+	assert.Empty(t, leaked, "the token is never sent to the redirect target")
+
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"code":"bad request: <script>","message":"/etc/passwd"}}`))
+	}))
+	defer bad.Close()
+	_, err = barclient.Client{BaseURL: bad.URL, HTTP: bad.Client()}.Bars(context.Background(), baseRequest())
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "script")
+	assert.NotContains(t, err.Error(), "passwd")
 }

@@ -186,3 +186,28 @@ func TestDecode_RefusesNumericPrices(t *testing.T) {
 	assert.Empty(t, res.Bars)
 
 }
+
+func TestDecode_ExposesFingerprintVersionAndRetrievedAt(t *testing.T) {
+	day := time.Date(2024, 5, 20, 0, 0, 0, 0, time.UTC)
+	src := mustJSON(t, envelope([]map[string]any{tradeBar(day, ohlc("187.10", "188.00", "186.50", "187.90"))},
+		map[string]any{"data": tradeData("v1"), "retrieved_at": "2026-12-01T10:00:00Z"}))
+	res, err := barclient.Decode(src)
+	require.NoError(t, err)
+	assert.Equal(t, "sha256:54b6ee6b", res.Fingerprint)
+	assert.Equal(t, "v1", res.Version)
+	assert.True(t, res.RetrievedAt.Equal(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)))
+	assert.True(t, res.Complete)
+
+	res, err = barclient.Decode(mustJSON(t, envelope([]map[string]any{goodBar(t0)}, map[string]any{"fingerprint": "sha256:top"})))
+	require.NoError(t, err)
+	assert.Equal(t, "sha256:top", res.ArchiveFingerprint)
+	assert.Empty(t, res.Fingerprint, "the archive fingerprint is not the snapshot fingerprint")
+	assert.Empty(t, res.Version, "an unversioned source is not claimed to be pinned")
+
+	// Both present and different: two separate facts, neither an error nor merged.
+	res, err = barclient.Decode(mustJSON(t, envelope([]map[string]any{tradeBar(day, ohlc("187.10", "188.00", "186.50", "187.90"))},
+		map[string]any{"data": tradeData("v1"), "fingerprint": "sha256:top"})))
+	require.NoError(t, err)
+	assert.Equal(t, "sha256:54b6ee6b", res.Fingerprint)
+	assert.Equal(t, "sha256:top", res.ArchiveFingerprint)
+}

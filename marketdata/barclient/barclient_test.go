@@ -91,6 +91,10 @@ func envelope(bars []map[string]any, extra map[string]any) map[string]any {
 	return env
 }
 
+func incompleteCoverage() map[string]any {
+	return map[string]any{"complete": false, "gaps": []any{map[string]any{"kind": "unexplained"}}}
+}
+
 func mustJSON(t *testing.T, v any) []byte {
 	t.Helper()
 	b, err := json.Marshal(v)

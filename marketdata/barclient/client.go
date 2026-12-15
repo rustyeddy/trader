@@ -237,6 +237,10 @@ func (c Client) get(ctx context.Context, hc *http.Client, u string) ([]byte, err
 			} `json:"error"`
 		}
 		if json.Unmarshal(b, &e) == nil && safeCode.MatchString(e.Error.Code) {
+			if resp.StatusCode == http.StatusUnprocessableEntity && e.Error.Code == "incomplete" {
+				// A strict refusal: classifiable as ErrIncomplete, status and code kept.
+				return nil, fmt.Errorf("barclient: server returned status %d (%s): %w", resp.StatusCode, e.Error.Code, ErrIncomplete)
+			}
 			return nil, fmt.Errorf("barclient: server returned status %d (%s)", resp.StatusCode, e.Error.Code)
 		}
 		return nil, fmt.Errorf("barclient: server returned status %d", resp.StatusCode)

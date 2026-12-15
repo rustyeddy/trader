@@ -117,6 +117,18 @@ type wireEnvelope struct {
 // metadata, are ignored; retrieved_at and a fingerprint are exposed when supplied.
 // The caller keeps src as the archive: Decode neither modifies nor aliases it. On
 // any error the Result is empty.
+//
+// Decode accepts an envelope that the caller independently knows covers the full
+// range: it has no request to compare with and cannot tell. An envelope without a
+// next_cursor is accepted even if it is only the final page of a longer read, so
+// the earlier pages are not detected as missing. Use Client.Bars for a read whose
+// completeness must be checked.
+//
+// Two fingerprints are kept apart. Result.Fingerprint is the server's
+// data.snapshot_fingerprint, which identifies the series snapshot served.
+// Result.ArchiveFingerprint is the archived envelope's own top-level "fingerprint",
+// written by whatever stored it. Neither is derived from or checked against the
+// other, and neither is computed here.
 func Decode(src []byte) (Result, error) {
 	res, cursor, err := decodePage(src)
 	if err != nil {
