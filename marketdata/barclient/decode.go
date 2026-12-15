@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/rustyeddy/trader/marketdata"
-	"github.com/rustyeddy/trader/num"
 )
 
 // Errors, classifiable with errors.Is.
@@ -41,6 +40,10 @@ var (
 	// ErrIncomplete reports, for a strict request, a page whose coverage is missing
 	// or not complete.
 	ErrIncomplete = errors.New("barclient: coverage is incomplete")
+	// ErrNoData reports a 404 with code no_data: the server holds no data for any
+	// month of the range. It is neither ErrIncomplete (a strict refusal, 422) nor a
+	// generic 404 such as an unknown endpoint.
+	ErrNoData = errors.New("barclient: no data for the range")
 )
 
 // Page is the provenance of one response page, in the order served.
@@ -83,18 +86,17 @@ type Result struct {
 	Coverage, Data json.RawMessage
 }
 
-type wireOHLC struct {
-	Open, High, Low, Close string
-}
-
+// wireBar exists only to map available_at, to take the instrument from the
+// envelope, and to keep whether each basis was present on the wire (a nil pointer
+// is absent). Prices decode through num.Price's own JSON.
 type wireBar struct {
-	Time        time.Time `json:"time"`
-	AvailableAt time.Time `json:"available_at"`
-	Volume      int64     `json:"volume"`
-	Bid         *wireOHLC `json:"bid"`
-	Ask         *wireOHLC `json:"ask"`
-	Mid         *wireOHLC `json:"mid"`
-	Trade       *wireOHLC `json:"trade"`
+	Time        time.Time        `json:"time"`
+	AvailableAt time.Time        `json:"available_at"`
+	Volume      int64            `json:"volume"`
+	Bid         *marketdata.OHLC `json:"bid"`
+	Ask         *marketdata.OHLC `json:"ask"`
+	Mid         *marketdata.OHLC `json:"mid"`
+	Trade       *marketdata.OHLC `json:"trade"`
 }
 
 type wireEnvelope struct {
@@ -169,6 +171,8 @@ func decodePage(src []byte) (Result, string, error) {
 		}
 		s.Bars = append(s.Bars, b)
 	}
+	// Series.Validate, which validates each bar with Bar.Validate, is the only
+	// validator of the rows; there is no second one here.
 	if err := s.Validate(); err != nil {
 		return Result{}, "", err
 	}
@@ -210,44 +214,34 @@ func clone(b json.RawMessage) json.RawMessage {
 	return append(json.RawMessage(nil), b...)
 }
 
+// UnmarshalJSON decodes the row once. A row that cannot be decoded (a price that
+// is not an exact decimal string, a bad time) is an invalid bar.
+func (w *wireBar) UnmarshalJSON(src []byte) error {
+	type plain wireBar // no methods: avoids recursing into this one
+	if err := json.Unmarshal(src, (*plain)(w)); err != nil {
+		return fmt.Errorf("%w: %w", marketdata.ErrInvalidBar, err)
+	}
+	return nil
+}
+
+// bar builds the model bar. The only check made here is on presence: Bar.Validate
+// reads an all-zero OHLC as an absent basis, so one the server did provide, beside
+// another valid basis, would pass unnoticed; it is refused. Everything else is
+// checked once, by Series.Validate.
 func (w wireBar) bar(instrument string) (marketdata.Bar, error) {
 	b := marketdata.Bar{Instrument: instrument, Time: w.Time, AvailableAt: w.AvailableAt, Volume: w.Volume}
-	var err error
 	for _, f := range []struct {
-		in  *wireOHLC
-		out *marketdata.OHLC
-	}{{w.Bid, &b.Bid}, {w.Ask, &b.Ask}, {w.Mid, &b.Mid}, {w.Trade, &b.Trade}} {
+		name string
+		in   *marketdata.OHLC
+		out  *marketdata.OHLC
+	}{{"bid", w.Bid, &b.Bid}, {"ask", w.Ask, &b.Ask}, {"mid", w.Mid, &b.Mid}, {"trade", w.Trade, &b.Trade}} {
 		if f.in == nil {
 			continue
 		}
-		if *f.out, err = f.in.ohlc(); err != nil {
-			return marketdata.Bar{}, err
+		if f.in.IsZero() {
+			return marketdata.Bar{}, fmt.Errorf("%s is provided with no prices", f.name)
 		}
+		*f.out = *f.in
 	}
-	return b, nil // Series.Validate checks the bar once, with the series
-}
-
-// ohlc parses exact decimals. An OHLC object that is present must carry all four
-// prices, each positive: an omitted, empty or zero one is refused here, since a
-// zero OHLC would otherwise read as an absent basis beside another valid one.
-func (w wireOHLC) ohlc() (marketdata.OHLC, error) {
-	var o marketdata.OHLC
-	for _, f := range []struct {
-		name string
-		in   string
-		out  *num.Price
-	}{{"open", w.Open, &o.Open}, {"high", w.High, &o.High}, {"low", w.Low, &o.Low}, {"close", w.Close, &o.Close}} {
-		if f.in == "" {
-			return marketdata.OHLC{}, fmt.Errorf("%s price is omitted", f.name)
-		}
-		p, err := num.ParsePrice(f.in)
-		if err != nil {
-			return marketdata.OHLC{}, fmt.Errorf("price %q: %w", f.in, err)
-		}
-		if p.IsZero() {
-			return marketdata.OHLC{}, fmt.Errorf("%s price is zero", f.name)
-		}
-		*f.out = p
-	}
-	return o, nil
+	return b, nil
 }

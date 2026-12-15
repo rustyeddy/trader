@@ -126,7 +126,7 @@ func TestDecode_Errors(t *testing.T) {
 		{"partial OHLC: field missing", mustJSON(t, envelope(partial(map[string]string{"open": "1.1", "high": "1.2", "close": "1.15"}), nil)), marketdata.ErrInvalidBar},
 		{"partial OHLC: empty price", mustJSON(t, envelope(partial(ohlc("1.1", "1.2", "", "1.15")), nil)), marketdata.ErrInvalidBar},
 		{"partial OHLC: zero price", mustJSON(t, envelope(partial(ohlc("1.1", "1.2", "0", "1.15")), nil)), marketdata.ErrInvalidBar},
-		{"malformed price", mustJSON(t, envelope(partial(ohlc("1.1", "abc", "1.0", "1.15")), nil)), nil},
+		{"malformed price", mustJSON(t, envelope(partial(ohlc("1.1", "abc", "1.0", "1.15")), nil)), marketdata.ErrInvalidBar},
 		{"high below close", mustJSON(t, envelope(partial(ohlc("1.1", "1.12", "1.0", "1.15")), nil)), marketdata.ErrInvalidBar},
 		{"no prices at all", mustJSON(t, envelope([]map[string]any{{
 			"time": t0.Format(time.RFC3339), "available_at": t0.Add(time.Hour).Format(time.RFC3339), "volume": 1}}, nil)), marketdata.ErrInvalidBar},
@@ -138,11 +138,16 @@ func TestDecode_Errors(t *testing.T) {
 		{"negative volume", mustJSON(t, envelope([]map[string]any{{
 			"time": t0.Format(time.RFC3339), "available_at": t0.Add(time.Hour).Format(time.RFC3339), "volume": -1,
 			"mid": ohlc("1.1", "1.2", "1.0", "1.15")}}, nil)), marketdata.ErrInvalidBar},
-		{"bid object omitted beside a valid mid", mustJSON(t, envelope([]map[string]any{func() map[string]any {
+		{"empty bid object beside a valid mid", mustJSON(t, envelope([]map[string]any{func() map[string]any {
 			b := goodBar(t0)
 			b["bid"] = map[string]string{}
 			return b
 		}()}, nil)), marketdata.ErrInvalidBar},
+		{"empty bid object beside a valid trade basis", mustJSON(t, envelope([]map[string]any{func() map[string]any {
+			b := tradeBar(time.Date(2024, 5, 20, 0, 0, 0, 0, time.UTC), ohlc("187.10", "188.00", "186.50", "187.90"))
+			b["bid"] = map[string]string{}
+			return b
+		}()}, map[string]any{"source": "stooq", "instrument": "SPY", "interval": "d1", "data": tradeData("v1")})), marketdata.ErrInvalidBar},
 		{"ask object all zero beside a valid mid", mustJSON(t, envelope([]map[string]any{func() map[string]any {
 			b := goodBar(t0)
 			b["ask"] = ohlc("0", "0", "0", "0")
@@ -183,8 +188,8 @@ func TestDecode_RefusesNumericPrices(t *testing.T) {
 "mid":{"open":1.1,"high":1.2,"low":1.0,"close":1.15}}],"coverage":{"complete":true}}`)
 	res, err := barclient.Decode(src)
 	require.Error(t, err)
+	assert.ErrorIs(t, err, marketdata.ErrInvalidBar)
 	assert.Empty(t, res.Bars)
-
 }
 
 func TestDecode_ExposesFingerprintVersionAndRetrievedAt(t *testing.T) {

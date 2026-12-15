@@ -54,7 +54,7 @@ type Client struct {
 // describe the requested series and range, and all pages must agree on the series'
 // data.version and data.snapshot_fingerprint (ErrVersionChanged otherwise).
 func (c Client) Bars(ctx context.Context, req Request) (Result, error) {
-	if err := validate(req); err != nil {
+	if err := validateRequest(req); err != nil {
 		return Result{}, err
 	}
 	// Parse before appending the path, and never put the URL in an error: it may
@@ -130,7 +130,9 @@ func (c Client) Bars(ctx context.Context, req Request) (Result, error) {
 	return out, nil
 }
 
-func validate(r Request) error {
+// validateRequest checks the outgoing request only; a response is validated by
+// decodePage, through marketdata.Series.Validate.
+func validateRequest(r Request) error {
 	switch {
 	case r.Instrument == "":
 		return errors.New("barclient: no instrument")
@@ -204,6 +206,64 @@ func orNull(b json.RawMessage) []byte {
 
 var safeCode = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
+// errorCode returns error.code of an error response if it is a short plain token,
+// else "". It streams the body (at most maxErrBody bytes) and stops as soon as the
+// code is read, so a refusal that carries a large coverage block after its leading
+// error object is still classified. The message is never read into the result.
+func errorCode(body io.Reader) string {
+	dec := json.NewDecoder(io.LimitReader(body, maxErrBody))
+	// enter reads the opening brace of an object.
+	enter := func() bool {
+		t, err := dec.Token()
+		return err == nil && t == json.Delim('{')
+	}
+	// next returns the next key of the current object, or "" at its end or on error.
+	next := func() string {
+		if !dec.More() {
+			return ""
+		}
+		t, err := dec.Token()
+		k, _ := t.(string)
+		if err != nil {
+			return ""
+		}
+		return k
+	}
+	skip := func() bool {
+		var v json.RawMessage
+		return dec.Decode(&v) == nil
+	}
+	if !enter() {
+		return ""
+	}
+	for k := next(); k != ""; k = next() {
+		if k != "error" {
+			if !skip() {
+				return ""
+			}
+			continue
+		}
+		if !enter() {
+			return ""
+		}
+		for k := next(); k != ""; k = next() {
+			if k != "code" {
+				if !skip() {
+					return ""
+				}
+				continue
+			}
+			var code string
+			if dec.Decode(&code) != nil || !safeCode.MatchString(code) {
+				return ""
+			}
+			return code
+		}
+		return ""
+	}
+	return ""
+}
+
 // get returns the body of a 200 response. Errors name the status and, only if it
 // is a short plain token, the server's error code: never the server's message,
 // the URL's credentials or the token.
@@ -230,20 +290,19 @@ func (c Client) get(ctx context.Context, hc *http.Client, u string) ([]byte, err
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrBody))
-		var e struct {
-			Error struct {
-				Code string `json:"code"`
-			} `json:"error"`
+		code := errorCode(resp.Body)
+		if code == "" {
+			return nil, fmt.Errorf("barclient: server returned status %d", resp.StatusCode)
 		}
-		if json.Unmarshal(b, &e) == nil && safeCode.MatchString(e.Error.Code) {
-			if resp.StatusCode == http.StatusUnprocessableEntity && e.Error.Code == "incomplete" {
-				// A strict refusal: classifiable as ErrIncomplete, status and code kept.
-				return nil, fmt.Errorf("barclient: server returned status %d (%s): %w", resp.StatusCode, e.Error.Code, ErrIncomplete)
-			}
-			return nil, fmt.Errorf("barclient: server returned status %d (%s)", resp.StatusCode, e.Error.Code)
+		switch {
+		case resp.StatusCode == http.StatusUnprocessableEntity && code == "incomplete":
+			// A strict refusal: classifiable as ErrIncomplete, status and code kept.
+			return nil, fmt.Errorf("barclient: server returned status %d (%s): %w", resp.StatusCode, code, ErrIncomplete)
+		case resp.StatusCode == http.StatusNotFound && code == "no_data":
+			// No data for the range: not an incomplete read, and not an unknown endpoint.
+			return nil, fmt.Errorf("barclient: server returned status %d (%s): %w", resp.StatusCode, code, ErrNoData)
 		}
-		return nil, fmt.Errorf("barclient: server returned status %d", resp.StatusCode)
+		return nil, fmt.Errorf("barclient: server returned status %d (%s)", resp.StatusCode, code)
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {

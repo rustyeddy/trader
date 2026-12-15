@@ -18,6 +18,7 @@ import (
 
 	"github.com/rustyeddy/trader/internal/store/storetest"
 	"github.com/rustyeddy/trader/marketdata"
+	"github.com/rustyeddy/trader/marketdata/barclient"
 	"github.com/rustyeddy/trader/num"
 	"github.com/rustyeddy/trader/provider/oanda"
 	"github.com/rustyeddy/trader/service"
@@ -629,6 +630,158 @@ func TestBars_AMixedSeriesIsItsOwnError(t *testing.T) {
 
 	assert.Equal(t, http.StatusUnprocessableEntity, rec.Code)
 	assert.Equal(t, "mixed_series", decode[errorBody](t, rec).Error.Code)
+}
+
+// quoteBar is a bar with bid, ask and the exact mid, whose prices differ per n.
+func quoteBar(at time.Time, n int) marketdata.Bar {
+	d := func(base string, k int) num.Price { return px(fmt.Sprintf("%s%02d", base, k)) } // five decimals
+	bid := marketdata.OHLC{Open: d("1.100", n), High: d("1.101", n), Low: d("1.099", n), Close: d("1.100", n+50)}
+	ask := marketdata.OHLC{Open: d("1.100", n+10), High: d("1.101", n+10), Low: d("1.099", n+10), Close: d("1.100", n+60)}
+	mid, _ := marketdata.MidOf(bid, ask)
+	return marketdata.Bar{Instrument: "EURUSD", Time: at, AvailableAt: at.Add(time.Hour), Volume: int64(100 + n), Bid: bid, Ask: ask, Mid: mid}
+}
+
+func TestBarClient_ReadsATwoPageQuoteSeriesThroughTheRealHandler(t *testing.T) {
+	asOf := utc(2024, 1, 20, 0)
+	first, second := quoteBar(utc(2024, 1, 9, 0), 1), quoteBar(utc(2024, 1, 9, 1), 2)
+	f := &fake{}
+	f.do = func(_ context.Context, req service.BarsRequest) (service.BarsPage, error) {
+		p := samplePage()
+		p.AsOf = req.AsOf
+		if req.After.IsZero() {
+			p.Bars, p.NextAfter = []marketdata.Bar{first}, first.Time
+		} else {
+			p.Bars = []marketdata.Bar{second}
+		}
+		return p, nil
+	}
+	srv := httptest.NewServer(NewHandler(Config{ReadBars: f.read}))
+	defer srv.Close()
+
+	res, err := barclient.Client{BaseURL: srv.URL}.Bars(context.Background(), barclient.Request{
+		Instrument: "EURUSD", Interval: "h1", Source: "oanda", From: utc(2024, 1, 1, 0), To: utc(2024, 2, 1, 0), AsOf: asOf})
+
+	require.NoError(t, err)
+	require.Len(t, f.got, 2, "one request per page")
+	assert.Equal(t, asOf, f.got[0].AsOf)
+	assert.Equal(t, asOf, f.got[1].AsOf, "as_of is kept on the continuation")
+	assert.Equal(t, first.Time, f.got[1].After)
+	require.Len(t, res.Bars, 2)
+	for i, want := range []marketdata.Bar{first, second} {
+		got := res.Bars[i]
+		assert.True(t, want.Time.Equal(got.Time) && want.AvailableAt.Equal(got.AvailableAt), "bar %d times", i)
+		assert.Equal(t, want.Volume, got.Volume)
+		assert.Equal(t, want.Bid, got.Bid, "bar %d bid is exact", i)
+		assert.Equal(t, want.Ask, got.Ask, "bar %d ask is exact", i)
+		assert.Equal(t, want.Mid, got.Mid, "bar %d mid is exact", i)
+		assert.True(t, got.Trade.IsZero())
+	}
+	assert.Equal(t, "oanda", res.Source)
+	assert.Equal(t, "EURUSD", res.Instrument)
+	assert.Equal(t, "h1", res.Interval)
+	assert.True(t, res.From.Equal(utc(2024, 1, 1, 0)))
+	assert.True(t, res.To.Equal(utc(2024, 2, 1, 0)))
+	assert.True(t, res.AsOf.Equal(asOf), "the as_of the server echoed")
+	assert.True(t, res.Complete)
+	assert.Empty(t, res.Version)
+	assert.Empty(t, res.Fingerprint)
+	require.Len(t, res.Pages, 2)
+	for _, p := range res.Pages {
+		assert.True(t, p.Complete)
+		assert.Empty(t, p.Data, "quote data has no data block")
+		var cov struct {
+			Complete bool `json:"complete"`
+			Summary  struct {
+				Months int `json:"months"`
+				Loaded int `json:"loaded"`
+			} `json:"summary"`
+			Gaps []json.RawMessage `json:"gaps"`
+		}
+		require.NoError(t, json.Unmarshal(p.Coverage, &cov))
+		assert.True(t, cov.Complete)
+		assert.Equal(t, 1, cov.Summary.Months)
+		assert.Equal(t, 1, cov.Summary.Loaded)
+		assert.Empty(t, cov.Gaps)
+	}
+	assert.Nil(t, res.Coverage, "a multi-page result keeps coverage per page")
+	assert.Nil(t, res.Data)
+}
+
+func TestBarClient_AStrictRefusalWithCoverageOver64KiBIsStillErrIncomplete(t *testing.T) {
+	gaps := make([]service.Gap, 0, 2000)
+	for i := 0; i < 2000; i++ { // unique, so the body cannot be small
+		start := utc(2024, 1, 1, 0).Add(time.Duration(2*i) * time.Hour)
+		gaps = append(gaps, service.Gap{Kind: service.GapUnexplained, Start: start, End: start.Add(time.Hour), Bars: 1})
+	}
+	page := service.BarsPage{Coverage: service.BarsCoverage{Summary: service.CoverageSummary{Months: 1, Loaded: 1}, Gaps: gaps}}
+	f := &fake{page: page, err: service.ErrBarsIncomplete}
+	h := NewHandler(Config{ReadBars: f.read})
+
+	// The payload is checked for size only, never printed.
+	rec := get(t, h, goodQuery+"&partial=false")
+	require.Equal(t, http.StatusUnprocessableEntity, rec.Code)
+	require.Greater(t, rec.Body.Len(), 64<<10, "the refusal is larger than the client's error-body limit")
+	require.Equal(t, "incomplete", decode[errorBody](t, rec).Error.Code)
+
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	res, err := barclient.Client{BaseURL: srv.URL}.Bars(context.Background(), barclient.Request{
+		Instrument: "EURUSD", Interval: "h1", From: utc(2024, 1, 1, 0), To: utc(2024, 2, 1, 0), Strict: true})
+
+	require.Error(t, err)
+	assert.ErrorIs(t, err, barclient.ErrIncomplete)
+	assert.Empty(t, res.Bars)
+	assert.Contains(t, err.Error(), "422")
+	assert.Less(t, len(err.Error()), 512, "the error never carries the payload")
+}
+
+// A no_data refusal comes from the real handler as 404, and is neither an
+// incomplete read nor a generic 404.
+func TestBarClient_NoDataIsErrNoDataThroughTheRealHandler(t *testing.T) {
+	f := &fake{err: fmt.Errorf("%w: EURUSD h1", service.ErrNoData)}
+	h := NewHandler(Config{ReadBars: f.read})
+	require.Contains(t, get(t, h, goodQuery).Body.String(), "EURUSD", "the server's message names the instrument")
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	res, err := barclient.Client{BaseURL: srv.URL}.Bars(context.Background(), barclient.Request{
+		Instrument: "EURUSD", Interval: "h1", From: utc(2024, 1, 1, 0), To: utc(2024, 2, 1, 0)})
+
+	require.Error(t, err)
+	assert.ErrorIs(t, err, barclient.ErrNoData)
+	assert.NotErrorIs(t, err, barclient.ErrIncomplete)
+	assert.Empty(t, res.Bars)
+	assert.Contains(t, err.Error(), "404")
+	assert.Contains(t, err.Error(), "no_data")
+	assert.NotContains(t, err.Error(), "EURUSD", "the server's message is never carried")
+}
+
+func TestBarClient_AGenericNotFoundIsNeitherNoDataNorIncomplete(t *testing.T) {
+	srv := httptest.NewServer(NewHandler(Config{ReadBars: (&fake{}).read}))
+	defer srv.Close()
+
+	// The real handler's not_found: a different endpoint under the same server.
+	hc := srv.Client()
+	hc.Transport = rewritePath{base: http.DefaultTransport, path: "/v1/marketdata/everything"}
+	_, err := barclient.Client{BaseURL: srv.URL, HTTP: hc}.Bars(context.Background(), barclient.Request{
+		Instrument: "EURUSD", Interval: "h1", From: utc(2024, 1, 1, 0), To: utc(2024, 2, 1, 0)})
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "404")
+	assert.NotErrorIs(t, err, barclient.ErrNoData)
+	assert.NotErrorIs(t, err, barclient.ErrIncomplete)
+}
+
+// rewritePath sends every request to a fixed path of the same server.
+type rewritePath struct {
+	base http.RoundTripper
+	path string
+}
+
+func (r rewritePath) RoundTrip(req *http.Request) (*http.Response, error) {
+	c := req.Clone(req.Context())
+	c.URL.Path = r.path
+	return r.base.RoundTrip(c)
 }
 
 func TestHandler_ANotFoundNamesBothEndpoints(t *testing.T) {
