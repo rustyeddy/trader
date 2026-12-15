@@ -1,0 +1,241 @@
+// Package barclient is a public transport client for Trader's market-data REST
+// API (docs/rest-api.md, GET /v1/marketdata/bars).
+//
+// It imports only the public models (marketdata, num) and the standard library: it
+// does not read Trader's files, call a provider or depend on the server, the store
+// or the service. Prices are decoded from exact decimal strings into num.Price and
+// every result passes marketdata.Series.Validate, so a caller never sees a partial
+// price series, a duplicate, a bar out of range, or a bar not yet available at the
+// requested as_of.
+//
+// Provenance is kept, not invented: the raw coverage and data blocks of every page
+// are returned as the server sent them (Result.Pages), along with the server's
+// data.version and data.snapshot_fingerprint when it reports them. Nothing is
+// hashed here, and a source that reports no version is not claimed to be pinned.
+package barclient
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/rustyeddy/trader/marketdata"
+	"github.com/rustyeddy/trader/num"
+)
+
+// Errors, classifiable with errors.Is.
+var (
+	// ErrNextCursor reports a saved page that is not the last: Decode cannot follow
+	// the cursor offline.
+	ErrNextCursor = errors.New("barclient: page has a next_cursor")
+	// ErrVersionChanged reports pages whose data.version or data.snapshot_fingerprint
+	// differ, or one of which reports it and another does not: the series was
+	// rebuilt between requests and the pages must not be joined.
+	ErrVersionChanged = errors.New("barclient: series version or snapshot changed between pages")
+	// ErrMismatch reports a response that does not describe what was asked for, or
+	// whose pages disagree: another series, range or as_of, or a bar outside the
+	// range or not yet available at as_of.
+	ErrMismatch = errors.New("barclient: response does not match the request")
+	// ErrIncomplete reports, for a strict request, a page whose coverage is missing
+	// or not complete.
+	ErrIncomplete = errors.New("barclient: coverage is incomplete")
+)
+
+// Page is the provenance of one response page, in the order served.
+type Page struct {
+	// Coverage and Data are the page's raw JSON blocks (nil when absent).
+	Coverage json.RawMessage
+	Data     json.RawMessage
+	// Complete is the page's coverage.complete; false when coverage is absent.
+	Complete bool
+	// Version and Fingerprint are data.version and data.snapshot_fingerprint,
+	// empty when not reported. ArchiveFingerprint is the envelope's top-level
+	// "fingerprint", a different thing, empty when absent.
+	Version, Fingerprint string
+	ArchiveFingerprint   string
+}
+
+// Result is a validated series with the provenance the server reported.
+type Result struct {
+	marketdata.Series
+	// From (inclusive) and To (exclusive) are the range the server answered.
+	From, To time.Time
+	// AsOf is the as_of the server reported; zero if none.
+	AsOf time.Time
+	// RetrievedAt is the envelope's retrieved_at (an archived envelope); zero if none.
+	RetrievedAt time.Time
+	// Version and Fingerprint are data.version and data.snapshot_fingerprint, equal
+	// on every page. Empty means the server did not report one.
+	Version, Fingerprint string
+	// ArchiveFingerprint is the envelope's top-level "fingerprint" (an archived
+	// envelope's own). It is not assumed to equal the snapshot fingerprint: it is
+	// kept separate and never substituted for it.
+	ArchiveFingerprint string
+	// Complete is true only when every page reported complete coverage.
+	Complete bool
+	// Pages holds each page's raw coverage and data, in order. Coverage describes
+	// the range once per page, so use Pages, not Coverage, for a multi-page read.
+	Pages []Page
+	// Coverage and Data are the raw blocks of the only page; they are nil for a
+	// result of several pages, which are in Pages.
+	Coverage, Data json.RawMessage
+}
+
+type wireOHLC struct {
+	Open, High, Low, Close string
+}
+
+type wireBar struct {
+	Time        time.Time `json:"time"`
+	AvailableAt time.Time `json:"available_at"`
+	Volume      int64     `json:"volume"`
+	Bid         *wireOHLC `json:"bid"`
+	Ask         *wireOHLC `json:"ask"`
+	Mid         *wireOHLC `json:"mid"`
+	Trade       *wireOHLC `json:"trade"`
+}
+
+type wireEnvelope struct {
+	Source      string          `json:"source"`
+	Instrument  string          `json:"instrument"`
+	Interval    string          `json:"interval"`
+	From        time.Time       `json:"from"`
+	To          time.Time       `json:"to"`
+	AsOf        time.Time       `json:"as_of"`
+	RetrievedAt time.Time       `json:"retrieved_at"`
+	Fingerprint string          `json:"fingerprint"`
+	Bars        []wireBar       `json:"bars"`
+	NextCursor  string          `json:"next_cursor"`
+	Coverage    json.RawMessage `json:"coverage"`
+	Data        json.RawMessage `json:"data"`
+}
+
+// Decode reads one saved response envelope that is the whole range (no
+// next_cursor). Unknown top-level fields, such as an archived envelope's own
+// metadata, are ignored; retrieved_at and a fingerprint are exposed when supplied.
+// The caller keeps src as the archive: Decode neither modifies nor aliases it. On
+// any error the Result is empty.
+func Decode(src []byte) (Result, error) {
+	res, cursor, err := decodePage(src)
+	if err != nil {
+		return Result{}, err
+	}
+	if cursor != "" {
+		return Result{}, ErrNextCursor
+	}
+	return res, nil
+}
+
+// decodePage validates one page and returns it with its next cursor.
+func decodePage(src []byte) (Result, string, error) {
+	var env wireEnvelope
+	if err := json.Unmarshal(src, &env); err != nil {
+		return Result{}, "", fmt.Errorf("barclient: decode: %w", err)
+	}
+	// bars must be present (an empty array is a range with no bars; a missing or
+	// null one is not a response), and the range must be given and valid even then.
+	if env.Bars == nil {
+		return Result{}, "", fmt.Errorf("%w: bars is missing or null", ErrMismatch)
+	}
+	if env.From.IsZero() || env.To.IsZero() || !env.To.After(env.From) {
+		return Result{}, "", fmt.Errorf("%w: from and to are missing or not a range", ErrMismatch)
+	}
+	s := marketdata.Series{Source: env.Source, Instrument: env.Instrument, Interval: env.Interval}
+	for i, wb := range env.Bars {
+		b, err := wb.bar(env.Instrument)
+		if err != nil {
+			return Result{}, "", fmt.Errorf("%w: bar %d: %w", marketdata.ErrInvalidBar, i, err)
+		}
+		// The one place a bar is checked against the envelope's range and as_of.
+		if b.Time.Before(env.From) || !b.Time.Before(env.To) {
+			return Result{}, "", fmt.Errorf("%w: bar %s is outside the range", ErrMismatch, b.Time.UTC().Format(time.RFC3339))
+		}
+		if !env.AsOf.IsZero() && b.AvailableAt.After(env.AsOf) {
+			return Result{}, "", fmt.Errorf("%w: bar %s is not available at as_of", ErrMismatch, b.Time.UTC().Format(time.RFC3339))
+		}
+		s.Bars = append(s.Bars, b)
+	}
+	if err := s.Validate(); err != nil {
+		return Result{}, "", err
+	}
+
+	var data struct {
+		Version     string `json:"version"`
+		Fingerprint string `json:"snapshot_fingerprint"`
+	}
+	if len(env.Data) > 0 && !bytes.Equal(env.Data, []byte("null")) {
+		if err := json.Unmarshal(env.Data, &data); err != nil {
+			return Result{}, "", fmt.Errorf("barclient: decode data: %w", err)
+		}
+	}
+	// The two fingerprints describe different things (the series snapshot, and the
+	// archived envelope) and are kept apart: neither stands in for the other.
+	p := Page{Coverage: clone(env.Coverage), Data: clone(env.Data), Version: data.Version,
+		Fingerprint: data.Fingerprint, ArchiveFingerprint: env.Fingerprint}
+	var cov struct {
+		Complete bool `json:"complete"`
+	}
+	if len(p.Coverage) > 0 {
+		if err := json.Unmarshal(p.Coverage, &cov); err != nil {
+			return Result{}, "", fmt.Errorf("barclient: decode coverage: %w", err)
+		}
+	}
+	p.Complete = cov.Complete
+
+	return Result{
+		Series: s, From: env.From, To: env.To, AsOf: env.AsOf, RetrievedAt: env.RetrievedAt,
+		Version: p.Version, Fingerprint: p.Fingerprint, ArchiveFingerprint: p.ArchiveFingerprint, Complete: p.Complete,
+		Pages: []Page{p}, Coverage: p.Coverage, Data: p.Data,
+	}, env.NextCursor, nil
+}
+
+func clone(b json.RawMessage) json.RawMessage {
+	if len(b) == 0 {
+		return nil
+	}
+	return append(json.RawMessage(nil), b...)
+}
+
+func (w wireBar) bar(instrument string) (marketdata.Bar, error) {
+	b := marketdata.Bar{Instrument: instrument, Time: w.Time, AvailableAt: w.AvailableAt, Volume: w.Volume}
+	var err error
+	for _, f := range []struct {
+		in  *wireOHLC
+		out *marketdata.OHLC
+	}{{w.Bid, &b.Bid}, {w.Ask, &b.Ask}, {w.Mid, &b.Mid}, {w.Trade, &b.Trade}} {
+		if f.in == nil {
+			continue
+		}
+		if *f.out, err = f.in.ohlc(); err != nil {
+			return marketdata.Bar{}, err
+		}
+	}
+	return b, nil // Series.Validate checks the bar once, with the series
+}
+
+// ohlc parses exact decimals. An OHLC object that is present must carry all four
+// prices, each positive: an omitted, empty or zero one is refused here, since a
+// zero OHLC would otherwise read as an absent basis beside another valid one.
+func (w wireOHLC) ohlc() (marketdata.OHLC, error) {
+	var o marketdata.OHLC
+	for _, f := range []struct {
+		name string
+		in   string
+		out  *num.Price
+	}{{"open", w.Open, &o.Open}, {"high", w.High, &o.High}, {"low", w.Low, &o.Low}, {"close", w.Close, &o.Close}} {
+		if f.in == "" {
+			return marketdata.OHLC{}, fmt.Errorf("%s price is omitted", f.name)
+		}
+		p, err := num.ParsePrice(f.in)
+		if err != nil {
+			return marketdata.OHLC{}, fmt.Errorf("price %q: %w", f.in, err)
+		}
+		if p.IsZero() {
+			return marketdata.OHLC{}, fmt.Errorf("%s price is zero", f.name)
+		}
+		*f.out = p
+	}
+	return o, nil
+}
