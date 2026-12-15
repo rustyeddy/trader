@@ -79,6 +79,7 @@ func envelope(bars []map[string]any, extra map[string]any) map[string]any {
 		"to":         "2024-05-21T00:00:00Z",
 		"bars":       bars,
 		"coverage": map[string]any{
+			"from":     "2024-05-20T00:00:00Z", // a first page: the window its coverage describes starts at from
 			"complete": true,
 			"summary":  map[string]any{"months": 1, "loaded": 1, "bad": 0, "missing": 0, "stale": 0},
 			"months":   []any{},

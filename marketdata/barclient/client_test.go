@@ -593,3 +593,32 @@ func TestBars_DoesNotFollowRedirectsOrEchoRemoteErrors(t *testing.T) {
 	assert.NotContains(t, err.Error(), "script")
 	assert.NotContains(t, err.Error(), "passwd")
 }
+
+// coverage.from is for a saved page; reading live follows every page and does not
+// need it. A server that sends it (the second page's starts later) and one from
+// before it existed (none at all) are both read in full.
+func TestBars_ReadsEveryPageWhetherOrNotCoverageSaysWhereItStarts(t *testing.T) {
+	withFrom := func(from any) map[string]any { return map[string]any{"coverage": coverageWith(from)} }
+	merge := func(a, b map[string]any) map[string]any {
+		for k, v := range b {
+			a[k] = v
+		}
+		return a
+	}
+	for name, covs := range map[string][2]any{
+		"markers, the second later": {"2024-05-20T00:00:00Z", "2024-05-20T01:00:00Z"},
+		"no markers":                {nil, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			page1 := mustJSON(t, envelope([]map[string]any{goodBar(t0)}, merge(withFrom(covs[0]), map[string]any{"next_cursor": "cur-1"})))
+			page2 := mustJSON(t, envelope([]map[string]any{goodBar(t0.Add(time.Hour))}, withFrom(covs[1])))
+			srv := newPagedServer(t, page1, page2)
+
+			res, err := barclient.Client{BaseURL: srv.URL, HTTP: srv.Client()}.Bars(context.Background(), baseRequest())
+
+			require.NoError(t, err)
+			assert.Len(t, res.Bars, 2)
+			assert.True(t, res.Complete)
+		})
+	}
+}

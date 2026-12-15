@@ -68,6 +68,12 @@ type missingTailJSON struct {
 }
 
 type coverageJSON struct {
+	// From is where the window this coverage describes starts: the response's from
+	// on the first page, later on a continuation page, whose coverage describes
+	// only what remains. A saved page is a whole export only if it has no
+	// next_cursor and its coverage from equals the response from. Absent from a
+	// response written before this field existed.
+	From *time.Time `json:"from,omitempty"`
 	// Complete is false when a month is bad, missing or stale or bars are missing
 	// that nothing explains, inside the series or after its last bar, over the range from this page on.
 	Complete bool        `json:"complete"`
@@ -176,6 +182,10 @@ func coverageOf(c service.BarsCoverage) coverageJSON {
 		Summary: summaryJSON{Months: c.Summary.Months, Loaded: c.Summary.Loaded, Bad: c.Summary.Bad, Missing: c.Summary.Missing,
 			Stale: c.Summary.Stale, GapsUnexplained: c.Summary.GapsUnexplained, GapsKnownHole: c.Summary.GapsKnownHole,
 			GapsKnownClosure: c.Summary.GapsKnownClosure, TailMissingBars: c.Summary.TailMissingBars}}
+	if !c.From.IsZero() {
+		from := c.From.UTC()
+		out.From = &from
+	}
 	if t := c.MissingTail; t != nil {
 		out.MissingTail = &missingTailJSON{LastBar: t.LastBar, Bars: t.Bars}
 	}

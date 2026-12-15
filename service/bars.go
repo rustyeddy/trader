@@ -78,6 +78,12 @@ type CoverageSummary struct {
 // BarsCoverage says how complete the data is, so a partial result can never pass for
 // a complete one.
 type BarsCoverage struct {
+	// From is where the window this coverage describes starts (UTC): the request's
+	// From on the first page, and later on a continuation page, which describes
+	// only what remains. A page is the first page of its range exactly when From
+	// equals the page's From, so a saved page can show whether it is the whole
+	// range or the tail of a longer read.
+	From time.Time
 	// Complete is true when no month is bad, missing or stale, no gap is
 	// unexplained and no expected bar is missing after the last observed one, over the range from the start of the page (the gap just before
 	// the page's first bar included) to the end of the range: the first page
@@ -257,7 +263,7 @@ func onlyMissingMonths(months []MonthStatus) bool {
 
 // coverageOf summarizes the whole load and lists what falls in the window [lo, end).
 func coverageOf(got mdservice.LoadResult, lo, end time.Time) BarsCoverage {
-	var c BarsCoverage
+	c := BarsCoverage{From: lo.UTC()}
 	c.Summary.Months = len(got.Months)
 	for _, m := range got.Months {
 		switch m.State {

@@ -12,6 +12,15 @@
 // are returned as the server sent them (Result.Pages), along with the server's
 // data.version and data.snapshot_fingerprint when it reports them. Nothing is
 // hashed here, and a source that reports no version is not claimed to be pinned.
+//
+// Client.Bars reads a live range and follows every page. Decode reads one saved
+// response and accepts it only if it is shown to be the whole requested range: no
+// next_cursor, and a coverage.from equal to the response's from, because a page's
+// coverage starts where the page does and the final page of a longer read looks
+// otherwise identical (ErrNotWholeRange). DecodeUnverified is the explicit opt-in
+// for an older export the caller independently knows is whole. Covering the whole
+// range is not the same as complete data: check Result.Complete, or make the
+// request strict.
 package barclient
 
 import (
@@ -29,6 +38,12 @@ var (
 	// ErrNextCursor reports a saved page that is not the last: Decode cannot follow
 	// the cursor offline.
 	ErrNextCursor = errors.New("barclient: page has a next_cursor")
+	// ErrNotWholeRange reports a saved envelope that Decode cannot show covers the
+	// whole requested range: a continuation page (its coverage starts after the
+	// range does), or an export whose coverage does not say where it starts. Use
+	// Client.Bars, which follows every page, or DecodeUnverified for an export you
+	// know is whole.
+	ErrNotWholeRange = errors.New("barclient: saved response is not shown to cover the whole range")
 	// ErrVersionChanged reports pages whose data.version or data.snapshot_fingerprint
 	// differ, or one of which reports it and another does not: the series was
 	// rebuilt between requests and the pages must not be joined.
@@ -53,6 +68,10 @@ type Page struct {
 	Data     json.RawMessage
 	// Complete is the page's coverage.complete; false when coverage is absent.
 	Complete bool
+	// CoverageFrom is the coverage's from: where the window the page's coverage
+	// describes starts. Zero when the coverage does not say (a response from before
+	// the field existed).
+	CoverageFrom time.Time
 	// Version and Fingerprint are data.version and data.snapshot_fingerprint,
 	// empty when not reported. ArchiveFingerprint is the envelope's top-level
 	// "fingerprint", a different thing, empty when absent.
@@ -114,17 +133,20 @@ type wireEnvelope struct {
 	Data        json.RawMessage `json:"data"`
 }
 
-// Decode reads one saved response envelope that is the whole range (no
-// next_cursor). Unknown top-level fields, such as an archived envelope's own
-// metadata, are ignored; retrieved_at and a fingerprint are exposed when supplied.
-// The caller keeps src as the archive: Decode neither modifies nor aliases it. On
-// any error the Result is empty.
+// Decode reads one saved response envelope and accepts it only if it is shown to
+// be the whole range: it has no next_cursor, and its coverage.from, where the
+// window its coverage describes starts, equals the envelope's from. The server
+// reports a page's coverage from where that page starts, so the final page of a
+// longer read, saved on its own, has a later coverage.from and is refused, as is
+// an export written before the field existed (it cannot be told apart). Both are
+// ErrNotWholeRange; a page with a next_cursor is ErrNextCursor. Nothing is
+// inferred from bar counts or calendars. Unknown top-level fields, such as an
+// archived envelope's own metadata, are ignored; retrieved_at and a fingerprint
+// are exposed when supplied.
 //
-// Decode accepts an envelope that the caller independently knows covers the full
-// range: it has no request to compare with and cannot tell. An envelope without a
-// next_cursor is accepted even if it is only the final page of a longer read, so
-// the earlier pages are not detected as missing. Use Client.Bars for a read whose
-// completeness must be checked.
+// Use Client.Bars for a live read: it follows every page and checks each one. For
+// an older export the caller independently knows covers the full range, use
+// DecodeUnverified.
 //
 // Two fingerprints are kept apart. Result.Fingerprint is the server's
 // data.snapshot_fingerprint, which identifies the series snapshot served.
@@ -132,6 +154,30 @@ type wireEnvelope struct {
 // written by whatever stored it. Neither is derived from or checked against the
 // other, and neither is computed here.
 func Decode(src []byte) (Result, error) {
+	res, err := DecodeUnverified(src)
+	if err != nil {
+		return Result{}, err
+	}
+	page := res.Pages[0]
+	switch {
+	case page.CoverageFrom.IsZero():
+		return Result{}, fmt.Errorf("%w: its coverage does not say where it starts (an export from before coverage.from); DecodeUnverified accepts it if you know it is whole", ErrNotWholeRange)
+	case page.CoverageFrom.After(res.From):
+		return Result{}, fmt.Errorf("%w: its coverage starts at %s, after the range start %s, so it continues an earlier page",
+			ErrNotWholeRange, page.CoverageFrom.UTC().Format(time.RFC3339Nano), res.From.UTC().Format(time.RFC3339Nano))
+	case !page.CoverageFrom.Equal(res.From):
+		return Result{}, fmt.Errorf("%w: its coverage starts at %s, before the range start %s, which is not a window this response was served for",
+			ErrNotWholeRange, page.CoverageFrom.UTC().Format(time.RFC3339Nano), res.From.UTC().Format(time.RFC3339Nano))
+	}
+	return res, nil
+}
+
+// DecodeUnverified is Decode without the whole-range check: it accepts an
+// envelope that the caller independently knows covers the full range, because it
+// cannot tell. An envelope without a next_cursor is accepted even if it is only
+// the final page of a longer read, so earlier pages are not detected as missing.
+// A page with a next_cursor is still ErrNextCursor.
+func DecodeUnverified(src []byte) (Result, error) {
 	res, cursor, err := decodePage(src)
 	if err != nil {
 		return Result{}, err
@@ -191,7 +237,8 @@ func decodePage(src []byte) (Result, string, error) {
 	p := Page{Coverage: clone(env.Coverage), Data: clone(env.Data), Version: data.Version,
 		Fingerprint: data.Fingerprint, ArchiveFingerprint: env.Fingerprint}
 	var cov struct {
-		Complete bool `json:"complete"`
+		Complete bool       `json:"complete"`
+		From     *time.Time `json:"from"`
 	}
 	if len(p.Coverage) > 0 {
 		if err := json.Unmarshal(p.Coverage, &cov); err != nil {
@@ -199,6 +246,9 @@ func decodePage(src []byte) (Result, string, error) {
 		}
 	}
 	p.Complete = cov.Complete
+	if cov.From != nil {
+		p.CoverageFrom = *cov.From
+	}
 
 	return Result{
 		Series: s, From: env.From, To: env.To, AsOf: env.AsOf, RetrievedAt: env.RetrievedAt,
