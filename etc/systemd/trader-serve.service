@@ -1,0 +1,20 @@
+# Runs `trader serve`: the read-only market data API on 127.0.0.1:8123.
+# Install as a user unit: copy this file to ~/.config/systemd/user/, then
+#   systemctl --user daemon-reload && systemctl --user enable --now trader-serve.service
+#   loginctl enable-linger "$USER"   # so it runs while you are logged out
+[Unit]
+Description=Trader: read-only market data API
+
+[Service]
+# root.env holds TRADER_DATA_ROOT=... (no secrets). The API only reads, so it gets
+# no provider credentials and no --manage-data. The strategy listener is off: run
+# backtests on a second server (see the user's guide).
+EnvironmentFile=%h/.config/trader/root.env
+ExecStart=%h/go/bin/trader serve --listen 127.0.0.1:8123 --strategy-listen "" --log-output stdout
+# serve shuts down cleanly on an interrupt, not on systemd's default SIGTERM.
+KillSignal=SIGINT
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

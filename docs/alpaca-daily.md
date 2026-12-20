@@ -129,7 +129,7 @@ months it cannot read (ADR-098, Consequences).
 ## Read
 
 ```sh
-curl -s 'http://127.0.0.1:8080/v1/marketdata/bars?source=alpaca&instrument=SPY&interval=d1&from=2024-03-01&to=2024-04-01'
+curl -s 'http://127.0.0.1:8123/v1/marketdata/bars?source=alpaca&instrument=SPY&interval=d1&from=2024-03-01&to=2024-04-01'
 ```
 
 ```sh

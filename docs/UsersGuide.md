@@ -486,8 +486,8 @@ final on Alpaca's free feed (04:15 New York) and the FX daily bar has closed.
 ### Serving the bars over HTTP
 
 ```sh
-trader serve                      # REST API on 127.0.0.1:8080
-curl -s 'http://127.0.0.1:8080/v1/marketdata/bars?instrument=EURUSD&interval=h1&from=2024-05-20&to=2024-05-21'
+trader serve                      # REST API on 127.0.0.1:8123
+curl -s 'http://127.0.0.1:8123/v1/marketdata/bars?instrument=EURUSD&interval=h1&from=2024-05-20&to=2024-05-21'
 ```
 
 `trader serve` exposes the canonical bars to other programs over `GET
@@ -500,6 +500,19 @@ environment, as `data refresh` does. Without it the API only reads. The nightly
 refresh runs from the systemd timer, not from the server. It listens on
 loopback only unless `TRADER_API_TOKEN` is set. The full contract, errors,
 authentication and an integration example are in [the REST API guide](rest-api.md).
+
+To keep the read-only API running, install it as a user service:
+
+```sh
+cp etc/systemd/trader-serve.service ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user enable --now trader-serve.service
+loginctl enable-linger "$USER"        # so it runs while you are logged out
+journalctl --user -u trader-serve     # its log
+```
+
+The service does not accept strategies. For a strategy backtest, run a second server
+beside it on another port: `trader serve --listen 127.0.0.1:8124`. After installing a new
+`trader`, restart the service: `systemctl --user restart trader-serve`.
 
 ### Summarizing the data root
 

@@ -209,7 +209,7 @@ binary:
 
 ```sh
 trader serve --data-root "$root"
-curl -s 'http://127.0.0.1:8080/v1/marketdata/bars?source=stooq&instrument=QQQ&interval=d1&from=2024-03-01&to=2024-04-01'
+curl -s 'http://127.0.0.1:8123/v1/marketdata/bars?source=stooq&instrument=QQQ&interval=d1&from=2024-03-01&to=2024-04-01'
 ```
 
 See [rest-api.md](rest-api.md#trade-price-data) for the `data` object. A strict read
