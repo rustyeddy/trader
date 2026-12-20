@@ -10,7 +10,7 @@ enrolled series' refresh ([below](#enrolled-series-and-refresh), ADR-101), or `t
 data download` and `build` by hand.
 
 ```sh
-trader serve                                  # listens on 127.0.0.1:8080
+trader serve                                  # listens on 127.0.0.1:8123
 trader serve --listen 127.0.0.1:9000 --data-root /srv/data
 ```
 
@@ -368,7 +368,7 @@ Every error is `{"error": {"code": "...", "message": "..."}}`, and `no_data` and
 
 ## Deployment and authentication
 
-The server is local-only by default: it listens on `127.0.0.1:8080`. Listening on any
+The server is local-only by default: it listens on `127.0.0.1:8123`. Listening on any
 other address is refused unless `TRADER_API_TOKEN` is set in the environment; then every
 request, including a 404, must carry `Authorization: Bearer <token>` (compared in
 constant time; the token is never logged or returned). There is no TLS: put the server
@@ -383,16 +383,16 @@ data refresh` does. Set the data root with `--data-root`, `TRADER_DATA_ROOT` or
 
 ```sh
 # one page
-curl -s 'http://127.0.0.1:8080/v1/marketdata/bars?instrument=EURUSD&interval=h1&from=2024-05-20&to=2024-05-21&limit=24'
+curl -s 'http://127.0.0.1:8123/v1/marketdata/bars?instrument=EURUSD&interval=h1&from=2024-05-20&to=2024-05-21&limit=24'
 
 # a replay as of a moment, strict
-curl -s 'http://127.0.0.1:8080/v1/marketdata/bars?instrument=EURUSD&interval=d1&from=2024-01-01&to=2024-07-01&as_of=2024-03-15T21:00:00Z&partial=false'
+curl -s 'http://127.0.0.1:8123/v1/marketdata/bars?instrument=EURUSD&interval=d1&from=2024-01-01&to=2024-07-01&as_of=2024-03-15T21:00:00Z&partial=false'
 
 # the corpus manifest
-curl -s 'http://127.0.0.1:8080/v1/marketdata/manifest'
+curl -s 'http://127.0.0.1:8123/v1/marketdata/manifest'
 
 # with a token
-curl -s -H "Authorization: Bearer $TRADER_API_TOKEN" 'http://api.example:8080/v1/marketdata/bars?...'
+curl -s -H "Authorization: Bearer $TRADER_API_TOKEN" 'http://api.example:8123/v1/marketdata/bars?...'
 ```
 
 ## Go client
@@ -401,7 +401,7 @@ curl -s -H "Authorization: Bearer $TRADER_API_TOKEN" 'http://api.example:8080/v1
 imports only `marketdata`, `num` and the standard library.
 
 ```go
-c := barclient.Client{BaseURL: "http://127.0.0.1:8080", Token: os.Getenv("TRADER_API_TOKEN")}
+c := barclient.Client{BaseURL: "http://127.0.0.1:8123", Token: os.Getenv("TRADER_API_TOKEN")}
 res, err := c.Bars(ctx, barclient.Request{Instrument: "EURUSD", Interval: "h1", From: from, To: to})
 ```
 

@@ -24,7 +24,7 @@ import (
 // OANDA token, never a flag or a file).
 const envAPIToken = "TRADER_API_TOKEN"
 
-const defaultListen = "127.0.0.1:8080"
+const defaultListen = "127.0.0.1:8123"
 
 type serveFlags struct {
 	config, dataRoot, resultsRoot string

@@ -202,6 +202,19 @@ func TestLoopback(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestServe_TheDefaultAddressIsLoopbackPort8123(t *testing.T) {
+	local, err := loopback(defaultListen)
+	require.NoError(t, err)
+	assert.True(t, local, "the default must not be reachable from the network")
+
+	unit, err := os.ReadFile(filepath.Join("..", "..", "etc", "systemd", "trader-serve.service"))
+	require.NoError(t, err)
+	assert.Equal(t, "127.0.0.1:8123", defaultListen)
+	assert.Contains(t, string(unit), `--listen `+defaultListen+` --strategy-listen ""`)
+	assert.Regexp(t, `(?m)^KillSignal=SIGINT$`, string(unit), "serve stops cleanly on an interrupt only")
+	assert.NotRegexp(t, `(?m)^ExecStart=.*--manage-data`, string(unit))
+}
+
 func TestServeCommand_IsTransportOnly(t *testing.T) {
 	const mod = "github.com/rustyeddy/trader"
 	allowed := map[string]bool{mod + "/service": true, mod + "/internal/store": true, mod + "/internal/logging": true, mod + "/rest": true, mod + "/strategy": true}
