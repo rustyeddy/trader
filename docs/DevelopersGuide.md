@@ -144,6 +144,12 @@ build:     raw partition --ReadSourcePartition--> marketdata.SourcePartition
   `Series.Validate`: every file is validated as it is read and months are read in
   order, so the series is already valid; a consumer that needs the guarantee
   (`runSeries`) validates it itself.
+- `marketdata.SpreadShifts` (next to `Bar.Validate`) reports lasting changes of the
+  quoted spread in ordered bars, as a pure function: it never changes, drops or
+  refuses a bar. `Audit` lists them per instrument (`SpreadShifts`, a warning that
+  does not affect `OK`) and `RunBacktest` adds them to `RunWarning`s (kind
+  `WarnSpreadShift`), from the range plus its warm-up. The rule and thresholds are in
+  the Users Guide, "Spread shifts".
 - `Bar.Instrument` names a bar. Readers set it from the file's key; it is never a
   column of a row.
 - Alpaca SIP daily bars (ADR-098, [alpaca-daily.md](alpaca-daily.md)):

@@ -1298,3 +1298,45 @@ func TestRunBacktest_AKnownProviderHoleAtTheRangesEndsIsAWarning(t *testing.T) {
 		})
 	}
 }
+
+// A run whose range holds a spread shift completes and warns in run.json and its
+// result; a range that starts after the shift, or has none, does not (#834).
+func TestRunBacktest_ASpreadShiftInTheRangeIsAWarningNotAFailure(t *testing.T) {
+	storetest.Root(t)
+	buildSpreadWeeks(t, "EURUSD", narrowing)
+	req := BacktestRequest{Instruments: []string{"EURUSD"}, Interval: "h1",
+		From: utc(2024, 2, 5, 0), To: utc(2024, 3, 1, 0), ResultsRoot: t.TempDir()}
+
+	res, err := RunBacktest(context.Background(), nil, req)
+
+	require.NoError(t, err)
+	assert.Equal(t, results.Completed, res.Status)
+	require.Len(t, res.Warnings, 1)
+	w := res.Warnings[0]
+	assert.Equal(t, "EURUSD", w.Instrument)
+	assert.Equal(t, WarnSpreadShift, w.Kind)
+	assert.Equal(t, narrowedFrom, w.Start)
+	assert.Less(t, w.Spread.Ratio, 0.2)
+	assert.Contains(t, w.String(), "EURUSD: spread narrowed from 2024-02-19T00:00:00Z")
+	warnings := readRunDir(t, res.Dir).rec["warnings"].([]any)
+	require.Len(t, warnings, 1)
+	assert.Equal(t, "spread_shift", warnings[0].(map[string]any)["kind"])
+	assert.NotContains(t, warnings[0], "end", "a shift has no end or bar count")
+	assert.NotContains(t, warnings[0], "bars")
+}
+
+func TestRunBacktest_ARangeAfterTheSpreadShiftOrWithoutOneHasNoWarning(t *testing.T) {
+	storetest.Root(t)
+	buildSpreadWeeks(t, "EURUSD", narrowing)
+	after := BacktestRequest{Instruments: []string{"EURUSD"}, Interval: "h1",
+		From: utc(2024, 2, 20, 0), To: utc(2024, 3, 1, 0), ResultsRoot: t.TempDir()}
+	before := BacktestRequest{Instruments: []string{"EURUSD"}, Interval: "h1",
+		From: utc(2024, 1, 15, 0), To: utc(2024, 2, 15, 0), ResultsRoot: t.TempDir()}
+
+	for name, req := range map[string]BacktestRequest{"after": after, "before": before} {
+		res, err := RunBacktest(context.Background(), nil, req)
+
+		require.NoError(t, err, name)
+		assert.Empty(t, res.Warnings, name)
+	}
+}

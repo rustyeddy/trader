@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"go/parser"
 	"go/token"
 	"os"
@@ -330,4 +331,18 @@ func TestDataAudit_OANDAReportsItsCoverage(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Contains(t, out, "  coverage: first bar 2024-01-02T00:00:00Z, last bar 2024-01-02T01:00:00Z\n  OK: 2 bars\n")
+}
+
+// A spread shift is a warning line in the text, and does not change the verdict (#834).
+func TestWriteAuditText_ASpreadShiftIsAWarningLineAndTheAuditStaysOK(t *testing.T) {
+	r := service.AuditReport{OK: true, Instruments: []service.InstrumentAudit{{
+		SeriesStatus: service.SeriesStatus{Instrument: "EURUSD", Bars: 10}, OK: true,
+		SpreadShifts: []service.SpreadShiftInfo{{Time: utc(2026, 12, 6, 23), Before: 0.000146, After: 0.00000909, Ratio: 0.0625}}}}}
+	var out strings.Builder
+
+	writeAuditText(func(f string, a ...any) { fmt.Fprintf(&out, f, a...) }, r)
+
+	assert.Contains(t, out.String(), "  warning: spread narrowed from 2026-12-06T23:00:00Z: median 0.000146 to 9.09e-06 of the price (x0.062)\n")
+	assert.Contains(t, out.String(), "  OK: 10 bars\n")
+	assert.True(t, strings.HasSuffix(out.String(), "audit: OK\n"))
 }

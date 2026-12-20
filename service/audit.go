@@ -100,6 +100,10 @@ type InstrumentAudit struct {
 	// MissingTail is the bars expected after the last observed one; absent when
 	// there are none. It fails the audit unless AllowMissing.
 	MissingTail *MissingTail `json:"missing_tail,omitempty"`
+	// SpreadShifts are the lasting changes of the quoted spread in the range
+	// (marketdata.SpreadShifts). They are a warning: they never fail the audit.
+	// Absent when there are none, and not judged for a trade-price series.
+	SpreadShifts []SpreadShiftInfo `json:"spread_shifts,omitempty"`
 	// OK is true when nothing about this instrument fails the audit.
 	OK bool `json:"ok"`
 }
@@ -159,7 +163,8 @@ type AuditReport struct {
 //     so the cross-check is skipped and the report says so (RawSkipped); its
 //     duplicate dates and other rejected rows are the bad records of its months.
 //
-// It reuses those rules and defines none of its own. A report is always returned
+// It also reports the spread shifts in the range (SpreadShifts), as a warning
+// that never fails it. It reuses those rules and defines none of its own. A report is always returned
 // with ErrAuditFailed when the data is not sound; a request that cannot run, or
 // cancellation, returns the error alone. Nothing is written. log may be nil.
 func Audit(ctx context.Context, log *slog.Logger, req AuditRequest) (AuditReport, error) {
@@ -212,6 +217,9 @@ func Audit(ctx context.Context, log *slog.Logger, req AuditRequest) (AuditReport
 			if ia.MissingTail = tail; tail != nil && !req.AllowMissing {
 				ia.OK = false
 			}
+		}
+		if !req.observedOnly && r.Err == nil {
+			ia.SpreadShifts = spreadShiftInfos(r.Series.Bars, time.Time{}, time.Time{})
 		}
 		if source == SourceOANDA {
 			if err := crossCheck(ctx, log, req, r, &ia, &report.Summary); err != nil {

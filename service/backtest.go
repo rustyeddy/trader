@@ -81,7 +81,7 @@ type BacktestRun struct {
 	// quote data (OANDA) and for a run whose bars did not load.
 	Data []RunData
 	// Warnings are run.json's warnings (RunWarning): the known provider holes in
-	// the range that the run was replayed across.
+	// the range that the run was replayed across, and the spread shifts in it.
 	Warnings []RunWarning
 }
 
@@ -89,18 +89,62 @@ type BacktestRun struct {
 // of bars inside the range that is on the reviewed list of known provider holes
 // (GapKnownHole), bars the provider does not have, so the replay went from the bar
 // before them to the bar after (#822). An unexplained gap is never a warning: it
-// fails the load unless missing data is allowed.
+// fails the load unless missing data is allowed. The other kind is
+// WarnSpreadShift: a lasting change of the quoted spread inside the range, so a
+// run's costs are not the same before and after it (#834).
 type RunWarning struct {
 	Instrument string  `json:"instrument"`
 	Kind       GapKind `json:"kind"`
 	// Start is when the first missing bar would open and End when the bar after the
-	// last one opens, [Start, End), UTC; Bars counts the missing bars.
-	Start time.Time `json:"start"`
-	End   time.Time `json:"end"`
-	Bars  int       `json:"bars"`
+	// last one opens, [Start, End), UTC; Bars counts the missing bars. For a spread
+	// shift Start is when it began, End and Bars are absent and Spread says what
+	// changed.
+	Start  time.Time        `json:"start"`
+	End    time.Time        `json:"end,omitzero"`
+	Bars   int              `json:"bars,omitempty"`
+	Spread *SpreadShiftInfo `json:"spread,omitempty"`
+}
+
+// WarnSpreadShift is the RunWarning kind of a spread shift (see
+// marketdata.SpreadShifts). It is not a gap kind; it shares the field.
+const WarnSpreadShift GapKind = "spread_shift"
+
+// SpreadShiftInfo is one spread shift, as a report or run.json shows it: the
+// median spread, as a fraction of the price, before and after (the rule is in
+// marketdata.SpreadShifts), and After / Before.
+type SpreadShiftInfo struct {
+	Time   time.Time `json:"time"`
+	Before float64   `json:"before"`
+	After  float64   `json:"after"`
+	Ratio  float64   `json:"ratio"`
+}
+
+// spreadShiftInfos is the spread shifts of bars, in order, from the first at or
+// after from and before to: a shift outside the range of a run is not the run's.
+// A zero from or to leaves that end open.
+func spreadShiftInfos(bars []marketdata.Bar, from, to time.Time) []SpreadShiftInfo {
+	var out []SpreadShiftInfo
+	for _, sh := range marketdata.SpreadShifts(bars) {
+		if sh.Time.Before(from) || (!to.IsZero() && !sh.Time.Before(to)) {
+			continue
+		}
+		out = append(out, SpreadShiftInfo{Time: sh.Time.UTC(), Before: sh.Before, After: sh.After, Ratio: sh.Ratio})
+	}
+	return out
+}
+
+func (i SpreadShiftInfo) String() string {
+	dir := "widened"
+	if i.Ratio < 1 {
+		dir = "narrowed"
+	}
+	return fmt.Sprintf("spread %s from %s: median %.3g to %.3g of the price (x%.2g)", dir, i.Time.UTC().Format(time.RFC3339), i.Before, i.After, i.Ratio)
 }
 
 func (w RunWarning) String() string {
+	if w.Spread != nil {
+		return w.Instrument + ": " + w.Spread.String()
+	}
 	return fmt.Sprintf("%s: %s, %d bars missing from %s to %s", w.Instrument, w.Kind, w.Bars,
 		w.Start.UTC().Format(time.RFC3339), w.End.UTC().Format(time.RFC3339))
 }
@@ -371,6 +415,15 @@ func runBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest, sou
 			s.Bars = append(append(make([]marketdata.Bar, 0, len(w)+len(s.Bars)), w...), s.Bars...)
 		}
 		series = append(series, s)
+		// The warm-up is the history a shift in the range's first days is judged
+		// against; a range that starts after a shift cannot show it.
+		for _, sh := range spreadShiftInfos(s.Bars, req.From, req.To) {
+			w := RunWarning{Instrument: r.Instrument, Kind: WarnSpreadShift, Start: sh.Time, Spread: &sh}
+			warnings = append(warnings, w)
+			if log != nil {
+				log.Warn("spread shift in the range", "warning", w.String())
+			}
+		}
 	}
 	res, err := trader.RunSeriesWith(ctx, trader.RunOptions{Journal: journal, Account: account, Remote: req.Remote,
 		ResearchOnly: req.ResearchOnly}, what, req.From, series...)

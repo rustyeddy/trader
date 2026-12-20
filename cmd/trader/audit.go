@@ -176,6 +176,9 @@ func writeAuditText(say func(string, ...any), r service.AuditReport) {
 		if ia.LoadError != "" {
 			say("  not loadable: %s\n", ia.LoadError)
 		}
+		for _, sh := range ia.SpreadShifts {
+			say("  warning: %s\n", sh)
+		}
 		say("  %s: %d bars\n", okText(ia.OK), ia.Bars)
 	}
 	s := r.Summary
