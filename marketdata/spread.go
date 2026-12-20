@@ -12,8 +12,8 @@ import (
 // refuse, drop or change a bar (ADR-090): SpreadShifts only reports.
 //
 // The rule is deliberately plain. The spread of a bar is its close ask minus its
-// close bid, as a fraction of its close mid, so a change of price level is not one. The bars with both sides, in order, are cut into blocks of
-// consecutive bars (a day of bars for an intraday series, a week of sessions for a
+// close bid, as a fraction of its close mid, so a change of price level is not one.
+// The bars with both sides, in order, are cut into blocks of consecutive bars (a day of bars for an intraday series, a week of sessions for a
 // daily one) and each block is summarized by the median of its spreads, which
 // ignores the few very wide bars (the rollover and the Sunday open) that a day
 // holds, and which repeats from one day to the next because every block holds
@@ -24,7 +24,7 @@ import (
 // is reported once, and the next change is judged against the new normal.
 const (
 	// SpreadShiftFactor is how many times wider or narrower than the baseline a
-	// block median must be: a block counts only at 2x or more, or at 0.5x or less.
+	// block median must be: a block counts only at 3x or more, or at a third or less.
 	// The ordinary range of weekly spread medians of the majors in 2007-2025 is far
 	// inside it; the 2026 shift was a factor of 10 to 30. Counted on real
 	// OANDA h1 history from 2007, a factor of 3 for five days raises no false alarm
@@ -55,6 +55,7 @@ type SpreadShift struct {
 	// the blocks that shifted, as a fraction of the price (the close ask minus bid over the mid).
 	Before, After float64
 	// Ratio is After / Before: below 1 for a narrower spread, above 1 for a wider.
+	// A Before under spreadFloor counts as spreadFloor, so it is never infinite.
 	Ratio float64
 }
 

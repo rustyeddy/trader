@@ -111,7 +111,7 @@ const WarnSpreadShift GapKind = "spread_shift"
 
 // SpreadShiftInfo is one spread shift, as a report or run.json shows it: the
 // median spread, as a fraction of the price, before and after (the rule is in
-// marketdata.SpreadShifts), and After / Before.
+// marketdata.SpreadShifts), and their ratio (see marketdata.SpreadShift).
 type SpreadShiftInfo struct {
 	Time   time.Time `json:"time"`
 	Before float64   `json:"before"`

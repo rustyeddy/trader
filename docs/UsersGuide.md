@@ -1419,8 +1419,9 @@ a backtest on canonical bars is not available yet.
 
 ## Spread shifts
 
-OANDA served EURUSD h1 bars whose bid-ask spread fell from about 1.65 to 0.05 pips
-from 2026-12-06 23:00 UTC (#834). Trader keeps such bars as served (ADR-090) and
+OANDA narrowed the spreads it serves on all 26 pairs held here in two steps (#834):
+CADCHF, CADJPY, EURAUD and GBPNZD from 2026-11-15, the others from 2026-12-06 23:00
+UTC. EURUSD h1 fell from about 1.6 pips to nearly zero. Trader keeps such bars as served (ADR-090) and
 warns: a run's costs come from bid and ask, so the cost of a run that spans a shift
 is not one cost.
 
@@ -1437,14 +1438,14 @@ before). The baseline then restarts from them, so one lasting shift is reported
 once. Bars with only a trade price are skipped, and a range with too little history
 says nothing.
 
-Counted on the real OANDA history (read only) of EURUSD, GBPUSD, AUDUSD, USDCAD and
-GBPNZD, h1 and d1, from 2005: at h1 the rule reports the 2026-12-06 narrowing on the
-four majors that changed (the 23:00 bar on EURUSD, GBPUSD and USDCAD; AUDUSD from
-2026-12-07 02:00) and nothing on GBPNZD, which did not change, and nothing else in
-the whole history: 0 false alarms in 2007-2025 across the five pairs, including 2008,
-the 2016 sterling crash and 2020. USDCHF and EURCHF show the SNB's 2015-01-15 widening
-(a factor of 7 to 8), a real change, as does d1 AUDUSD in September 2008 (a factor of
-4.6). Weaker settings were tried: at a factor of 2 for three blocks the crises of
+On all 26 pairs from 2007 to 2026-12-18, h1 bars give 17 warnings: the SNB's removal
+of the franc floor on 2015-01-15 (six CHF pairs, 3 to 8 times wider) and the 2026
+narrowing (11 pairs). The 2026 change was less than a factor of 3 on the other 15,
+so they give none. The crises of 2008 and 2020 and the 2016 sterling crash give none.
+d1 bars give six: AUDUSD and AUDNZD widening in October 2008, and EURJPY, USDJPY,
+NZDUSD and NZDJPY narrowing in early 2021, when their spread at the daily close fell
+to about a fifth. d1 is judged at the rollover, so its spreads are wider than h1's.
+Weaker settings were tried: at a factor of 2 for three blocks the crises of
 2008 and 2020 and dozens of d1 episodes are reported.
 
 Where it is shown: `trader data audit` prints `warning: spread narrowed from ...` per
