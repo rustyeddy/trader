@@ -289,6 +289,9 @@ list, since Stooq is a historical source that is never downloaded again.
 `status` does not judge the ends of the range. `audit` and the REST bars coverage also
 count the bars missing after the last one (see [Auditing a range](#auditing-a-range)).
 
+`audit` also warns when the quoted spread changes lastingly (see
+[Spread shifts](#spread-shifts)); that never fails it.
+
 By default the command fails if any month is stale, missing or bad, or if the series
 has an unexplained gap. `--allow-bad` accepts months with bad records (their good
 bars load, and the month is still reported as bad); `--allow-missing` accepts a month
@@ -1249,7 +1252,10 @@ missing). Three files are enough to read a run:
   range: `instrument`, `kind`, `start`, `end` (exclusive) and `bars`. A known hole
   is not counted as a missing bar after the last one, so a strict read of a range
   that ends on one is complete. Each is also logged as a warning on stderr. An unexplained gap still
-  fails the run unless missing data is allowed.
+  fails the run unless missing data is allowed. A range that holds a
+  [spread shift](#spread-shifts) has a warning of `kind` `spread_shift`: `start` is
+  when it began and `spread` holds the median spread `before` and `after` and their
+  `ratio`; it has no `end` or `bars`.
 - `events.jsonl`: one JSON line for every order transition, in the order it
   happened: `requested` (what was asked: instrument, action, direction, type, price,
   stop, target), `sized` (the account's size; for a market open whose `price` differs
@@ -1410,3 +1416,49 @@ directory): a reversal exit, three stop cases (wick, cross, gap), a reversal and
 short stop. Each prints its bar count, orders and result. Scenario bars are
 synthetic design data with a single price series, treated as the mid price. Running
 a backtest on canonical bars is not available yet.
+
+## Spread shifts
+
+OANDA narrowed the spreads it serves on all 26 pairs held here in two steps (#834):
+CADCHF, CADJPY, EURAUD and GBPNZD from 2026-11-15, the others from 2026-12-06 23:00
+UTC. EURUSD h1 fell from about 1.6 pips to nearly zero. Trader keeps such bars as served (ADR-090) and
+warns: a run's costs come from bid and ask, so the cost of a run that spans a shift
+is not one cost.
+
+A *spread shift* is a lasting change of the median spread, found by one rule
+(`marketdata.SpreadShifts`). The spread of a bar is its close ask less its close
+bid, as a fraction of its mid, so a change of price level is not a shift. The bars
+with both sides are cut into blocks of consecutive bars (24 for h1, 5 for d1) and a
+block is its median spread, which ignores the few very wide bars (the rollover, the
+Sunday open) and repeats day to day. A block is compared with the baseline, the
+median of the block medians before it (the last 10 blocks, at least 5). Five blocks
+in a row at least three times wider, or at most a third as wide, are a shift,
+reported at the bar it began (the first bar of the change, refined within the block
+before). The baseline then restarts from them, so one lasting shift is reported
+once. Bars with only a trade price are skipped, and a range with too little history
+says nothing.
+
+On all 26 pairs from 2007 to 2026-12-18, h1 bars give 17 warnings: the SNB's removal
+of the franc floor on 2015-01-15 (six CHF pairs, 3 to 8 times wider) and the 2026
+narrowing (11 pairs). The 2026 change was less than a factor of 3 on the other 15,
+so they give none. The crises of 2008 and 2020 and the 2016 sterling crash give none.
+d1 bars give six: AUDUSD and AUDNZD widening in October 2008, and EURJPY, USDJPY,
+NZDUSD and NZDJPY narrowing in early 2021, when their spread at the daily close fell
+to about a fifth. d1 is judged at the rollover, so its spreads are wider than h1's.
+Weaker settings were tried: at a factor of 2 for three blocks the crises of
+2008 and 2020 and dozens of d1 episodes are reported.
+
+Where it is shown: `trader data audit` prints `warning: spread narrowed from ...` per
+instrument and, in `--format json`, an instrument's `spread_shifts` (absent when
+there are none); it never changes the verdict or the exit code, so the refresh and
+`investor data check` are unaffected. The manifest has no such field. A backtest
+adds a `spread_shift` entry to `warnings` for each shift inside its range, judged on
+the range and the month of warm-up before it.
+
+Limits: a shift is seen only when it is followed by five blocks, so about a week at
+h1 and five weeks at d1, and a d1 series needs about ten weeks of history. A backtest
+whose range starts after a shift, with less than five days of warm-up before it, or
+a d1 backtest (its warm-up of about 20 sessions is too short), cannot see it from its
+own bars; read `trader data audit` of the data for that. A shift of less than a
+factor of 3 is not reported. Whether affected bars need a cost assumption is a
+separate decision.

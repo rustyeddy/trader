@@ -364,3 +364,39 @@ func TestAudit_AStooqSessionOnTheKnownHolesListIsAKnownHoleNotAFailure(t *testin
 	assert.Equal(t, 0, got.Summary.GapsUnexplained)
 	assert.Equal(t, 1, got.Summary.GapsKnownHole)
 }
+
+// A lasting change of the spread is a warning of the audit, not a failure (#834).
+func TestAudit_ASpreadShiftIsAWarningAndTheAuditStillPasses(t *testing.T) {
+	storetest.Root(t)
+	buildSpreadWeeks(t, "EURUSD", narrowing)
+	req := auditReq("EURUSD")
+	req.To = utc(2024, 3, 1, 0)
+
+	got, err := Audit(context.Background(), nil, req)
+
+	require.NoError(t, err)
+	assert.True(t, got.OK)
+	assert.True(t, got.Instruments[0].OK)
+	require.Len(t, got.Instruments[0].SpreadShifts, 1)
+	sh := got.Instruments[0].SpreadShifts[0]
+	assert.Equal(t, narrowedFrom, sh.Time)
+	assert.Less(t, sh.Ratio, 0.2)
+	data, err := json.Marshal(got.Instruments[0])
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"spread_shifts":[{"time":"2024-02-19T00:00:00Z"`)
+}
+
+func TestAudit_SteadySpreadsHaveNoSpreadShifts(t *testing.T) {
+	storetest.Root(t)
+	buildSpreadWeeks(t, "EURUSD", func(at time.Time) int64 { return narrowing(narrowedFrom.Add(-time.Hour)) })
+	req := auditReq("EURUSD")
+	req.To = utc(2024, 3, 1, 0)
+
+	got, err := Audit(context.Background(), nil, req)
+
+	require.NoError(t, err)
+	assert.Empty(t, got.Instruments[0].SpreadShifts)
+	data, err := json.Marshal(got.Instruments[0])
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), "spread_shifts", "the report is unchanged when there is none")
+}

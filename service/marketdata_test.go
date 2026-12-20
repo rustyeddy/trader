@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"go/parser"
 	"go/token"
 	"os"
@@ -693,4 +694,42 @@ func TestDefaultSource(t *testing.T) {
 		require.NoError(t, err, tc.instruments)
 		assert.Equal(t, tc.want, got, tc.instruments)
 	}
+}
+
+// buildSpreadWeeks writes and builds EURUSD h1 canonical bars from 2024-01-01
+// (a Monday) to 2024-03-01 with the weekend closed (Friday 22:00 to Sunday 22:00
+// UTC), whose close spread is spread(t) in units of 0.00001.
+func buildSpreadWeeks(t *testing.T, symbol string, spread func(time.Time) int64) {
+	t.Helper()
+	byMonth := map[time.Month][]oanda.Record{}
+	for at := utc(2024, 1, 1, 0); at.Before(utc(2024, 3, 1, 0)); at = at.Add(time.Hour) {
+		if wd := at.Weekday(); wd == time.Saturday || (wd == time.Friday && at.Hour() >= 22) || (wd == time.Sunday && at.Hour() < 22) {
+			continue
+		}
+		r := rec(at, true)
+		ask := 110050 + spread(at)
+		r.AskClose = num.MustParsePrice(fmt.Sprintf("%d.%05d", ask/100000, ask%100000))
+		r.AskHigh = num.MustParsePrice("1.10200") // above any close
+		byMonth[at.Month()] = append(byMonth[at.Month()], r)
+	}
+	for m, recs := range byMonth {
+		putRaw(t, symbol, 2024, m, recs...)
+	}
+	require.NoError(t, BuildCanonical(context.Background(), nil, janToMar(symbol), nil))
+}
+
+// narrowedFrom is when the spread of the fixtures narrows: a Monday midnight, so the rollover bars before it are not mixed with it.
+var narrowedFrom = utc(2024, 2, 19, 0)
+
+// narrowing is a spread that varies by hour, wide at the rollover, and falls to a
+// tenth at narrowedFrom.
+func narrowing(at time.Time) int64 {
+	s := int64(16)
+	if at.Hour() >= 21 {
+		s = 80
+	}
+	if !at.Before(narrowedFrom) {
+		s /= 10
+	}
+	return s
 }
