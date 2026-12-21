@@ -58,7 +58,9 @@ cmd/trader  ->  service  ->  marketdata/service  ->  marketdata/internal/canonic
   `Value`, with no common interface. Trader's EMAX, its scanner and ATR study, and
   the `examples/emax` worker all use them, so there is one EMA. They import only the
   standard library and `num` (ATR keeps its true ranges as exact prices); a test
-  enforces it.
+  enforces it. `NewATR` is the simple average of the last N true ranges and
+  `NewWilderATR` is Wilder's recursive one; they share a first value and generally
+  differ after it.
 
 Each boundary has an architecture test that fails when it is crossed; when you add
 a boundary, add its test and prove it fails (see AGENTS.md).
