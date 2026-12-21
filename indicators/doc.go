@@ -1,6 +1,6 @@
 // Package indicators is Trader's streaming indicators: EMA, SMA, ATR,
-// WilderATR, ADX, RSI, RollingStdDev and ZScore, concrete types with no common
-// interface. Trader's own strategies, its scanners and studies, and external
+// WilderATR, ADX, RSI, RollingStdDev, ZScore and Efficiency, concrete types with no
+// common interface. Trader's own strategies, its scanners and studies, and external
 // strategies (examples/emax) all use these, so they all compute the same numbers.
 //
 // Each is built with NewX(period) and advanced one sample at a time with Update;
@@ -24,6 +24,10 @@
 // SMA, RollingStdDev (population) and ZScore share one rolling window that
 // includes the sample just supplied; ZScore has no value when the window has zero
 // variance.
+//
+// Efficiency is how straight the path of the last Period changes in close was, on
+// log prices (NewLogEfficiency) or raw ones (NewPriceEfficiency); it has no value
+// when the closes in its window are all the same.
 //
 // The package knows nothing of strategies, brokers, accounts or services, and a
 // test keeps it so. It is not a framework: there is no registry or factory, and a
