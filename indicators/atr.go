@@ -38,6 +38,8 @@ func above(a, b num.Price) num.Price {
 // Each true range needs the previous bar's close, so the first Update only
 // establishes it. Ready becomes true on the (Period+1)-th Update.
 //
+// WilderATR is the recursively smoothed average.
+//
 // The zero value is not usable; construct an ATR with NewATR.
 type ATR struct {
 	ranges []num.Price // the last Period true ranges, as a ring
