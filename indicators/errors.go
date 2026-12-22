@@ -2,7 +2,7 @@ package indicators
 
 import "errors"
 
-// ErrInvalidPeriod marks a constructor call whose period is not positive (or, for ATR, too large).
+// ErrInvalidPeriod marks a constructor call whose period is not positive (or, for ATR and Efficiency, too large).
 var ErrInvalidPeriod = errors.New("indicators: period must be positive")
 
 // ErrNonFiniteSample marks an Update call whose sample is NaN or

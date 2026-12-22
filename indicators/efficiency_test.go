@@ -51,12 +51,13 @@ func requireNoRatio(t *testing.T, e *Efficiency) {
 
 func TestNewEfficiency_RejectsAnInvalidPeriod(t *testing.T) {
 	for name, build := range map[string]func(int) (*Efficiency, error){"log": NewLogEfficiency, "price": NewPriceEfficiency} {
-		for _, p := range []int{0, -1} {
+		for _, p := range []int{0, -1, 1_000_001, math.MaxInt - 1, math.MaxInt} {
 			e, err := build(p)
 			assert.ErrorIs(t, err, ErrInvalidPeriod, "%s period %d", name, p)
 			assert.Nil(t, e)
 		}
 		assert.Equal(t, 20, newEff(t, build, 20).Period())
+		assert.Equal(t, 1_000_000, newEff(t, build, 1_000_000).Period())
 	}
 }
 
@@ -163,6 +164,18 @@ func TestEfficiency_RawClosesMayBeZeroOrNegative(t *testing.T) {
 func TestEfficiency_AnOverflowingPathHasNoRatio(t *testing.T) {
 	requireNoRatio(t, newEff(t, NewPriceEfficiency, 2, math.MaxFloat64, -math.MaxFloat64, math.MaxFloat64))
 	requireRatios(t, newEff(t, NewLogEfficiency, 2, math.SmallestNonzeroFloat64, 1, math.MaxFloat64), 1, 1e-14)
+}
+
+// math.Log on amd64 gives every subnormal the same value, which would flatten these.
+func TestEfficiency_LogOfSubnormalCloses(t *testing.T) {
+	const x = math.SmallestNonzeroFloat64
+	requireRatios(t, newEff(t, NewLogEfficiency, 2, x, 4*x, 2*x), 1.0/3, 1e-12)
+
+	// Across the boundary with the normal numbers: down 1, up 3, in units of ln 2.
+	const normal = 0x1p-1022
+	e := newEff(t, NewLogEfficiency, 2, normal, normal/2, normal*4)
+	assert.InDelta(t, 2*math.Ln2, e.Net(), 1e-12)
+	assert.InDelta(t, 4*math.Ln2, e.Path(), 1e-12)
 }
 
 // walk is n price-like closes with 3 decimals near 150, moving 1 to 200 points, with a

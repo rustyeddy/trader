@@ -2,6 +2,10 @@ package indicators
 
 import "math"
 
+// maxEfficiencyPeriod bounds the window's memory, and keeps Period+1 from
+// overflowing.
+const maxEfficiencyPeriod = 1_000_000
+
 // Efficiency is a streaming directional efficiency over the last Period changes in
 // close: how straight the path was, not where the price goes next. With x the
 // transformed close,
@@ -49,20 +53,21 @@ type Efficiency struct {
 }
 
 // NewLogEfficiency returns an Efficiency of the given period on the natural log of
-// the close. period must be positive; NewLogEfficiency returns ErrInvalidPeriod
-// otherwise.
+// the close. period must be positive and at most 1,000,000; NewLogEfficiency returns
+// ErrInvalidPeriod otherwise.
 func NewLogEfficiency(period int) (*Efficiency, error) {
 	return newEfficiency(period, true)
 }
 
 // NewPriceEfficiency returns an Efficiency of the given period on the close itself.
-// period must be positive; NewPriceEfficiency returns ErrInvalidPeriod otherwise.
+// period must be positive and at most 1,000,000; NewPriceEfficiency returns
+// ErrInvalidPeriod otherwise.
 func NewPriceEfficiency(period int) (*Efficiency, error) {
 	return newEfficiency(period, false)
 }
 
 func newEfficiency(period int, log bool) (*Efficiency, error) {
-	if period <= 0 {
+	if period <= 0 || period > maxEfficiencyPeriod {
 		return nil, ErrInvalidPeriod
 	}
 	return &Efficiency{log: log, x: make([]float64, period+1)}, nil
@@ -85,7 +90,7 @@ func (e *Efficiency) Update(close float64) error {
 		if close <= 0 {
 			return ErrNonPositiveSample
 		}
-		close = math.Log(close)
+		close = logOf(close)
 	}
 	e.x[e.next] = close
 	e.next++
@@ -93,6 +98,16 @@ func (e *Efficiency) Update(close float64) error {
 		e.next, e.filled = 0, true
 	}
 	return nil
+}
+
+// logOf is the natural log of a positive x. math.Log gives every subnormal the same
+// value on some platforms, so one is scaled into the normal range first.
+func logOf(x float64) float64 {
+	const minNormal = 0x1p-1022
+	if x < minNormal {
+		return math.Log(x*0x1p52) - 52*math.Ln2
+	}
+	return math.Log(x)
 }
 
 // Ready reports whether e has accepted Period+1 closes. A ready Efficiency still has
