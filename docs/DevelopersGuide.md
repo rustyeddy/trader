@@ -60,7 +60,8 @@ cmd/trader  ->  service  ->  marketdata/service  ->  marketdata/internal/canonic
   standard library and `num` (ATR keeps its true ranges as exact prices); a test
   enforces it. `NewATR` is the simple average of the last N true ranges and
   `NewWilderATR` is Wilder's recursive one; they share a first value and generally
-  differ after it.
+  differ after it. `NewLogEfficiency` and `NewPriceEfficiency` measure how straight
+  a path of closes was, on log and raw prices; their values are not interchangeable.
 
 Each boundary has an architecture test that fails when it is crossed; when you add
 a boundary, add its test and prove it fails (see AGENTS.md).
