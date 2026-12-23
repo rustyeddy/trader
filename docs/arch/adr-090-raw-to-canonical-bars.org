@@ -793,9 +793,10 @@ suspect bar is held while the input is read (a few hundred over the whole archiv
 Each reason is judged from what the bar has. =few_quotes= is judged from =Volume= for every
 regular-session bar; =flat_bid_ask= and =repeated_bid_ask= only when both a bid and an ask
 are present. A bar without both is counted in =unjudged= and breaks a repeat comparison, so
-a report with =unjudged= above zero is incomplete, not clean; it is not an error and loses
-nothing else. =Suspects= needs a series known to hold OANDA quotes: it cannot tell, and for
-a trade-price series =Volume= is shares. It refuses a bar that carries a trade price
+with =unjudged= above zero the price evidence is partial. That is not an error, a coverage
+state or a verdict, and loses nothing else; such a bar can still be flagged =few_quotes=.
+=Suspects= needs a series known to hold OANDA quotes: it cannot tell, and for a trade-price
+series =Volume= is shares. It refuses a regular-session bar that carries a trade price
 (=ErrInvalidRequest=); choosing the OANDA source is the caller's, the audit's, job.
 
 *Scope.* OANDA quote series, h1 and d1. Not trade-price series (no bid, ask or quote count),
@@ -833,13 +834,15 @@ concentrate at the rollover, and such a bar is still labelled =regular=.
 *Evidence for a flag* (measured against the local Dukascopy tick files, which cover 10 of
 the 26 pairs): of the 261 bars outside year-end windows, 57 are in those pairs; 23 have a
 reference hour of 100 or more ticks with differing first and last mid, and all 23 bars that
-have a reference hour are such (34 have none: 14 with no day file, 20 with the day present
+have a reference hour are such (34 have none: 14 with no day directory, 20 with the day present
 and the hour absent). In 8 of the 21 =regular= ones the OANDA mid close is 10 pips or more from
 the reference's last mid. For ordinary unflagged regular-session bars of 7 pairs from 2012
 with 100 or more reference ticks, three samples of about 2,650 bars give 1.6% at 10 pips or
 more and a 99th percentile of 77 pips (first sample, not reproducible: its draw was not
 seeded), 1.58% and 79.2 pips (a seeded draw, seed 841, 2,650 bars) and 1.28% and 65.7 pips (the
-reviewer's independent draw). Example: GBPUSD 2019-10-20 23:00 and 2019-10-21 00:00 (1 and 2
+reviewer's independent draw). The first two samples left out bars with 50 or fewer quotes, UTC
+Saturdays and Sundays, Fridays from 19:00 UTC and Mondays before 03:00 UTC; the reviewer's had
+none of those exclusions. Example: GBPUSD 2019-10-20 23:00 and 2019-10-21 00:00 (1 and 2
 quotes, flat, the second also repeating the first) have a mid close of 1.29845. The Friday
 before, the last regular-session bar closed at 1.298315 and the last recorded bar (in the
 weekly close) at 1.298445, so the match with Friday's close is approximate. The reference's
@@ -849,8 +852,8 @@ wrong.
 
 *Evidence against, and limits* (measured unless marked): 34 of the 57 flagged bars in those
 pairs have no reference hour, and 16 pairs have no reference at all, so most flags have no
-outside check; the reference is itself noisy (the 99th percentile of the baseline difference
-is 65 to 79 pips in the samples above); =repeated_bid_ask= is the weakest reason: 67 of its
+outside check; the two feeds also differ on ordinary bars (the 99th percentile of the baseline
+difference is 65 to 79 pips in the samples above), whichever is right; =repeated_bid_ask= is the weakest reason: 67 of its
 72 bars have a different quote count from the previous bar, 38 are not flat, 25 of those in
 2005 to 2007 and 13 in EURCHF 2012, and EURCHF 2005-01-31 06:00 repeats 05:00 with 1,091
 against 522 quotes in raw too. The flags in year-end windows (36 of 41 with a reference file
@@ -858,8 +861,8 @@ had active reference ticks) and the Sunday-open hour are not all quiet markets e
 *Inferred, not measured:* that the thin Sunday-open hours of 2023 and 2024 and EURCHF 2012 are
 genuinely quiet; that clusters across pairs are feed events; that coarse prices explain the
 2005 to 2007 repeats; that OANDA's recorded activity count is a count of quotes (OANDA's
-definition was not checked). Nothing stored can show that a price is wrong; only an outside
-feed can, and none is required.
+definition was not checked). Nothing stored proves that a price is wrong; an
+outside feed can show a disagreement, not which side is right, and none is required.
 
 *Built and not built.*
 

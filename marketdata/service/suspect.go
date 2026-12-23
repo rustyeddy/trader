@@ -107,8 +107,9 @@ type SuspectReport struct {
 	Flagged int `json:"flagged"`
 	// Unjudged counts the checked bars that lack a bid or an ask: few_quotes was
 	// judged for them, flat_bid_ask and repeated_bid_ask could not be, and they
-	// break a repeat comparison. A report with Unjudged above zero is incomplete,
-	// not clean.
+	// break a repeat comparison. Such a bar can still be flagged for few_quotes, so
+	// Unjudged can overlap Flagged. Above zero, the price evidence is partial: no
+	// flat or repeated flag on those bars does not mean they are neither.
 	Unjudged  int                  `json:"unjudged"`
 	ByReason  SuspectReasonCounts  `json:"by_reason"`
 	ByContext SuspectContextCounts `json:"by_context"`
@@ -126,7 +127,8 @@ type SuspectReport struct {
 //
 // The caller must know the bars are OANDA quotes: the function cannot tell, and
 // the quote count is Bar.Volume, which for a trade-price series is shares. It
-// refuses a bar that carries a trade price (ErrInvalidRequest) but cannot refuse
+// refuses a regular-session bar that carries a trade price (ErrInvalidRequest),
+// not one in the weekly close, which it skips, and it cannot refuse
 // a series of bars that carry none; choosing the OANDA source is the caller's
 // job (the audit's).
 //
@@ -143,7 +145,7 @@ type SuspectReport struct {
 // returned, not the working memory: every suspect bar is held while the input is
 // read, so the memory is proportional to the number of suspect bars (a few hundred
 // in 22 years of the 26-pair archive). A negative limit, an unsupported interval,
-// bars out of order or a bar with a trade price is ErrInvalidRequest (wrapped).
+// bars out of order or a regular-session bar with a trade price is ErrInvalidRequest (wrapped).
 func Suspects(interval string, bars []marketdata.Bar, limit int) (SuspectReport, error) {
 	iv := canonical.Interval(interval)
 	if !iv.Valid() {
