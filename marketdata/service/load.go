@@ -168,11 +168,11 @@ type LoadResult struct {
 	// the months that could be used (Loaded, and Bad when allowed), and are set on
 	// an ErrIncomplete failure too, when those bars are not returned.
 	FirstBar, LastBar time.Time
-	// Excluded counts the bars read in [From, To) that the regular-session
-	// selection left out; zero when LoadRequest.AsRecorded and for a trade-price
-	// series. Like FirstBar it counts the months that could be used, and is set on
-	// an ErrIncomplete failure too.
-	Excluded int
+	// Excluded is when each bar read in [From, To) that the regular-session
+	// selection left out opens, in order; empty when LoadRequest.AsRecorded and
+	// for a trade-price series. Like FirstBar it covers the months that could be
+	// used, and is set on an ErrIncomplete failure too.
+	Excluded []time.Time
 }
 
 // IncompleteError is the ErrIncomplete error: the months or the gaps that stopped
@@ -207,7 +207,7 @@ func (e *IncompleteError) Is(target error) bool { return target == ErrIncomplete
 // Load reads the canonical files for the months the range touches and returns the
 // bars as one Series, in time order, cut to [From, To) by opening time, and, unless
 // LoadRequest.AsRecorded, to the regular session: the bars it leaves out are
-// counted in Excluded, and FirstBar and LastBar are of the bars that remain. The
+// listed in Excluded, and FirstBar and LastBar are of the bars that remain. The
 // gaps are judged between the first and last bar observed, excluded ones
 // included, so a missing bar beside the weekly close is still found. Each
 // month is classified (Loaded, Bad, Missing, Stale). The default is strict: a
@@ -347,19 +347,22 @@ func loadFrom(ctx context.Context, req LoadRequest, series canonical.Series) (Lo
 }
 
 // regularSession returns the quote bars that do not open in the weekly close, in
-// their order, and how many it left out. bars is not changed.
-func regularSession(interval canonical.Interval, bars []marketdata.Bar) ([]marketdata.Bar, int, error) {
+// their order, and when the ones it left out open. bars is not changed.
+func regularSession(interval canonical.Interval, bars []marketdata.Bar) ([]marketdata.Bar, []time.Time, error) {
 	kept := make([]marketdata.Bar, 0, len(bars))
+	var excluded []time.Time
 	for _, b := range bars {
 		c, err := canonical.ClosureAt(interval, b.Time)
 		if err != nil {
-			return nil, 0, err
+			return nil, nil, err
 		}
-		if c != canonical.Weekend {
-			kept = append(kept, b)
+		if c == canonical.Weekend {
+			excluded = append(excluded, b.Time)
+			continue
 		}
+		kept = append(kept, b)
 	}
-	return kept, len(bars) - len(kept), nil
+	return kept, excluded, nil
 }
 
 // FirstExpectedSession returns when the first US equity session whose daily bar

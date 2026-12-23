@@ -649,8 +649,8 @@ func TestLoad_TheRegularSessionFollowsNewYorkTimeAcrossBothClockChanges(t *testi
 			require.NoError(t, err)
 
 			assert.Len(t, recorded.Series.Bars, 72, "every observation is still there")
-			assert.Zero(t, recorded.Excluded)
-			assert.Equal(t, tc.excluded, regular.Excluded)
+			assert.Empty(t, recorded.Excluded)
+			assert.Len(t, regular.Excluded, tc.excluded)
 			require.Len(t, regular.Series.Bars, 72-tc.excluded)
 			assert.Empty(t, regular.Gaps, "the excluded span is the weekly close, not a gap")
 			var times []time.Time
@@ -705,7 +705,7 @@ func TestLoad_TheRegularSessionOfD1BarsDropsFridayAndSaturdayOpenings(t *testing
 				return out
 			}
 			assert.Equal(t, tc.regular, opened(regular.Series.Bars))
-			assert.Equal(t, 2, regular.Excluded)
+			assert.Len(t, regular.Excluded, 2)
 			assert.Equal(t, tc.opens, opened(recorded.Series.Bars))
 		})
 	}
@@ -720,7 +720,7 @@ func TestLoad_ARangeOfOnlyExcludedBarsIsEmptyAndCounted(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Empty(t, got.Series.Bars)
-	assert.Equal(t, 5, got.Excluded)
+	assert.Len(t, got.Excluded, 5)
 	assert.True(t, got.FirstBar.IsZero() && got.LastBar.IsZero(), "no observed coverage of the selection")
 }
 
@@ -732,7 +732,7 @@ func TestLoad_AFailedLoadStillCountsWhatWasExcluded(t *testing.T) {
 		From: utc(2024, time.January, 6, 0), To: utc(2024, time.March, 1, 0)})
 
 	require.ErrorIs(t, err, ErrIncomplete) // February is missing
-	assert.Equal(t, 5, got.Excluded)
+	assert.Len(t, got.Excluded, 5)
 }
 
 func TestRegularSession_AnIntervalWithNoCalendarIsAnError(t *testing.T) {

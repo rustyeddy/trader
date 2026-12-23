@@ -380,9 +380,13 @@ func TestReadBars_PagesOfTheRegularSessionNeitherSkipNorRepeatAcrossTheExcludedS
 		for i, p := range pages(t, req) {
 			got = append(got, opens(p.Bars)...)
 			assert.Equal(t, SessionRegular, p.Session)
-			if i == 0 {
-				assert.Equal(t, 48, p.Coverage.Summary.ExcludedBars, "limit %d: the first page counts the range", limit)
+			// The weekly close opens at Friday 22:00: a page whose window starts
+			// before it has all of it ahead, one after the reopening none.
+			want := 0
+			if p.Coverage.From.Before(utc(2024, 1, 5, 22)) {
+				want = 48
 			}
+			assert.Equal(t, want, p.Coverage.Summary.ExcludedBars, "limit %d page %d from %s", limit, i, p.Coverage.From)
 		}
 		assert.Equal(t, opens(whole.Bars), got, "limit %d", limit)
 	}
@@ -404,4 +408,26 @@ func TestReadBars_AsRecordedServesEveryObservation(t *testing.T) {
 	require.Len(t, got, 72)
 	assert.Equal(t, from, got[0])
 	assert.Equal(t, to.Add(-time.Hour), got[71])
+}
+
+func TestReadBars_AContinuationCountsTheExclusionsStillAhead(t *testing.T) {
+	storetest.Root(t)
+	var recs []oanda.Record
+	// Two weekly closes: three Saturday bars in the first, two in the second.
+	for _, at := range []time.Time{utc(2024, 1, 5, 20), utc(2024, 1, 6, 1), utc(2024, 1, 6, 2), utc(2024, 1, 6, 3),
+		utc(2024, 1, 7, 22), utc(2024, 1, 7, 23), utc(2024, 1, 13, 1), utc(2024, 1, 13, 2), utc(2024, 1, 14, 22)} {
+		recs = append(recs, quote(at, "1.10000", 2))
+	}
+	putRaw(t, "EURUSD", 2024, time.January, recs...)
+	buildCanonical(t, janToMar("EURUSD"))
+	req := barsReq(utc(2024, 1, 5, 20), utc(2024, 1, 15, 0))
+	req.Limit = 1
+
+	var counts []int
+	for _, p := range pages(t, req) {
+		counts = append(counts, p.Coverage.Summary.ExcludedBars)
+	}
+
+	// Pages: Friday 20:00, Sunday 22:00, Sunday 23:00, the next Sunday 22:00.
+	assert.Equal(t, []int{5, 2, 2, 0}, counts)
 }

@@ -77,9 +77,10 @@ type CoverageSummary struct {
 	// TailMissingBars counts the expected bars missing after the last observed one
 	// (MissingTail.Bars), on every page.
 	TailMissingBars int
-	// ExcludedBars counts the bars the regular-session selection left out, over the
-	// same window as the other counts, whatever AsOf; zero for an as-recorded read
-	// and for trade data.
+	// ExcludedBars counts the bars the regular-session selection left out from
+	// BarsCoverage.From to the end of the range, whatever AsOf: the whole range on
+	// the first page, only what remains on a later one. Zero for an as-recorded
+	// read and for trade data.
 	ExcludedBars int
 }
 
@@ -276,7 +277,11 @@ func onlyMissingMonths(months []MonthStatus) bool {
 // coverageOf summarizes the whole load and lists what falls in the window [lo, end).
 func coverageOf(got mdservice.LoadResult, lo, end time.Time) BarsCoverage {
 	c := BarsCoverage{From: lo.UTC()}
-	c.Summary.ExcludedBars = got.Excluded
+	for _, at := range got.Excluded {
+		if !at.Before(lo) {
+			c.Summary.ExcludedBars++
+		}
+	}
 	c.Summary.Months = len(got.Months)
 	for _, m := range got.Months {
 		switch m.State {

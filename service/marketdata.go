@@ -489,7 +489,7 @@ func LoadSeries(ctx context.Context, log *slog.Logger, req LoadRequest) ([]Serie
 			return results, cerr
 		}
 		res := SeriesResult{Instrument: symbol, Series: got.Series, Months: got.Months, Gaps: got.Gaps, Data: got.Data,
-			FirstBar: got.FirstBar, LastBar: got.LastBar, Excluded: got.Excluded, Err: err}
+			FirstBar: got.FirstBar, LastBar: got.LastBar, Excluded: len(got.Excluded), Err: err}
 		if err != nil {
 			failed++
 			log.Warn("series not loaded", "symbol", symbol, "error", err)

@@ -143,8 +143,9 @@ close only: year-end holiday hours are served as they are (they are still report
 `session=as_recorded` serves every observation the canonical files hold, for diagnosis.
 Nothing is deleted or changed by either selection, and no bar is shifted or filled. The
 response's `session` names the selection, `source` and `from`/`to` say what it was read
-from, and `coverage.summary.excluded_bars` counts what was left out from this page's start
-to `to` (on the first page, the whole range), whatever `as_of`. Trade-price sources
+from, and `coverage.summary.excluded_bars` counts what was left out from `coverage.from`
+to `to` (the whole range on the first page, only what remains on a later one), whatever
+`as_of`. Trade-price sources
 (`stooq`, `alpaca`, `composite`) hold exchange sessions only, so the two selections are the
 same for them.
 
