@@ -157,6 +157,13 @@ build:     raw partition --ReadSourcePartition--> marketdata.SourcePartition
   does not affect `OK`) and `RunBacktest` adds them to `RunWarning`s (kind
   `WarnSpreadShift`), from the range plus its warm-up. The rule and thresholds are in
   the Users Guide, "Spread shifts".
+- Suspect observations (#841, ADR-090 section 12): `marketdata/service.Suspects` judges
+  bars of an OANDA quote series (few quotes, flat or repeated bid and ask) as a pure
+  function; `service.Audit` runs it on the bars it already loaded and fills
+  `InstrumentAudit.Suspect` or `SuspectNotJudged` and `AuditSummary.Suspect`
+  (`service/suspect.go`; the types are aliased there for the transport), and
+  `cmd/trader/suspect.go` prints them. A flag or a failed check never changes `OK`
+  or the exit code. The Users Guide, "Suspect observations", has the reading.
 - `Bar.Instrument` names a bar. Readers set it from the file's key; it is never a
   column of a row.
 - Alpaca SIP daily bars (ADR-098, [alpaca-daily.md](alpaca-daily.md)):
