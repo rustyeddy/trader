@@ -291,14 +291,17 @@ func parseTime(name, s string, required bool) (time.Time, error) {
 
 // fingerprint identifies the query a cursor belongs to.
 func fingerprint(req service.BarsRequest) string {
-	key := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%t", req.Source, req.Instrument, req.Interval,
-		req.From.UTC().Format(time.RFC3339Nano), req.To.UTC().Format(time.RFC3339Nano), req.AsOf.UTC().Format(time.RFC3339Nano), req.Strict)
-	if req.AsRecorded { // only then, so a regular cursor is what it was
-		key += "|" + service.SessionAsRecorded
-	}
+	key := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%t|%s", req.Source, req.Instrument, req.Interval,
+		req.From.UTC().Format(time.RFC3339Nano), req.To.UTC().Format(time.RFC3339Nano), req.AsOf.UTC().Format(time.RFC3339Nano), req.Strict,
+		service.SessionSelection(req.AsRecorded))
 	sum := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:])[:16]
 }
+
+// cursorVersion is bumped when what a position continues changes. Version 1 is
+// from before the session selection, when every read was as recorded: resumed
+// under today's default it would silently change selection, so it is refused.
+const cursorVersion = 2
 
 type cursorJSON struct {
 	V int    `json:"v"`
@@ -309,7 +312,7 @@ type cursorJSON struct {
 // encodeCursor makes the opaque token that continues a query after the bar opening at
 // after. Clients treat it as a string; its shape is not part of the contract.
 func encodeCursor(after time.Time, fingerprint string) string {
-	b, _ := json.Marshal(cursorJSON{V: 1, Q: fingerprint, A: after.UTC().Format(time.RFC3339Nano)})
+	b, _ := json.Marshal(cursorJSON{V: cursorVersion, Q: fingerprint, A: after.UTC().Format(time.RFC3339Nano)})
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
@@ -319,8 +322,11 @@ func decodeCursor(token, fingerprint string) (time.Time, error) {
 		return time.Time{}, errors.New("cursor is not a cursor this API issued")
 	}
 	var c cursorJSON
-	if err := json.Unmarshal(raw, &c); err != nil || c.V != 1 {
+	if err := json.Unmarshal(raw, &c); err != nil || c.V < 1 || c.V > cursorVersion {
 		return time.Time{}, errors.New("cursor is not a cursor this API issued")
+	}
+	if c.V < cursorVersion {
+		return time.Time{}, errors.New("cursor is from an earlier version of this API: restart the query without a cursor")
 	}
 	after, err := time.Parse(time.RFC3339Nano, c.A)
 	if err != nil {

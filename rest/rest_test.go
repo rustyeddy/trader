@@ -2,6 +2,9 @@ package rest
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -964,4 +967,27 @@ func TestBars_ACursorBelongsToItsSessionSelection(t *testing.T) {
 	assert.Equal(t, http.StatusOK, serve(t, cfg, base+"&session=as_recorded&cursor="+recorded).Code)
 	assert.Equal(t, http.StatusBadRequest, serve(t, cfg, base+"&cursor="+recorded).Code)
 	assert.Equal(t, http.StatusBadRequest, serve(t, cfg, base+"&session=as_recorded&cursor="+regular).Code)
+}
+
+func TestBars_ACursorFromBeforeTheSessionSelectionMustBeRestarted(t *testing.T) {
+	f := &fake{page: samplePage()}
+	// What the API issued before #842: version 1, over the query without a session.
+	key := "|EURUSD|h1|2024-01-09T00:00:00Z|2024-01-10T00:00:00Z|0001-01-01T00:00:00Z|false"
+	sum := sha256.Sum256([]byte(key))
+	old := base64.RawURLEncoding.EncodeToString([]byte(`{"v":1,"q":"` + hex.EncodeToString(sum[:])[:16] + `","a":"2024-01-09T01:00:00Z"}`))
+
+	rec := serve(t, Config{ReadBars: f.read}, BarsPath+"?instrument=EURUSD&interval=h1&from=2024-01-09&to=2024-01-10&cursor="+old)
+
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "invalid_cursor")
+	assert.Contains(t, rec.Body.String(), "restart the query without a cursor")
+	assert.Empty(t, f.got, "nothing is read")
+}
+
+func TestDecodeCursor_AnUnknownVersionIsNotOurs(t *testing.T) {
+	for _, v := range []string{"0", "3"} {
+		token := base64.RawURLEncoding.EncodeToString([]byte(`{"v":` + v + `,"q":"q","a":"2024-01-09T01:00:00Z"}`))
+		_, err := decodeCursor(token, "q")
+		assert.ErrorContains(t, err, "not a cursor this API issued", "version %s", v)
+	}
 }

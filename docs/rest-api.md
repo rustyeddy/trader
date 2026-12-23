@@ -154,7 +154,8 @@ same for them.
 Follow `next_cursor` until it is absent. The same request always returns the same
 bars, and the pages together are exactly the whole range. A cursor only works with the
 query it came from (`instrument`, `interval`, `from`, `to`, `as_of`, `partial`, `session`;
-`limit` may change); anything else is a `400`.
+`limit` may change); anything else is a `400`. A cursor issued before the session
+selection existed is also a `400 invalid_cursor`: restart the query without a cursor.
 
 ## Coverage: missing data is never hidden
 
