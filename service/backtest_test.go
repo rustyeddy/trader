@@ -1456,3 +1456,16 @@ func TestSessionSelection(t *testing.T) {
 	assert.Equal(t, "regular", SessionSelection(false))
 	assert.Equal(t, "as_recorded", SessionSelection(true))
 }
+
+func TestRunWarnings_AHoleBeforeTheFirstSelectedBarIsWarnedOnce(t *testing.T) {
+	// A hole on the reviewed list; its gap is bounded by a bar the session
+	// selection excluded, so it lies before the first bar of the series.
+	from, to := utc(2024, 1, 1, 0), utc(2024, 2, 1, 0)
+	first := utc(2024, 1, 8, 0)
+	gap := Gap{Kind: GapKnownHole, Start: utc(2024, 1, 7, 22), End: utc(2024, 1, 7, 23), Bars: 1}
+
+	ws, err := runWarnings(SourceOANDA, "h1", from, to, []SeriesResult{{Instrument: "EURUSD", FirstBar: first, LastBar: first, Gaps: []Gap{gap}}})
+
+	require.NoError(t, err)
+	assert.Empty(t, ws, "only the head of the range lists what is before the first bar")
+}

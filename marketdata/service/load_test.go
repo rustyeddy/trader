@@ -739,3 +739,26 @@ func TestRegularSession_AnIntervalWithNoCalendarIsAnError(t *testing.T) {
 	_, _, err := regularSession("h4", []marketdata.Bar{{Time: utc(2024, 1, 2, 0)}})
 	assert.ErrorIs(t, err, canonical.ErrUnsupportedInterval)
 }
+
+func TestLoad_AMissingReopeningBarIsFoundBehindAnExcludedObservation(t *testing.T) {
+	storetest.Root(t)
+	saturday, reopening := utc(2024, time.January, 6, 12), utc(2024, time.January, 7, 22)
+	after := reopening.Add(time.Hour)
+	_, err := Build(context.Background(), h1Source(row(1, saturday), row(2, after)), builtAt)
+	require.NoError(t, err)
+	req := LoadRequest{Source: "oanda", Instrument: "EURUSD", Interval: "h1", From: saturday, To: utc(2024, time.January, 8, 0)}
+	missing := []Gap{{Kind: Unexplained, Start: reopening, End: after, Bars: 1}}
+
+	strict, serr := Load(context.Background(), req)
+	req.AllowMissing = true
+	allowed, aerr := Load(context.Background(), req)
+
+	require.ErrorIs(t, serr, ErrIncomplete)
+	assert.Equal(t, missing, strict.Gaps)
+	assert.Empty(t, strict.Series.Bars)
+	require.NoError(t, aerr)
+	assert.Equal(t, missing, allowed.Gaps)
+	require.Len(t, allowed.Series.Bars, 1, "the Saturday observation never reaches the consumer")
+	assert.Equal(t, after, allowed.Series.Bars[0].Time)
+	assert.Equal(t, after, allowed.FirstBar)
+}

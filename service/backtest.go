@@ -212,7 +212,11 @@ func runWarnings(source, interval string, from, to time.Time, loaded []SeriesRes
 			return nil, err
 		}
 		add(r.Instrument, head)
-		add(r.Instrument, r.Gaps)
+		// A gap may lie before the first bar of the selection, bounded by a bar it
+		// excluded; head and tail already cover those.
+		add(r.Instrument, slices.DeleteFunc(slices.Clone(r.Gaps), func(g Gap) bool {
+			return g.Start.Before(r.FirstBar) || g.Start.After(r.LastBar)
+		}))
 		add(r.Instrument, tail)
 	}
 	return ws, nil

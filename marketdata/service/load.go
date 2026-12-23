@@ -207,8 +207,9 @@ func (e *IncompleteError) Is(target error) bool { return target == ErrIncomplete
 // Load reads the canonical files for the months the range touches and returns the
 // bars as one Series, in time order, cut to [From, To) by opening time, and, unless
 // LoadRequest.AsRecorded, to the regular session: the bars it leaves out are
-// counted in Excluded, and FirstBar, LastBar and the gaps are of the bars that
-// remain. Each
+// counted in Excluded, and FirstBar and LastBar are of the bars that remain. The
+// gaps are judged between the first and last bar observed, excluded ones
+// included, so a missing bar beside the weekly close is still found. Each
 // month is classified (Loaded, Bad, Missing, Stale). The default is strict: a
 // Stale month always fails the load, and a Missing or Bad month fails it unless
 // the request allows it (SkipStale lets the load carry on past a Stale month, whose
@@ -304,14 +305,17 @@ func loadFrom(ctx context.Context, req LoadRequest, series canonical.Series) (Lo
 			}
 		}
 	}
+	// The selection decides what is returned. The gaps are judged on what was
+	// observed (below): an excluded bar still bounds a missing one.
+	selected := bars
 	if !req.AsRecorded && result.Data == nil {
 		var err error
-		if bars, result.Excluded, err = regularSession(interval, bars); err != nil {
+		if selected, result.Excluded, err = regularSession(interval, bars); err != nil {
 			return LoadResult{}, err
 		}
 	}
-	if len(bars) > 0 {
-		result.FirstBar, result.LastBar = bars[0].Time, bars[len(bars)-1].Time
+	if len(selected) > 0 {
+		result.FirstBar, result.LastBar = selected[0].Time, selected[len(selected)-1].Time
 	}
 	if len(stopped) > 0 {
 		return result, &IncompleteError{Instrument: req.Instrument, Months: stopped}
@@ -338,14 +342,14 @@ func loadFrom(ctx context.Context, req LoadRequest, series canonical.Series) (Lo
 	if len(unexplained) > 0 {
 		return result, &IncompleteError{Instrument: req.Instrument, Gaps: unexplained}
 	}
-	result.Series.Bars = bars
+	result.Series.Bars = selected
 	return result, nil
 }
 
 // regularSession returns the quote bars that do not open in the weekly close, in
-// their order, and how many it left out. bars' own array is reused.
+// their order, and how many it left out. bars is not changed.
 func regularSession(interval canonical.Interval, bars []marketdata.Bar) ([]marketdata.Bar, int, error) {
-	kept := bars[:0]
+	kept := make([]marketdata.Bar, 0, len(bars))
 	for _, b := range bars {
 		c, err := canonical.ClosureAt(interval, b.Time)
 		if err != nil {
