@@ -63,11 +63,12 @@ type ManifestDataset struct {
 	// series its composition. Absent for quote data (OANDA), whose files record
 	// none of these, and for a dataset with no canonical bar.
 	Data *SeriesData `json:"data,omitempty"`
-	// Qualification is the coverage state of the data held, from its first observed
-	// bar to its last (#840); how far it reaches is Freshness. It is unknown for a
-	// dataset with no bar to judge, unless a month it holds fails validity (only bad
-	// records, or an unreadable file), which is invalid; and unknown for one that
-	// could not be audited.
+	// Qualification is the coverage state of the data held (#840). Bars are judged
+	// missing from the first observed bar to the last (how far the data reaches is
+	// Freshness), and validity over every canonical month held, months outside those
+	// bars included. A dataset with no readable bar is invalid when a month it holds
+	// has bad records or cannot be read, although Coverage and Validation are then
+	// absent, and unknown otherwise; one that could not be audited is unknown.
 	Qualification marketdata.Qualification `json:"qualification"`
 	// Coverage is what the canonical bars cover; absent when there are none.
 	Coverage  *ManifestCoverage `json:"coverage,omitempty"`

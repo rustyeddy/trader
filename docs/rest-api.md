@@ -287,7 +287,8 @@ object is added beside them; `manifest_version` stays `1`. Two exceptions:
   `partial=false`.
 - The manifest's `validation` covers every canonical month held. A month of only bad
   records, or an unreadable one, before the first bar or after the last was left out of it,
-  and now fails it.
+  and now fails it. A dataset with no readable bar still has no `validation`; its
+  `qualification` alone says `invalid`.
 
 `complete: true` is not the same claim as `state: "complete"`:
 
