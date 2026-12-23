@@ -28,12 +28,22 @@ type Series struct {
 	Interval string
 	// Bars are in time order.
 	Bars []Bar
+	// Gaps are the known missing observations in the range the series was read
+	// for, beside the bars and never in them: runs the provider does not have (a
+	// reviewed known hole) and, when the reader was told to allow them, runs nothing
+	// explains. They are in ascending order and do not overlap, and may lie before
+	// the first bar and after the last. A scheduled closure (a weekend, a holiday)
+	// is not a missing observation and is never listed. Nil when the reader did not
+	// supply them: it is not proof that nothing is missing. See Gap.
+	Gaps []Gap
 }
 
 // Validate reports ErrInvalidSeries unless the series is named, every bar is
 // valid (Bar.Validate) and carries the series' Instrument, and the bars are
-// strictly ascending by Time and by AvailableAt. An empty series is valid: it is a
-// range with no bars.
+// strictly ascending by Time and by AvailableAt, and every gap is a Gap of the
+// series' instrument that is missing (known hole or unexplained), non-empty, in
+// ascending order, not overlapping another and with no bar inside it. An empty
+// series is valid: it is a range with no bars.
 func (s Series) Validate() error {
 	switch {
 	case s.Source == "":
@@ -62,5 +72,5 @@ func (s Series) Validate() error {
 		}
 		prev = b
 	}
-	return nil
+	return s.validateGaps()
 }

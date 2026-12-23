@@ -7,11 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"math/rand/v2"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -1471,19 +1474,6 @@ func TestSessionSelection(t *testing.T) {
 	assert.Equal(t, "as_recorded", SessionSelection(true))
 }
 
-func TestRunWarnings_AHoleBeforeTheFirstSelectedBarIsWarnedOnce(t *testing.T) {
-	// A hole on the reviewed list; its gap is bounded by a bar the session
-	// selection excluded, so it lies before the first bar of the series.
-	from, to := utc(2024, 1, 1, 0), utc(2024, 2, 1, 0)
-	first := utc(2024, 1, 8, 0)
-	gap := Gap{Kind: GapKnownHole, Start: utc(2024, 1, 7, 22), End: utc(2024, 1, 7, 23), Bars: 1}
-
-	ws, err := runWarnings(SourceOANDA, "h1", from, to, []SeriesResult{{Instrument: "EURUSD", FirstBar: first, LastBar: first, Gaps: []Gap{gap}}})
-
-	require.NoError(t, err)
-	assert.Empty(t, ws, "only the head of the range lists what is before the first bar")
-}
-
 func TestRunBacktest_CountsNotMeasuredAreAbsentAndAMeasuredZeroStays(t *testing.T) {
 	session := func(t *testing.T, req BacktestRequest) map[string]any {
 		t.Helper()
@@ -1554,4 +1544,423 @@ func TestRunBacktest_CountsNotMeasuredAreAbsentAndAMeasuredZeroStays(t *testing.
 
 		assert.Equal(t, map[string]any{"instrument": "EURUSD", "excluded_bars": float64(0)}, got)
 	})
+}
+
+// spyFebMarch2011 builds Stooq SPY d1 for February and March 2011 without the session
+// on skip (YYYYMMDD). The 21st of February is Washington's Birthday, a closure.
+func spyFebMarch2011(t *testing.T, skip string) { spyFebMarch2011From(t, skip, 500) }
+
+// spyFebMarch2011From is spyFebMarch2011 with closes that start at base.
+func spyFebMarch2011From(t *testing.T, skip string, base int) {
+	t.Helper()
+	var rows []string
+	c := base
+	for d := utc(2011, 2, 1, 0); d.Before(utc(2011, 4, 1, 0)); d = d.AddDate(0, 0, 1) {
+		date := d.Format("20060102")
+		if d.Weekday() == time.Saturday || d.Weekday() == time.Sunday || date == "20110221" || date == skip {
+			continue
+		}
+		c += 2 * (d.Day()%3 - 1)
+		rows = append(rows, fmt.Sprintf("SPY.US,D,%s,000000,%d.5,%d.9,%d.1,%d,1000,0\r\n", date, c, c+1, c-1, c))
+	}
+	buildSPY(t, rows...)
+}
+
+var spyHole = RunWarning{Instrument: "SPY", Kind: GapKnownHole, Start: utc(2011, 2, 17, 14).Add(30 * time.Minute),
+	End: utc(2011, 2, 18, 14).Add(30 * time.Minute), Bars: 1}
+
+func spyMarch2011(t *testing.T) BacktestRequest {
+	return BacktestRequest{Source: SourceStooq, Instruments: []string{"SPY"}, Interval: "d1",
+		From: utc(2011, 3, 1, 0), To: utc(2011, 4, 1, 0), ResearchOnly: true, ResultsRoot: t.TempDir()}
+}
+
+// A known hole in the month before the range, which prefills the indicators, is a
+// warning too: the warm-up is part of the history the run replays.
+func TestRunBacktest_AKnownProviderHoleInTheWarmupIsAWarning(t *testing.T) {
+	storetest.Root(t)
+	spyFebMarch2011(t, "20110217")
+
+	res, err := RunBacktest(context.Background(), nil, spyMarch2011(t))
+
+	require.NoError(t, err)
+	assert.Equal(t, []RunWarning{spyHole}, res.Warnings)
+	w := readRunDir(t, res.Dir).rec["warnings"].([]any)
+	require.Len(t, w, 1)
+	assert.Equal(t, "known_hole", w[0].(map[string]any)["kind"])
+}
+
+// A hole that straddles the start of the range is one gap, from where it began: the
+// range alone sees none of it and the warm-up only the part before the start.
+func TestRunBacktest_AKnownProviderHoleAcrossTheStartOfTheRangeIsOneWarning(t *testing.T) {
+	storetest.Root(t)
+	spyFebMarch2011(t, "20110217")
+	req := spyMarch2011(t)
+	req.From = utc(2011, 2, 17, 18)
+
+	res, err := RunBacktest(context.Background(), nil, req)
+
+	require.NoError(t, err)
+	assert.Equal(t, []RunWarning{spyHole}, res.Warnings, "from 14:30, not cut at the range's 18:00")
+}
+
+// runGaps puts the warm-up, the stretch between it and the range, and the range in
+// one list that validates against the bars the engine is given.
+func TestRunGaps(t *testing.T) {
+	storetest.Root(t)
+	spyFebMarch2011(t, "20110217")
+	load := func(from, to time.Time) SeriesResult {
+		got, err := LoadSeries(context.Background(), nil, LoadRequest{Source: SourceStooq, Instruments: []string{"SPY"}, Interval: "d1",
+			From: from, To: to, AllowMissing: true})
+		require.NoError(t, err)
+		return got[0]
+	}
+	hole := func(g marketdata.Gap) marketdata.Gap { g.Instrument = "SPY"; return g }
+	whole := marketdata.Gap{Kind: GapKnownHole, Start: spyHole.Start, End: spyHole.End, Bars: 1}
+
+	t.Run("without a warm-up bar the range's own gaps are the answer", func(t *testing.T) {
+		r := load(utc(2011, 2, 1, 0), utc(2011, 3, 1, 0))
+		for _, warm := range []*SeriesResult{nil, {}} {
+			got, err := runGaps(SourceStooq, "d1", utc(2011, 2, 1, 0), utc(2011, 3, 1, 0), r, warm)
+			require.NoError(t, err)
+			assert.Equal(t, []marketdata.Gap{hole(whole)}, got)
+		}
+	})
+	t.Run("a hole across the boundary is one gap, uncut", func(t *testing.T) {
+		from := utc(2011, 2, 17, 18)
+		r, w := load(from, utc(2011, 3, 1, 0)), load(from.AddDate(0, -1, 0), from)
+		require.Empty(t, r.Series.Gaps, "the range alone has no bar of the hole left in it, so it sees nothing")
+		require.Len(t, w.Series.Gaps, 1)
+		assert.Equal(t, marketdata.Gap{Instrument: "SPY", Kind: GapKnownHole, Start: whole.Start, End: from, Bars: 1}, w.Series.Gaps[0],
+			"and the warm-up sees it as a tail, cut at its end")
+
+		got, err := runGaps(SourceStooq, "d1", from, utc(2011, 3, 1, 0), r, &w)
+
+		require.NoError(t, err)
+		assert.Equal(t, []marketdata.Gap{hole(whole)}, got)
+		s := marketdata.Series{Source: "stooq", Instrument: "SPY", Interval: "d1", Gaps: got,
+			Bars: append(append([]marketdata.Bar{}, w.Series.Bars...), r.Series.Bars...)}
+		assert.NoError(t, s.Validate(), "against the warm-up and range bars together")
+	})
+	t.Run("a hole inside the warm-up, and a gap in the range", func(t *testing.T) {
+		r, w := load(utc(2011, 3, 1, 0), utc(2011, 4, 1, 0)), load(utc(2011, 2, 1, 0), utc(2011, 3, 1, 0))
+
+		got, err := runGaps(SourceStooq, "d1", utc(2011, 3, 1, 0), utc(2011, 4, 1, 0), r, &w)
+
+		require.NoError(t, err)
+		assert.Equal(t, []marketdata.Gap{hole(whole)}, got)
+	})
+}
+
+// A run that allows missing data goes on across a gap nothing explains and says so,
+// with its kind, beside the known holes of another instrument: each instrument's
+// warnings are its own, in instrument order. Strictness is as before.
+func TestRunBacktest_AnAllowedUnexplainedGapAndAKnownHoleAreWarningsOfTheirInstruments(t *testing.T) {
+	storetest.Root(t)
+	holes2007(t)
+	req := BacktestRequest{Instruments: []string{"EURUSD", "GBPUSD"}, Interval: "h1",
+		From: utc(2007, 1, 8, 0), To: utc(2007, 1, 10, 0), ResultsRoot: t.TempDir()}
+
+	strict, serr := RunBacktest(context.Background(), nil, req)
+	req.AllowMissing = true
+	res, err := RunBacktest(context.Background(), nil, req)
+
+	require.ErrorIs(t, serr, ErrNotLoadable, "an unexplained gap still fails a strict run")
+	assert.Equal(t, results.Failed, strict.Status)
+	assert.Empty(t, strict.Warnings, "nothing was loaded")
+	require.NoError(t, err)
+	assert.Equal(t, []RunWarning{
+		{Instrument: "EURUSD", Kind: GapKnownHole, Start: utc(2007, 1, 8, 23), End: utc(2007, 1, 9, 21), Bars: 22},
+		{Instrument: "GBPUSD", Kind: GapUnexplained, Start: utc(2007, 1, 9, 0), End: utc(2007, 1, 9, 2), Bars: 2},
+	}, res.Warnings)
+	assert.Equal(t, "GBPUSD: unexplained, 2 bars missing from 2007-01-09T00:00:00Z to 2007-01-09T02:00:00Z", res.Warnings[1].String())
+	w := readRunDir(t, res.Dir).rec["warnings"].([]any)
+	require.Len(t, w, 2)
+	assert.Equal(t, "unexplained", w[1].(map[string]any)["kind"])
+}
+
+// A year-end closure and a weekend are never warnings, with missing data allowed or not.
+func TestRunBacktest_AClosureAndAWeekendAreNoWarnings(t *testing.T) {
+	storetest.Root(t)
+	var rows []oanda.Record
+	// Christmas closure from the 24th 21:00 UTC to the 26th 23:00, the 27th in full,
+	// then the weekend.
+	ats := []time.Time{utc(2024, 12, 24, 20), utc(2024, 12, 24, 21)}
+	ats = append(ats, utc(2024, 12, 26, 23))
+	for h := 0; h <= 21; h++ {
+		ats = append(ats, utc(2024, 12, 27, h))
+	}
+	ats = append(ats, utc(2024, 12, 29, 22), utc(2024, 12, 29, 23))
+	for _, at := range ats {
+		rows = append(rows, quote(at, "1.10000", 2))
+	}
+	putRaw(t, "EURUSD", 2024, time.December, rows...)
+	buildCanonical(t, BuildRequest{Instruments: []string{"EURUSD"}, Interval: "h1", From: utc(2024, 12, 1, 0), To: utc(2025, 1, 1, 0), BuiltAt: utc(2026, 11, 15, 12)})
+	req := BacktestRequest{Instruments: []string{"EURUSD"}, Interval: "h1", From: utc(2024, 12, 1, 0), To: utc(2025, 1, 1, 0), ResultsRoot: t.TempDir()}
+
+	for _, allow := range []bool{false, true} {
+		req.AllowMissing = allow
+		res, err := RunBacktest(context.Background(), nil, req)
+
+		require.NoError(t, err)
+		assert.Empty(t, res.Warnings)
+	}
+}
+
+// The sessions around the weekly close of January 5 to 7 2024: 21:00 Friday, the
+// Saturday 12:00 bar the regular session excludes, and the Sunday 23:00 bar after the
+// missing 22:00 reopening bar.
+func edgeWeekend(t *testing.T, hours ...time.Time) {
+	t.Helper()
+	var rows []oanda.Record
+	for _, at := range hours {
+		rows = append(rows, quote(at, "1.10000", 2))
+	}
+	putRaw(t, "EURUSD", 2024, time.January, rows...)
+	buildCanonical(t, janToMar("EURUSD"))
+}
+
+func loadForJoin(t *testing.T, from, to time.Time) SeriesResult {
+	t.Helper()
+	got, err := LoadSeries(context.Background(), nil, LoadRequest{Instruments: []string{"EURUSD"}, Interval: "h1", From: from, To: to, AllowMissing: true})
+	require.NoError(t, err)
+	return got[0]
+}
+
+// An unexplained gap that a load classified, bounded by an excluded bar, survives the
+// join at either side of the boundary between warm-up and range; the unjudged
+// stretch between the two loads gets no unexplained gap of its own.
+func TestRunGaps_AnUnexplainedGapBoundedByAnExcludedBarIsKept(t *testing.T) {
+	t.Run("before the range's first bar", func(t *testing.T) {
+		storetest.Root(t)
+		edgeWeekend(t, utc(2024, 1, 5, 21), utc(2024, 1, 6, 12), utc(2024, 1, 7, 23))
+		from := utc(2024, 1, 6, 12)
+		r, w := loadForJoin(t, from, utc(2024, 1, 8, 0)), loadForJoin(t, from.AddDate(0, -1, 0), from)
+		require.Equal(t, utc(2024, 1, 7, 23), r.FirstBar)
+
+		got, err := runGaps(SourceOANDA, "h1", from, utc(2024, 1, 8, 0), r, &w)
+
+		require.NoError(t, err)
+		assert.Equal(t, []marketdata.Gap{{Instrument: "EURUSD", Kind: GapUnexplained, Start: utc(2024, 1, 7, 22), End: utc(2024, 1, 7, 23), Bars: 1}}, got)
+	})
+	t.Run("after the warm-up's last bar", func(t *testing.T) {
+		storetest.Root(t)
+		edgeWeekend(t, utc(2024, 1, 5, 19), utc(2024, 1, 6, 12), utc(2024, 1, 7, 22), utc(2024, 1, 7, 23))
+		from := utc(2024, 1, 6, 13)
+		r, w := loadForJoin(t, from, utc(2024, 1, 8, 0)), loadForJoin(t, from.AddDate(0, -1, 0), from)
+		require.Equal(t, utc(2024, 1, 5, 19), w.LastBar)
+
+		got, err := runGaps(SourceOANDA, "h1", from, utc(2024, 1, 8, 0), r, &w)
+
+		require.NoError(t, err)
+		assert.Equal(t, []marketdata.Gap{{Instrument: "EURUSD", Kind: GapUnexplained, Start: utc(2024, 1, 5, 20), End: utc(2024, 1, 5, 22), Bars: 2}}, got)
+	})
+	t.Run("a run with missing data allowed replays and says so", func(t *testing.T) {
+		storetest.Root(t)
+		edgeWeekend(t, utc(2024, 1, 5, 21), utc(2024, 1, 6, 12), utc(2024, 1, 7, 23))
+		req := BacktestRequest{Instruments: []string{"EURUSD"}, Interval: "h1", From: utc(2024, 1, 6, 12), To: utc(2024, 1, 8, 0),
+			AllowMissing: true, ResultsRoot: t.TempDir()}
+
+		res, err := RunBacktest(context.Background(), nil, req)
+
+		require.NoError(t, err)
+		assert.Equal(t, []RunWarning{{Instrument: "EURUSD", Kind: GapUnexplained, Start: utc(2024, 1, 7, 22), End: utc(2024, 1, 7, 23), Bars: 1}}, res.Warnings)
+		req.AllowMissing = false
+		_, err = RunBacktest(context.Background(), nil, req)
+		assert.ErrorIs(t, err, ErrNotLoadable, "strictness is as before")
+	})
+}
+
+// Whatever of the two loads is empty, what the other has is kept.
+func TestRunGaps_AnEmptyWarmupOrRangeKeepsTheOthersGaps(t *testing.T) {
+	storetest.Root(t)
+	holes2007(t)
+	load := func(inst string, from, to time.Time) SeriesResult {
+		got, err := LoadSeries(context.Background(), nil, LoadRequest{Instruments: []string{inst}, Interval: "h1", From: from, To: to, AllowMissing: true})
+		require.NoError(t, err)
+		return got[0]
+	}
+	from := utc(2007, 1, 9, 12)
+	rangeOf := load("GBPUSD", from, utc(2007, 1, 10, 0)) // no bar
+	warm := load("GBPUSD", from.AddDate(0, -1, 0), from) // bars on both sides of 00:00-02:00 on the 9th
+	full := load("EURUSD", from, utc(2007, 1, 10, 0))
+	require.Empty(t, rangeOf.Series.Bars)
+	require.NotEmpty(t, warm.Series.Gaps)
+	want := []marketdata.Gap{{Instrument: "GBPUSD", Kind: GapUnexplained, Start: utc(2007, 1, 9, 0), End: utc(2007, 1, 9, 2), Bars: 2}}
+
+	t.Run("no range bar: the warm-up's gaps", func(t *testing.T) {
+		got, err := runGaps(SourceOANDA, "h1", from, utc(2007, 1, 10, 0), rangeOf, &warm)
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	})
+	t.Run("no warm-up bar: the range's gaps", func(t *testing.T) {
+		for _, w := range []*SeriesResult{nil, {}} {
+			got, err := runGaps(SourceOANDA, "h1", from, utc(2007, 1, 10, 0), full, w)
+			require.NoError(t, err)
+			assert.Equal(t, full.Series.Gaps, got)
+		}
+	})
+	t.Run("neither", func(t *testing.T) {
+		got, err := runGaps(SourceOANDA, "h1", from, utc(2007, 1, 10, 0), rangeOf, &SeriesResult{})
+		require.NoError(t, err)
+		assert.Empty(t, got)
+		got, err = runGaps(SourceOANDA, "h1", from, utc(2007, 1, 10, 0), rangeOf, nil)
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+}
+
+// An instrument that has only warm-up bars still has the gaps of them in a run.
+func TestRunBacktest_AnInstrumentWithOnlyWarmupBarsKeepsItsGapWarnings(t *testing.T) {
+	storetest.Root(t)
+	holes2007(t)
+	req := BacktestRequest{Instruments: []string{"EURUSD", "GBPUSD"}, Interval: "h1",
+		From: utc(2007, 1, 9, 12), To: utc(2007, 1, 10, 0), AllowMissing: true, ResultsRoot: t.TempDir()}
+
+	res, err := RunBacktest(context.Background(), nil, req)
+
+	require.NoError(t, err)
+	assert.Equal(t, []RunWarning{
+		{Instrument: "EURUSD", Kind: GapKnownHole, Start: utc(2007, 1, 8, 23), End: utc(2007, 1, 9, 21), Bars: 22},
+		{Instrument: "GBPUSD", Kind: GapUnexplained, Start: utc(2007, 1, 9, 0), End: utc(2007, 1, 9, 2), Bars: 2},
+	}, res.Warnings)
+}
+
+func warnLines(buf *bytes.Buffer) (n int) {
+	for _, l := range bytes.Split(buf.Bytes(), []byte("\n")) {
+		if bytes.Contains(l, []byte("known_hole")) || bytes.Contains(l, []byte("unexplained")) {
+			n++
+		}
+	}
+	return n
+}
+
+// A hole across the start of the range is logged once, as the joined gap.
+func TestRunBacktest_AHoleAcrossTheStartOfTheRangeIsLoggedOnce(t *testing.T) {
+	storetest.Root(t)
+	holes2007(t)
+	var buf bytes.Buffer
+	req := BacktestRequest{Instruments: []string{"EURUSD"}, Interval: "h1",
+		From: utc(2007, 1, 9, 12), To: utc(2007, 1, 10, 0), ResultsRoot: t.TempDir()}
+
+	res, err := RunBacktest(context.Background(), slog.New(slog.NewTextHandler(&buf, nil)), req)
+
+	require.NoError(t, err)
+	require.Len(t, res.Warnings, 1)
+	assert.Equal(t, 22, res.Warnings[0].Bars)
+	assert.Equal(t, 1, warnLines(&buf), "one line, not the range's cut piece and then the whole")
+	assert.Contains(t, buf.String(), "22 bars missing")
+}
+
+// Before the join is complete the range-only warnings are the ones returned and
+// logged: here the warm-up's data changed under the run.
+func TestRunBacktest_AFailureBeforeTheJoinReturnsAndLogsTheRangeWarnings(t *testing.T) {
+	storetest.Root(t)
+	spyFebMarch2011From(t, "20110217", 500)
+	betweenLoads = func() { spyFebMarch2011From(t, "20110217", 520) }
+	t.Cleanup(func() { betweenLoads = nil })
+	var buf bytes.Buffer
+	req := spyMarch2011(t)
+	req.From, req.To = utc(2011, 2, 10, 0), utc(2011, 3, 1, 0)
+
+	res, err := RunBacktest(context.Background(), slog.New(slog.NewTextHandler(&buf, nil)), req)
+
+	require.ErrorIs(t, err, ErrDataChanged)
+	assert.Equal(t, []RunWarning{spyHole}, res.Warnings)
+	assert.Equal(t, 1, warnLines(&buf))
+}
+
+// joinCase is one row of TestRunGaps_Table: EURUSD h1 bars in January 2007, the ones of
+// the warm-up and of the range, and what the joined history lists. A bar on a Saturday
+// is excluded by the regular session, so a side that has only those has no selected bar.
+// The listed hole is 2007-01-08 23:00 to 2007-01-09 21:00 (the reviewed list).
+type joinCase struct {
+	name      string
+	warm, rng []time.Time
+	from, to  time.Time
+	want      []marketdata.Gap
+}
+
+func TestRunGaps_Table(t *testing.T) {
+	at := func(d, h int) time.Time { return utc(2007, time.January, d, h) }
+	hole := func(s, e time.Time, n int) marketdata.Gap {
+		return marketdata.Gap{Instrument: "EURUSD", Kind: GapKnownHole, Start: s, End: e, Bars: n}
+	}
+	gap := func(s, e time.Time, n int) marketdata.Gap {
+		return marketdata.Gap{Instrument: "EURUSD", Kind: GapUnexplained, Start: s, End: e, Bars: n}
+	}
+	whole := hole(at(8, 23), at(9, 21), 22)
+	for _, tc := range []joinCase{
+		// A known hole.
+		{name: "known hole inside the warm-up", warm: []time.Time{at(8, 22), at(9, 21)}, rng: []time.Time{at(9, 22), at(9, 23)},
+			from: at(9, 22), to: at(10, 0), want: []marketdata.Gap{whole}},
+		{name: "known hole across the boundary, both sides have bars", warm: []time.Time{at(8, 21), at(8, 22)}, rng: []time.Time{at(9, 21), at(9, 22)},
+			from: at(9, 12), to: at(10, 0), want: []marketdata.Gap{whole}},
+		{name: "known hole inside the range", warm: []time.Time{at(5, 10)}, rng: []time.Time{at(8, 22), at(9, 21)},
+			from: at(8, 0), to: at(10, 0), want: []marketdata.Gap{whole}},
+		{name: "known hole across the boundary, no warm-up bar: cut at From, there is no history before it",
+			rng: []time.Time{at(9, 21), at(9, 22)}, from: at(9, 12), to: at(10, 0), want: []marketdata.Gap{hole(at(9, 12), at(9, 21), 9)}},
+		{name: "known hole across the boundary, warm-up has only excluded bars: cut at From too",
+			warm: []time.Time{at(6, 12)}, rng: []time.Time{at(9, 21), at(9, 22)}, from: at(9, 12), to: at(10, 0), want: []marketdata.Gap{hole(at(9, 12), at(9, 21), 9)}},
+		{name: "known hole across the boundary, no range bar: through To",
+			warm: []time.Time{at(8, 21), at(8, 22)}, from: at(9, 2), to: at(9, 12), want: []marketdata.Gap{hole(at(8, 23), at(9, 12), 13)}},
+		{name: "known hole across the boundary, range has only excluded bars: the whole hole",
+			warm: []time.Time{at(8, 21), at(8, 22)}, rng: []time.Time{at(13, 12)}, from: at(9, 2), to: at(14, 0), want: []marketdata.Gap{whole}},
+		// An unexplained gap (a run that allows missing data).
+		{name: "unexplained gap inside the warm-up", warm: []time.Time{at(3, 10), at(3, 13)}, rng: []time.Time{at(4, 10)},
+			from: at(4, 0), to: at(5, 0), want: []marketdata.Gap{gap(at(3, 11), at(3, 13), 2)}},
+		{name: "unexplained gap inside the range", warm: []time.Time{at(3, 10)}, rng: []time.Time{at(4, 10), at(4, 13)},
+			from: at(4, 0), to: at(5, 0), want: []marketdata.Gap{gap(at(4, 11), at(4, 13), 2)}},
+		{name: "unexplained stretch across the boundary: no load judged it, nothing is made up",
+			warm: []time.Time{at(3, 10)}, rng: []time.Time{at(3, 14)}, from: at(3, 12), to: at(4, 0), want: nil},
+		{name: "warm-up of only excluded bars keeps what its load classified",
+			warm: []time.Time{at(6, 12), at(13, 12)}, rng: []time.Time{at(15, 3), at(15, 4)}, from: at(15, 0), to: at(16, 0),
+			want: []marketdata.Gap{gap(at(7, 22), at(8, 23), 25), whole, gap(at(9, 21), at(12, 22), 73)}},
+		{name: "range of only excluded bars keeps what its load classified",
+			warm: []time.Time{at(3, 10)}, rng: []time.Time{at(20, 12), at(27, 12)}, from: at(15, 0), to: at(30, 0),
+			want: []marketdata.Gap{whole, gap(at(21, 22), at(26, 22), 120)}},
+		// Nothing selected anywhere: the instrument adds no bar, so it has no gap.
+		{name: "only excluded bars on both sides", warm: []time.Time{at(6, 12), at(13, 12)}, rng: []time.Time{at(20, 12), at(27, 12)}, from: at(15, 0), to: at(30, 0), want: nil},
+		{name: "no bar at all", from: at(15, 0), to: at(30, 0), want: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storetest.Root(t)
+			var rows []oanda.Record
+			for _, b := range slices.Concat(tc.warm, tc.rng) {
+				rows = append(rows, quote(b, "1.30000", 2))
+			}
+			if len(rows) > 0 {
+				putRaw(t, "EURUSD", 2007, time.January, rows...)
+				buildCanonical(t, BuildRequest{Instruments: []string{"EURUSD"}, Interval: "h1", From: utc(2007, 1, 1, 0), To: utc(2007, 2, 1, 0), BuiltAt: utc(2026, 11, 15, 12)})
+			}
+			load := func(from, to time.Time) SeriesResult {
+				got, err := LoadSeries(context.Background(), nil, LoadRequest{Instruments: []string{"EURUSD"}, Interval: "h1", From: from, To: to, AllowMissing: true})
+				require.NoError(t, err)
+				return got[0]
+			}
+			r, w := load(tc.from, tc.to), load(tc.from.AddDate(0, -1, 0), tc.from)
+
+			got, err := runGaps(SourceOANDA, "h1", tc.from, tc.to, r, &w)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+			s := marketdata.Series{Source: "oanda", Instrument: "EURUSD", Interval: "h1", Gaps: got,
+				Bars: slices.Concat(w.Series.Bars, r.Series.Bars)}
+			assert.NoError(t, s.Validate(), "the joined series is valid, so no known hole lies over a stored bar")
+		})
+	}
+}
+
+// A spread shift is logged once, under its own message, not as a missing observation.
+func TestRunBacktest_ASpreadShiftIsLoggedOnceAsASpreadShift(t *testing.T) {
+	storetest.Root(t)
+	buildSpreadWeeks(t, "EURUSD", narrowing)
+	var buf bytes.Buffer
+	req := BacktestRequest{Instruments: []string{"EURUSD"}, Interval: "h1",
+		From: utc(2024, 2, 5, 0), To: utc(2024, 3, 1, 0), ResultsRoot: t.TempDir()}
+
+	_, err := RunBacktest(context.Background(), slog.New(slog.NewTextHandler(&buf, nil)), req)
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(buf.String(), `msg="spread shift in the range"`))
+	assert.NotContains(t, buf.String(), "missing observations")
 }

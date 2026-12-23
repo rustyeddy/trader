@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -124,38 +125,29 @@ type MonthStatus struct {
 	Digest string
 }
 
-// GapKind says whether the market calendar explains a gap in a series.
-type GapKind string
+// GapKind says whether the market calendar explains a gap in a series. It is
+// marketdata.GapKind.
+type GapKind = marketdata.GapKind
 
 // The gap kinds. A weekend gap is neither: every week has one, so it is not
 // reported.
 const (
 	// KnownClosure: the gap lies inside a year-end holiday window. Reported,
 	// never an error.
-	KnownClosure GapKind = "closure"
+	KnownClosure = marketdata.GapKnownClosure
 	// KnownHole: the provider does not have these bars and never will; the run is
 	// on the reviewed list of known provider holes. Reported, never an error.
-	KnownHole GapKind = "known_hole"
+	KnownHole = marketdata.GapKnownHole
 	// Unexplained: bars are missing that neither the calendar nor the list of known
 	// provider holes explains. An error unless the request allows missing data.
-	Unexplained GapKind = "unexplained"
+	Unexplained = marketdata.GapUnexplained
 )
 
 // Gap is a run of missing bars between two bars of a series. A series is only
 // judged between its first and last bar: a last bar that is absent may be a candle
-// still forming, which a download never stores (ADR-090).
-type Gap struct {
-	Kind GapKind
-	// Start is when the first missing bar opens; End is when the bar after the last
-	// missing one would open, so the gap is [Start, End), UTC.
-	Start, End time.Time
-	// Bars counts the missing bars.
-	Bars int
-}
-
-func (g Gap) String() string {
-	return fmt.Sprintf("%s %s %s, %d bars", g.Kind, g.Start.UTC().Format("2006-01-02T15:04Z"), g.End.UTC().Format("2006-01-02T15:04Z"), g.Bars)
-}
+// still forming, which a download never stores (ADR-090). It is marketdata.Gap; in
+// LoadResult.Gaps its Instrument is not set.
+type Gap = marketdata.Gap
 
 // PartitionInput identifies one canonical month of quote data that a load read,
 // from the month's own metadata: the raw bytes it was built from and the rules it
@@ -176,6 +168,10 @@ type PartitionInput struct {
 // ones, never the weekly close. When Load fails with ErrIncomplete the Series is
 // empty and Months is still complete; Gaps is complete when the months were
 // loadable and the gaps are what failed it.
+//
+// Series.Gaps is the part of that picture that is a missing observation (a known
+// hole, or an unexplained gap that was allowed), and also the known holes before the
+// first and after the last bar, which the load does not judge; closures are not in it.
 type LoadResult struct {
 	Series marketdata.Series
 	Months []MonthStatus
@@ -371,7 +367,49 @@ func loadFrom(ctx context.Context, req LoadRequest, series canonical.Series) (Lo
 		return result, &IncompleteError{Instrument: req.Instrument, Gaps: unexplained}
 	}
 	result.Series.Bars = selected
+	if result.Series.Gaps, err = seriesGaps(req, result, result.Data != nil); err != nil {
+		return LoadResult{Months: result.Months, Data: result.Data, FirstBar: result.FirstBar, LastBar: result.LastBar, Excluded: result.Excluded, Inputs: result.Inputs}, err
+	}
 	return result, nil
+}
+
+// seriesGaps is what Series.Gaps holds for a successful load: the gaps the load
+// classified that are missing observations (a known hole, or an unexplained gap the
+// request allowed), and the known holes before the first and after the last bar,
+// which the load does not judge (a candle still forming is not a hole, and nothing
+// is inferred there: no unexplained gap is made up for a stretch no one judged). A
+// closure is not missing and is left out, and so are weekends, which are never gaps.
+// Each gap names the instrument, and the list is in time order. A range with no bar
+// has none: all of it is missing, which is not a gap between bars.
+//
+// An excluded bar (the weekly close) can bound a classified gap on the side of the
+// first selected bar or the last: an unexplained one there is kept, since only the
+// load judged it; a known hole there is the same hole head or tail finds, so it is
+// left to them.
+func seriesGaps(req LoadRequest, r LoadResult, trade bool) ([]marketdata.Gap, error) {
+	if r.FirstBar.IsZero() {
+		return nil, nil
+	}
+	head, err := KnownHolesIn(req.Source, req.Instrument, req.Interval, trade, req.From.UTC(), r.FirstBar)
+	if err != nil {
+		return nil, err
+	}
+	tail, err := KnownHolesIn(req.Source, req.Instrument, req.Interval, trade, r.LastBar.Add(time.Nanosecond), req.To.UTC())
+	if err != nil {
+		return nil, err
+	}
+	out := slices.Concat(head, tail)
+	for _, g := range r.Gaps {
+		atEdge := g.Start.Before(r.FirstBar) || g.Start.After(r.LastBar)
+		if g.Kind == Unexplained || (g.Kind == KnownHole && !atEdge) {
+			out = append(out, g)
+		}
+	}
+	for i := range out {
+		out[i].Instrument = req.Instrument
+	}
+	slices.SortFunc(out, func(a, b Gap) int { return a.Start.Compare(b.Start) })
+	return out, nil
 }
 
 // regularSession returns the quote bars that do not open in the weekly close, in

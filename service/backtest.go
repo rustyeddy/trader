@@ -86,8 +86,10 @@ type BacktestRun struct {
 	Data []RunData
 	// Session is run.json's session: the selection, and what it left out.
 	Session RunSession
-	// Warnings are run.json's warnings (RunWarning): the known provider holes in
-	// the range that the run was replayed across, and the spread shifts in it.
+	// Warnings are run.json's warnings (RunWarning): the known provider holes, and
+	// the gaps nothing explains when the run allowed missing data, that the run was
+	// replayed across (in its warm-up, the range and between them), and the spread
+	// shifts in it.
 	Warnings []RunWarning
 }
 
@@ -142,10 +144,15 @@ func measured(r SeriesResult) bool {
 }
 
 // RunWarning is something a run's reader should know that did not stop it: a run
-// of bars inside the range that is on the reviewed list of known provider holes
-// (GapKnownHole), bars the provider does not have, so the replay went from the bar
-// before them to the bar after (#822). An unexplained gap is never a warning: it
-// fails the load unless missing data is allowed. The other kind is
+// of bars inside the history the run replayed (the month before its range, the
+// range, and the stretch between them) that no observation exists for, so the
+// replay went from the bar before them to the bar after (#822, #843). Its Kind is
+// GapKnownHole, bars the provider does not have, or GapUnexplained, bars nothing
+// explains. In the range an unexplained gap is there only when the request allowed
+// missing data: without it the gap fails the load and is never a warning. The
+// warm-up is always read allowing missing data (warmupBars), so its unexplained
+// gaps are listed. A year-end closure and
+// a weekend are not missing and are never warnings. The other kind is
 // WarnSpreadShift: a lasting change of the quoted spread inside the range, so a
 // run's costs are not the same before and after it (#834).
 type RunWarning struct {
@@ -205,42 +212,90 @@ func (w RunWarning) String() string {
 		w.Start.UTC().Format(time.RFC3339), w.End.UTC().Format(time.RFC3339))
 }
 
-// runWarnings is a RunWarning for every known provider hole in the range of the
-// loaded series, in instrument and time order: those before the first bar and
-// after the last (the ends of the range, which a load does not judge,
-// mdservice.KnownHolesIn) as well as those between bars (SeriesResult.Gaps). A
+// runWarnings is a RunWarning for every missing observation in the range of the
+// loaded series, in instrument and time order: the known provider holes and, when
+// the run allowed missing data, the unexplained gaps, those before the first bar
+// and after the last (the ends of the range, which a load does not judge, as far as
+// they are known holes) as well as those between bars. They are the series' Gaps. A
 // series with no bar has none: its run fails for want of bars.
-func runWarnings(source, interval string, from, to time.Time, loaded []SeriesResult) ([]RunWarning, error) {
+func runWarnings(loaded []SeriesResult) []RunWarning {
 	var ws []RunWarning
-	add := func(instrument string, gs []Gap) {
-		for _, g := range gs {
-			if g.Kind == GapKnownHole {
-				ws = append(ws, RunWarning{Instrument: instrument, Kind: g.Kind, Start: g.Start.UTC(), End: g.End.UTC(), Bars: g.Bars})
+	for _, r := range loaded {
+		ws = append(ws, gapWarnings(r.Instrument, r.Series.Gaps)...)
+	}
+	return ws
+}
+
+// gapWarnings is a RunWarning for each gap, which are missing observations.
+func gapWarnings(instrument string, gs []marketdata.Gap) []RunWarning {
+	ws := make([]RunWarning, 0, len(gs))
+	for _, g := range gs {
+		ws = append(ws, RunWarning{Instrument: instrument, Kind: g.Kind, Start: g.Start.UTC(), End: g.End.UTC(), Bars: g.Bars})
+	}
+	return ws
+}
+
+// runGaps is the gaps of one instrument over the warm-up, the range and the stretch
+// between them, in order, from what the two loads classified. One rule covers every
+// combination of a side that has selected bars, only bars the regular session
+// excluded, or none:
+//
+//   - A side's own gaps are its Series.Gaps when it selected a bar and, when it
+//     selected none, the gaps its load classified (SeriesResult.Gaps) between the bars
+//     it saw, the excluded ones too. Unexplained gaps are all kept: only a load can
+//     judge one, and none is made up for a stretch no load judged.
+//   - Known holes are asked for once over the stretch the loads left unjudged, [lo, hi),
+//     uncut: from the last warm-up bar (or the request's From when the warm-up
+//     selected none) to the first bar of the range (or the request's To when the range
+//     selected none). The known holes either side had listed there, cut at From or To,
+//     are replaced by that lookup.
+//
+// An instrument with no selected bar on either side adds nothing to the replay and
+// has no gaps, as a series with no bar has none. The warm-up load allows missing
+// data, so its unexplained gaps are listed with their kind; they do not make the run
+// fail, as before.
+func runGaps(source, interval string, from, to time.Time, r SeriesResult, warm *SeriesResult) ([]marketdata.Gap, error) {
+	warmed := warm != nil && len(warm.Series.Bars) > 0
+	ranged := len(r.Series.Bars) > 0
+	if !warmed && !ranged {
+		return nil, nil
+	}
+	own := func(x *SeriesResult) []marketdata.Gap {
+		if x == nil {
+			return nil
+		}
+		if len(x.Series.Bars) > 0 {
+			return x.Series.Gaps
+		}
+		var out []marketdata.Gap
+		for _, g := range x.Gaps {
+			if g.Kind != GapKnownClosure {
+				g.Instrument = r.Instrument
+				out = append(out, g)
 			}
 		}
+		return out
 	}
-	for _, r := range loaded {
-		if r.FirstBar.IsZero() {
-			continue
-		}
-		trade := r.Data != nil
-		head, err := mdservice.KnownHolesIn(source, r.Instrument, interval, trade, from, r.FirstBar)
-		if err != nil {
-			return nil, err
-		}
-		tail, err := mdservice.KnownHolesIn(source, r.Instrument, interval, trade, r.LastBar.Add(time.Nanosecond), to)
-		if err != nil {
-			return nil, err
-		}
-		add(r.Instrument, head)
-		// A gap may lie before the first bar of the selection, bounded by a bar it
-		// excluded; head and tail already cover those.
-		add(r.Instrument, slices.DeleteFunc(slices.Clone(r.Gaps), func(g Gap) bool {
-			return g.Start.Before(r.FirstBar) || g.Start.After(r.LastBar)
-		}))
-		add(r.Instrument, tail)
+	lo, hi := from.UTC(), to.UTC()
+	if warmed {
+		lo = warm.LastBar.Add(time.Nanosecond)
 	}
-	return ws, nil
+	if ranged {
+		hi = r.FirstBar
+	}
+	stretch, err := mdservice.KnownHolesIn(source, r.Instrument, interval, r.Data != nil, lo, hi)
+	if err != nil {
+		return nil, err
+	}
+	out := slices.DeleteFunc(slices.Concat(own(warm), own(&r)), func(g marketdata.Gap) bool {
+		return g.Kind == GapKnownHole && !g.Start.Before(lo) && g.Start.Before(hi)
+	})
+	for _, g := range stretch {
+		g.Instrument = r.Instrument
+		out = append(out, g)
+	}
+	slices.SortFunc(out, func(a, b marketdata.Gap) int { return a.Start.Compare(b.Start) })
+	return out, nil
 }
 
 // BacktestSummary is a completed run's summary: the engine's, and what its bars
@@ -424,8 +479,8 @@ func withWarmup(data []RunData, warm map[string][]marketdata.Bar) {
 var betweenLoads func()
 
 // runBacktest loads and replays, writing the engine's journal to journal. It
-// returns what the loaded bars were (runData) and their known provider holes
-// (runWarnings, each also logged as a warning) whenever they loaded, also when the
+// returns what the loaded bars were (runData) and the gaps in them (runWarnings,
+// each also logged as a warning) whenever they loaded, also when the
 // replay then fails. It sets session to what the selection left out, as far as the
 // bars loaded.
 func runBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest, source string, journal, account io.Writer, session *RunSession) (*trader.Result, []RunData, []RunWarning, error) {
@@ -448,13 +503,18 @@ func runBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest, sou
 		return nil, nil, nil, fmt.Errorf("backtest %s: %w: %w", what, err, errors.Join(causes...))
 	}
 	data := runData(results)
-	warnings, err := runWarnings(source, req.Interval, req.From, req.To, results)
-	if err != nil {
-		return nil, data, nil, fmt.Errorf("backtest %s: %w", what, err)
-	}
-	if log != nil {
-		for _, w := range warnings {
-			log.Warn("known provider hole in the range", "warning", w.String())
+	// The range's own warnings are what is reported if the run stops before the
+	// warm-up is joined to it.
+	warnings := runWarnings(results)
+	logWarnings := func(ws []RunWarning) {
+		if log != nil {
+			for _, w := range ws {
+				msg := "missing observations"
+				if w.Spread != nil {
+					msg = "spread shift in the range"
+				}
+				log.Warn(msg, "warning", w.String())
+			}
 		}
 	}
 
@@ -463,6 +523,7 @@ func runBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest, sou
 		bars += len(r.Series.Bars)
 	}
 	if bars == 0 {
+		logWarnings(warnings)
 		return nil, data, warnings, fmt.Errorf("backtest %s: no bars in the range", what)
 	}
 	if betweenLoads != nil {
@@ -470,13 +531,28 @@ func runBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest, sou
 	}
 	warm, warmLoads, err := warmupBars(ctx, log, req, source, results)
 	if err != nil {
+		logWarnings(warnings)
 		return nil, data, warnings, fmt.Errorf("backtest %s: %w", what, err)
 	}
 	*session = runSession(req.AsRecorded, results, warmLoads)
 	withWarmup(data, warm)
+	// The warm-up, the range and what lies between them are one history to the
+	// replay: each instrument's series and its warnings are made together from it.
+	var gapWarns, shiftWarns []RunWarning
 	series := make([]marketdata.Series, 0, len(results))
 	for _, r := range results {
+		var warmLoad *SeriesResult
+		if l, ok := warmLoads[r.Instrument]; ok {
+			warmLoad = &l
+		}
+		gaps, err := runGaps(source, req.Interval, req.From, req.To, r, warmLoad)
+		if err != nil {
+			logWarnings(warnings)
+			return nil, data, warnings, fmt.Errorf("backtest %s: %w", what, err)
+		}
+		gapWarns = append(gapWarns, gapWarnings(r.Instrument, gaps)...)
 		s := r.Series
+		s.Gaps = gaps
 		if w := warm[r.Instrument]; len(w) > 0 {
 			s.Bars = append(append(make([]marketdata.Bar, 0, len(w)+len(s.Bars)), w...), s.Bars...)
 		}
@@ -484,13 +560,11 @@ func runBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest, sou
 		// The warm-up is the history a shift in the range's first days is judged
 		// against; a range that starts after a shift cannot show it.
 		for _, sh := range spreadShiftInfos(s.Bars, req.From, req.To) {
-			w := RunWarning{Instrument: r.Instrument, Kind: WarnSpreadShift, Start: sh.Time, Spread: &sh}
-			warnings = append(warnings, w)
-			if log != nil {
-				log.Warn("spread shift in the range", "warning", w.String())
-			}
+			shiftWarns = append(shiftWarns, RunWarning{Instrument: r.Instrument, Kind: WarnSpreadShift, Start: sh.Time, Spread: &sh})
 		}
 	}
+	warnings = append(gapWarns, shiftWarns...)
+	logWarnings(warnings)
 	res, err := trader.RunSeriesWith(ctx, trader.RunOptions{Journal: journal, Account: account, Remote: req.Remote,
 		ResearchOnly: req.ResearchOnly}, what, req.From, series...)
 	if err != nil {

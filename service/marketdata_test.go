@@ -993,3 +993,49 @@ func TestCoverageState_AgreesForATradeSeries(t *testing.T) {
 		})
 	}
 }
+
+// holes2007 puts January 2007 raw hourly quotes for two instruments and builds them:
+// EURUSD has no candle from 2007-01-08 23:00 to 2007-01-09 21:00, which is on the
+// reviewed list of known provider holes, and GBPUSD none from 00:00 to 02:00 on the
+// 9th, which no list explains.
+func holes2007(t *testing.T) {
+	t.Helper()
+	at := func(d, h int) time.Time { return utc(2007, time.January, d, h) }
+	q := func(ts ...time.Time) []oanda.Record {
+		var out []oanda.Record
+		for _, x := range ts {
+			out = append(out, quote(x, "1.30000", 2))
+		}
+		return out
+	}
+	putRaw(t, "EURUSD", 2007, time.January, q(at(8, 21), at(8, 22), at(9, 21), at(9, 22))...)
+	putRaw(t, "GBPUSD", 2007, time.January, q(at(8, 22), at(8, 23), at(9, 2), at(9, 3))...)
+	buildCanonical(t, BuildRequest{Instruments: []string{"EURUSD", "GBPUSD"}, Interval: "h1",
+		From: utc(2007, 1, 1, 0), To: utc(2007, 2, 1, 0), BuiltAt: utc(2026, 11, 15, 12)})
+}
+
+func TestLoadSeries_SeriesGapsAreEachInstrumentsOwn(t *testing.T) {
+	storetest.Root(t)
+	holes2007(t)
+	req := LoadRequest{Instruments: []string{"EURUSD", "GBPUSD"}, Interval: "h1", From: utc(2007, 1, 8, 0), To: utc(2007, 1, 10, 0)}
+
+	strict, err := LoadSeries(context.Background(), nil, req)
+	req.AllowMissing = true
+	allowed, aerr := LoadSeries(context.Background(), nil, req)
+
+	require.ErrorIs(t, err, ErrNotLoadable, "the unexplained GBPUSD gap still fails a strict load")
+	require.Len(t, strict, 2)
+	assert.Equal(t, []marketdata.Gap{{Instrument: "EURUSD", Kind: GapKnownHole, Start: utc(2007, 1, 8, 23), End: utc(2007, 1, 9, 21), Bars: 22}},
+		strict[0].Series.Gaps, "the known hole is listed on a series that loaded")
+	assert.Empty(t, strict[1].Series.Gaps, "a failed load has no series")
+	require.NoError(t, aerr)
+	assert.Equal(t, strict[0].Series.Gaps, allowed[0].Series.Gaps)
+	assert.Equal(t, []marketdata.Gap{{Instrument: "GBPUSD", Kind: GapUnexplained, Start: utc(2007, 1, 9, 0), End: utc(2007, 1, 9, 2), Bars: 2}},
+		allowed[1].Series.Gaps)
+	for _, r := range allowed {
+		assert.NoError(t, r.Series.Validate())
+		require.Len(t, r.Gaps, 1)
+		assert.Empty(t, r.Gaps[0].Instrument, "SeriesResult.Gaps is as it was: no instrument")
+		assert.Equal(t, r.Gaps[0].Start, r.Series.Gaps[0].Start)
+	}
+}
