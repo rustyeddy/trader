@@ -286,6 +286,8 @@ checked, and downloaded again, and the candles are not there) is reported as a
 equity calendar: the sessions missing from Stooq's archived snapshot (SPY on
 2011-02-17, QQQ on 1999-11-16, and the composite SPY's copy of the first) are on the
 list, since Stooq is a historical source that is never downloaded again.
+`status` and `audit` describe what the files hold, so they count every bar, the weekly
+close included, unlike a backtest or a bars request (see [Regular session](#regular-session)).
 `status` does not judge the ends of the range. `audit` and the REST bars coverage also
 count the bars missing after the last one (see [Auditing a range](#auditing-a-range)).
 
@@ -688,6 +690,30 @@ passes with `--allow-missing`.
 temporary directory using your token from the environment, verifies what landed on
 disk and prints only PASS or FAIL (details in `bin/smoke.log`). It is not part of
 `make check`.
+
+### Regular session
+
+The canonical FX files can hold bars from the weekly close. A backtest, its warm-up, a
+strategy run and a bars request leave them out by default: a bar that opens from Friday
+17:00 (inclusive) to Sunday 17:00 (exclusive) New York time, so the rule follows daylight
+saving time and the Sunday 17:00 reopening bar stays. An excluded bar cannot warm up a
+strategy, signal or fill. Holiday hours are not excluded. Trade-price sources (`stooq`,
+`alpaca`, `composite`) hold exchange sessions only and are unaffected.
+
+To diagnose what was recorded, ask for it: `trader backtest --as-recorded`, or
+`session=as_recorded` on a [bars request](rest-api.md#regular-session) (Go:
+`barclient.Request.AsRecorded`). `data status` and `data audit` always read as recorded.
+Neither selection changes a file, and nothing is shifted or filled. `run.json` records
+the choice and what it left out:
+
+```json
+"session": {"selection": "regular",
+            "instruments": [{"instrument": "EURUSD", "excluded_bars": 48, "warmup_excluded_bars": 0}]}
+```
+
+`selection` is `regular` or `as_recorded`; `excluded_bars` counts the range and
+`warmup_excluded_bars` the month before it. `instruments` is absent when the bars never
+loaded. A strategy client's run always takes the regular session.
 
 ## trader backtest
 
@@ -1240,7 +1266,7 @@ name under the results root (`--results-root`, then `TRADER_RESULTS_ROOT`, then
 missing). Three files are enough to read a run:
 
 - `run.json`: the RunID, kind (`backtest`), strategy, source, interval, instruments,
-  range, [`settings`](#run-settings), wall-clock `started_at` and `ended_at`, `status` (`running` while it runs,
+  range, [`session`](#regular-session), [`settings`](#run-settings), wall-clock `started_at` and `ended_at`, `status` (`running` while it runs,
   then `completed`, `failed` or `cancelled`), `error` and, for a completed run, the
   engine's `result` (orders, trades, balance, equity, open positions, and the
   metrics below). A run that was cut off, say by a crash, still says `running`. A

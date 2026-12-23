@@ -29,6 +29,7 @@ trader serve --listen 127.0.0.1:9000 --data-root /srv/data
 | `cursor` | no | `next_cursor` of the previous page; keep every other parameter (except `limit`) the same |
 | `as_of` | no | RFC 3339; keep only the bars that were available at that instant (see Look-ahead) |
 | `partial` | no | `true` (default) serves what exists and describes what is missing; `false` is strict |
+| `session` | no | `regular` (default) or `as_recorded`, a diagnostic (see [Regular session](#regular-session)) |
 
 An unknown or repeated parameter is a `400`, so a typo is never silently ignored.
 
@@ -41,6 +42,7 @@ An unknown or repeated parameter is a `400`, so a typo is never silently ignored
   "interval": "h1",
   "from": "2024-05-20T00:00:00Z",
   "to": "2024-05-21T00:00:00Z",
+  "session": "regular",
   "bars": [
     {
       "time": "2024-05-20T00:00:00Z",
@@ -129,11 +131,28 @@ snapshot:
 `factor` is what every Stooq price was multiplied by. A session either provider lacks is
 an `unexplained` gap (Stooq's 2011-02-17 is one); nothing fills it from the other.
 
+## Regular session
+
+By default a read of FX (`oanda`) bars is of the **regular session**: a bar that opens
+from Friday 17:00 (inclusive) to Sunday 17:00 (exclusive) in `America/New_York` is left
+out. The rule follows New York time, so in UTC it moves with daylight saving time, and
+the Sunday 17:00 reopening bar stays. It applies to `h1` and `d1`. It excludes the weekly
+close only: year-end holiday hours are served as they are (they are still reported as
+`closure` gaps when bars are missing in them).
+
+`session=as_recorded` serves every observation the canonical files hold, for diagnosis.
+Nothing is deleted or changed by either selection, and no bar is shifted or filled. The
+response's `session` names the selection, `source` and `from`/`to` say what it was read
+from, and `coverage.summary.excluded_bars` counts what was left out from this page's start
+to `to` (on the first page, the whole range), whatever `as_of`. Trade-price sources
+(`stooq`, `alpaca`, `composite`) hold exchange sessions only, so the two selections are the
+same for them.
+
 ## Pages never repeat or skip
 
 Follow `next_cursor` until it is absent. The same request always returns the same
 bars, and the pages together are exactly the whole range. A cursor only works with the
-query it came from (`instrument`, `interval`, `from`, `to`, `as_of`, `partial`;
+query it came from (`instrument`, `interval`, `from`, `to`, `as_of`, `partial`, `session`;
 `limit` may change); anything else is a `400`.
 
 ## Coverage: missing data is never hidden
@@ -150,7 +169,8 @@ query it came from (`instrument`, `interval`, `from`, `to`, `as_of`, `partial`;
 - `complete`: `true` when no month is bad, missing or stale and no bars are missing that
   nothing explains, inside the series or after its last bar. It describes the range **from this page's start to `to`**: the first
   page describes the whole range, a later page only what remains.
-- `summary`: counts of months by state and of gaps by kind.
+- `summary`: counts of months by state and of gaps by kind, and `excluded_bars`
+  (see [Regular session](#regular-session)).
 - `months`: the months overlapping this page that are not fully loaded, each with its
   `state`: `bad` (the month has bad records; its good bars are served), `missing` (no
   canonical file), or `stale` (a file from another build; it is never served).
@@ -410,6 +430,11 @@ res, err := c.Bars(ctx, barclient.Request{Instrument: "EURUSD", Interval: "h1", 
   no other validator), with exact `num.Price` prices decoded by `num.Price`'s own JSON.
   A price that does not decode, or a basis object sent with no prices, is `ErrInvalidBar`. On any error the result is
   empty: a partial result is never returned.
+- `Request.AsRecorded` asks for `session=as_recorded`. `Result.Session` is the selection
+  the server reported and `Result.ExcludedBars` the first page's count. A response of the
+  other selection, or an `AsRecorded` request a server does not echo, is `ErrMismatch`. An
+  empty `Session` is a server or saved export from before the selection existed: its bars
+  are as recorded.
 - Every page must describe the requested series and range, and every bar must open in
   `[from, to)` and, with `AsOf`, be available at it. Any mismatch is `ErrMismatch`.
 - Coverage is per page. `Result.Pages` keeps each page's raw `coverage` and `data` in
