@@ -107,6 +107,7 @@ func (bt *backtest) runSeriesFrom(ctx context.Context, tr *trader, tradeFrom tim
 			return err
 		}
 	}
+	tr.tail, tr.counts = reveal.unclosed(), reveal.counts()
 	return nil
 }
 
@@ -153,6 +154,9 @@ type result struct {
 	// nothing to average or divide.
 	averageWin, averageLoss, expectancy *num.Money
 	profitFactor                        *num.Rate
+
+	// missing is what the run knew it did not observe; nil without a gap.
+	missing *MissingObservations
 }
 
 // tradeStats sets the trade statistics from the gross profit (the sum of the
@@ -284,6 +288,9 @@ func newResult(scenario string, bars int, tr *trader) (*result, error) {
 	if err := r.tradeStats(grossProfit, grossLoss); err != nil {
 		return nil, err
 	}
+	if r.missing, err = tr.missing(); err != nil {
+		return nil, err
+	}
 	for _, instrument := range act.positionSymbols() {
 		r.open = append(r.open, *act.positions[instrument])
 	}
@@ -326,6 +333,11 @@ func (r *result) write(w io.Writer) error {
 	}
 	if e := r.evidence; e != nil {
 		fmt.Fprintf(&b, "  evidence: %s (%s)\n", e.Class, strings.Join(e.Reasons, ", "))
+	}
+	if r.missing != nil {
+		if err := r.missing.write(&b, r.trades); err != nil {
+			return err
+		}
 	}
 	_, err = io.WriteString(w, b.String())
 	return err

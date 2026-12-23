@@ -14,8 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rustyeddy/trader"
 	"github.com/rustyeddy/trader/internal/store/storetest"
 	"github.com/rustyeddy/trader/marketdata"
+	"github.com/rustyeddy/trader/num"
+	"github.com/rustyeddy/trader/service"
 	"github.com/rustyeddy/trader/strategy"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -533,4 +536,57 @@ func TestStrategyRuns_AnUnknownInstrumentIsAFailedRunWithItsRunID(t *testing.T) 
 	assert.NotEmpty(t, res.RunID)
 	assert.NotEmpty(t, res.Error)
 	require.NoError(t, stop())
+}
+
+// missingWith is a summary whose report has n affected trades and n open positions.
+func missingWith(n int) service.BacktestSummary {
+	usd := num.MustParseCurrency("USD")
+	zero := num.MustParseMoney("0", usd)
+	m := &trader.MissingObservations{Gaps: 3, TradesAffected: n, OpenAffected: n, SignalKnown: true,
+		RealizedAffected: zero, RealizedUnaffected: zero}
+	for i := range n {
+		at := time.Date(2010, 1, 4, 0, 0, 0, 0, time.UTC).Add(time.Duration(i) * time.Hour)
+		m.Trades = append(m.Trades, trader.TradeExposure{Instrument: "EURUSD", Direction: "long", EntryTime: at, ExitTime: at,
+			Holding: true, MissingBars: 2, PnL: num.MustParseMoney("-48.78", usd)})
+		m.Open = append(m.Open, trader.PositionExposure{Instrument: "EURUSD", Direction: "short", EntryTime: at, Holding: true})
+	}
+	return service.BacktestSummary{Summary: trader.Summary{Strategy: "remote", Missing: m,
+		InitialBalance: zero, Realized: zero, Unrealized: zero, Balance: zero, Equity: zero}}
+}
+
+// The result message to a strategy client carries at most maxWireRows rows of each list, with
+// the full counts; at the limit nothing is cut, and the summary passed in is not changed.
+func TestWireSummary_CutsTheListsAtTheLimitAndKeepsTheCounts(t *testing.T) {
+	for _, tc := range []struct{ rows, want int }{{0, 0}, {maxWireRows, maxWireRows}, {maxWireRows + 1, maxWireRows}} {
+		in := missingWith(tc.rows)
+
+		got := wireSummary(in)
+
+		require.Len(t, got.Missing.Trades, tc.want)
+		require.Len(t, got.Missing.Open, tc.want)
+		assert.Equal(t, tc.rows, got.Missing.TradesAffected, "the count is the full one")
+		assert.Equal(t, tc.rows, got.Missing.OpenAffected)
+		assert.Len(t, in.Missing.Trades, tc.rows, "the caller's summary keeps every row")
+		assert.Len(t, in.Missing.Open, tc.rows)
+	}
+	assert.Nil(t, wireSummary(service.BacktestSummary{}).Missing, "a run without gaps has nothing to cut")
+}
+
+// 90,000 affected trades made a result of more than 18 MB, which the strategy protocol's
+// 16 MiB frame refuses; the cut message is far below it, and the first rows are the first.
+func TestWireSummary_AHugeReportFitsTheFrame(t *testing.T) {
+	const frame = 16 << 20 // strategy.maxMessage
+	in := missingWith(90000)
+	full, err := json.Marshal(in.Missing) // the rest of a summary is a few kilobytes
+	require.NoError(t, err)
+	require.Greater(t, len(full), frame, "the uncut result would not be delivered")
+
+	got, err := json.Marshal(wireSummary(in).Missing)
+	require.NoError(t, err)
+
+	assert.Less(t, len(got), frame/10)
+	var back trader.MissingObservations
+	require.NoError(t, json.Unmarshal(got, &back))
+	assert.Equal(t, in.Missing.Trades[:maxWireRows], back.Trades)
+	assert.Equal(t, 90000, back.TradesAffected)
 }

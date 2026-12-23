@@ -58,7 +58,7 @@ func strategyRuns(log *slog.Logger, resultsRoot string) strategy.RunHandler {
 			log.Warn("strategy run ended", "run", res.RunID, "status", res.Status, "error", err)
 			return res, nil
 		}
-		summary, err := json.Marshal(run.BacktestSummary())
+		summary, err := json.Marshal(wireSummary(run.BacktestSummary()))
 		if err != nil {
 			return res, fmt.Errorf("summary: %w", err)
 		}
@@ -66,4 +66,26 @@ func strategyRuns(log *slog.Logger, resultsRoot string) strategy.RunHandler {
 		log.Info("strategy run ended", "run", res.RunID, "status", res.Status)
 		return res, nil
 	}
+}
+
+// maxWireRows is how many rows of the missing-observations report (trades, and open
+// positions) the result message to a strategy client carries, each. A message over the
+// strategy protocol's 16 MiB frame is not delivered at all, and the report has a row for
+// each affected trade, so the message is cut here, in the one place it is built.
+const maxWireRows = 1000
+
+// wireSummary is the summary as the strategy client receives it: the same, with at most
+// maxWireRows rows in each list of the missing-observations report. The counts
+// (trades_affected, open_affected) keep the full numbers, so a reader sees that rows were
+// left out. run.json keeps every row. The summary passed in is not changed.
+func wireSummary(s service.BacktestSummary) service.BacktestSummary {
+	m := s.Missing
+	if m == nil || len(m.Trades) <= maxWireRows && len(m.Open) <= maxWireRows {
+		return s
+	}
+	cut := *m
+	cut.Trades = m.Trades[:min(len(m.Trades), maxWireRows):min(len(m.Trades), maxWireRows)]
+	cut.Open = m.Open[:min(len(m.Open), maxWireRows):min(len(m.Open), maxWireRows)]
+	s.Missing = &cut
+	return s
 }

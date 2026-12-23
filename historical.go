@@ -74,6 +74,11 @@ type Summary struct {
 	// Settings.FillPricePolicy). Absent for a run made before it was
 	// recorded, and for the scenario regression.
 	PriceSeries []PriceSeries `json:"price_series,omitempty"`
+	// Missing is what the run knew it did not observe: known gaps and the trades and
+	// positions they touch (see MissingObservations). Absent when no series of the run
+	// lists a gap, so the summary of such a run is as it was. The numbers above are
+	// never edited by it.
+	Missing *MissingObservations `json:"missing,omitempty"`
 }
 
 // PriceSeries is how one instrument's traded bars were priced.
@@ -160,6 +165,11 @@ func (r *Result) Summary() Summary {
 		s.Evidence = &Evidence{Class: e.Class, Reasons: slices.Clone(e.Reasons)}
 	}
 	s.PriceSeries = slices.Clone(x.priceSeries)
+	if x.missing != nil {
+		m := *x.missing
+		m.Trades, m.Open = slices.Clone(m.Trades), slices.Clone(m.Open)
+		s.Missing = &m
+	}
 	for _, p := range x.open {
 		s.Open = append(s.Open, Position{Instrument: p.instrument, Direction: p.direction.String(), Units: p.units,
 			EntryPrice: p.entryPrice, MarkPrice: p.markPrice})

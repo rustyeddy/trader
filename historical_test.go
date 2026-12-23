@@ -1169,9 +1169,10 @@ func withHole(s marketdata.Series, from, to int) marketdata.Series {
 	return out
 }
 
-// Telling EMAX of a gap changes no order, fill, trade, summary or file: a run over a
-// series with a known hole is byte for byte the run over the same bars with no gap
-// listed. The warm-up variant puts the hole before the range.
+// Telling EMAX of a gap changes no order, fill, trade or journal: a run over a series
+// with a known hole is byte for byte the run over the same bars with no gap listed, but
+// for the report of what was not observed (the summary's "missing" and its text lines).
+// The warm-up variant puts the hole before the range, where nothing is reported.
 func TestRunSeriesWith_TellingEMAXOfAGapChangesNothingItWrites(t *testing.T) {
 	captureLogs(t)
 	for _, tc := range []struct {
@@ -1192,9 +1193,11 @@ func TestRunSeriesWith_TellingEMAXOfAGapChangesNothingItWrites(t *testing.T) {
 				var j, a bytes.Buffer
 				res, err := RunSeriesWith(context.Background(), RunOptions{Journal: &j, Account: &a}, "x", tc.tradeAt, eur, gbp)
 				require.NoError(t, err)
-				var out bytes.Buffer
-				require.NoError(t, res.Write(&out))
-				return out.String(), j.String(), a.String()
+				sum := res.Summary()
+				sum.Missing = nil // the report of the gap is the one addition; see exposure_test.go
+				b, err := json.Marshal(sum)
+				require.NoError(t, err)
+				return string(b), j.String(), a.String()
 			}
 			s1, j1, a1 := run(false)
 			s2, j2, a2 := run(true)

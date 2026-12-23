@@ -146,6 +146,13 @@ type trader struct {
 	// accountLog, when not nil, observes the account around every frame.
 	accountLog *accountLog
 
+	// closed is the engine's record of the gaps the traded frames closed, in order;
+	// tail the gaps after an instrument's last bar and counts the totals over the run's
+	// series (exposure.go reads them after the run). All are empty for a run without gaps.
+	closed []closedGap
+	tail   []marketdata.Gap
+	counts gapCounts
+
 	// feedbackLog is what a strategy that wants feedback has been told.
 	feedbackLog feedbackLog
 }
@@ -177,6 +184,8 @@ func (tr *trader) onFrame(ctx context.Context, f frame) error {
 		}
 		return fmt.Errorf("broker on frame at %s: %w", f.availableAt.Format(time.RFC3339), err)
 	}
+
+	tr.noteClosed(f)
 
 	// The frame is accepted and executed. A gapAware strategy is now told of the gaps
 	// the frame's bars close: in the closing bar's frame, before the feedback and

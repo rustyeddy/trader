@@ -183,6 +183,12 @@ type order struct {
 	// made outside the trader, such as the broker's own exits.
 	decidedAt time.Time
 
+	// gapSignal is set by a strategy that knows its signal rested on an indicator
+	// that spanned a known gap when it decided this open (EMAX). It is only recorded,
+	// to be reported with the trade (exposure.go); false does not say the signal was
+	// clean for a strategy that does not set it.
+	gapSignal bool
+
 	// decisionClose is the close of the instrument's bar in the frame the order
 	// was decided on, on the side an open trades (closeOf), stamped by the trader
 	// with decidedAt. Zero when the frame held no bar of the instrument.

@@ -90,6 +90,10 @@ type emax struct {
 	// signal state, not the actual position: the last entry signal consumed
 	pos     direction // side it is in (noDirection: flat)
 	pending direction // side to open on the next bar, after a flipping close
+	// pendingSpan is whether an EMA spanned a gap when the crossover chose pending, kept
+	// because the mark can expire by the bar the order is sent on. It is only recorded,
+	// for the report.
+	pendingSpan bool
 
 	// exited is execution knowledge, kept apart from the signal: true once the
 	// trader has reported that the position EMAX last opened is gone (an exit the
@@ -186,7 +190,7 @@ func (e *emax) onBar(ctx context.Context, b marketdata.Bar) *order {
 		d := e.pending
 		e.pending = noDirection
 		e.pos = d
-		return e.opened(b, d)
+		return e.opened(b, d, e.pendingSpan)
 	}
 
 	var trend direction
@@ -204,11 +208,12 @@ func (e *emax) onBar(ctx context.Context, b marketdata.Bar) *order {
 		return nil
 	case e.pos == noDirection:
 		e.pos = trend
-		return e.opened(b, trend)
+		return e.opened(b, trend, false)
 	default:
 		// in the opposite side: close now, open the new side next bar
 		e.pos = noDirection
 		e.pending = trend
+		e.pendingSpan = e.spansGap()
 		if e.exited {
 			// The trader already reported the position gone: nothing to close.
 			return nil
@@ -254,8 +259,13 @@ func (e *emax) apply(ev feedbackEvent) {
 // a position) before EMAX decides on that bar. So an open that goes out starts a
 // new position the trader will report on, and a skipped open leaves the
 // instrument flat, with nothing for the next crossover to close.
-func (e *emax) opened(b marketdata.Bar, d direction) *order {
+func (e *emax) opened(b marketdata.Bar, d direction, chosenSpan bool) *order {
 	o := e.openOrder(b, d)
+	if o != nil {
+		// The signal spanned a gap if an EMA did when it chose the side (the crossover,
+		// earlier than this bar for a flip) or does when the order is sent.
+		o.gapSignal = o.gapSignal || chosenSpan
+	}
 	e.exited = o == nil
 	return o
 }
@@ -273,7 +283,14 @@ func (e *emax) openOrder(b marketdata.Bar, d direction) *order {
 		orderType:  marketOrder,
 		direction:  d,
 		Time:       b.Time,
+		// The signal rests on the EMAs as they stand at this decision.
+		gapSignal: e.spansGap(),
 	}
+}
+
+// spansGap is whether either EMA is marked as lying within the reach of a gap now.
+func (e *emax) spansGap() bool {
+	return e.emaShort.Gaps().Spans || e.emaLong.Gaps().Spans
 }
 
 // stopFor places the stop stopPct of the entry price away on the losing side:
