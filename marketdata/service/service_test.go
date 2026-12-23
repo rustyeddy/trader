@@ -247,3 +247,37 @@ func TestBuild_ARowOfAnotherInstrumentIsRefused(t *testing.T) {
 	assert.Equal(t, 1, ok.Good)
 	assert.ErrorIs(t, errOther, marketdata.ErrInvalidSource)
 }
+
+// TestSuspects_CheckedAgreesWithRegularSession: the bars Suspects judges are the bars
+// regularSession keeps, across a year of every hour and every day, both DST changes,
+// the weekly closes and the year-end windows.
+func TestSuspects_CheckedAgreesWithRegularSession(t *testing.T) {
+	for _, tc := range []struct {
+		interval canonical.Interval
+		step     time.Duration
+		start    time.Time
+		n        int
+	}{
+		{canonical.H1, time.Hour, utc(2023, 12, 20, 0), 24 * 400},
+		{canonical.D1, 24 * time.Hour, utc(2023, 12, 20, 22), 400},
+	} {
+		var bars []marketdata.Bar
+		for i := 0; i < tc.n; i++ {
+			at := tc.start.Add(time.Duration(i) * tc.step)
+			if tc.interval == canonical.D1 { // 17:00 New York is 21:00 or 22:00 UTC
+				ny, err := time.LoadLocation("America/New_York")
+				require.NoError(t, err)
+				l := tc.start.AddDate(0, 0, i).In(ny)
+				at = time.Date(l.Year(), l.Month(), l.Day(), 17, 0, 0, 0, ny).UTC()
+			}
+			bars = append(bars, quoted(at, 1, moving(i)))
+		}
+		kept, excluded, err := regularSession(tc.interval, bars)
+		require.NoError(t, err)
+		require.NotEmpty(t, excluded)
+		r, err := Suspects(string(tc.interval), bars, len(bars))
+		require.NoError(t, err)
+		assert.Equal(t, len(kept), r.Checked, tc.interval)
+		assert.Equal(t, len(kept), r.Flagged, tc.interval)
+	}
+}
