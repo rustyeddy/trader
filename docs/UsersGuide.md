@@ -755,33 +755,45 @@ after its last. EMAX's orders, fills, journals and the numbers of the summary ar
 same as in a run with the same bars before this change. A strategy client is not told of
 gaps yet, and neither are the scanner and the ATR study.
 
-*Reading what a run did not observe.* A run whose range has a gap adds a `missing`
-object to the summary (and to run.json's `result`) and three lines to the printed
-summary; a run without a gap has neither, and its summary is as it always was. For a
-series with a known hole inside the range:
+*Reading what a run did not observe.* A run whose series list any gap, one in the
+warm-up included, adds a `missing` object to the summary (and to run.json's `result`) and
+lines to the printed summary; a run with no gap anywhere has neither, and its summary is
+as it always was. For a series with a known hole inside the range:
 
 ```
-  missing: 1 gaps, 2 bars; 0 gaps after the last bar; trades affected 1 of 1 (entry 0, holding 1, exit 0, signal 0); open affected 1; entries pending across a gap 0
-  realized: affected -$48.78, not affected $0.00 (observed; not checked against complete data)
-  unobserved: stops, targets, margin and equity inside missing bars were not observed; max drawdown covers observed frames only and can differ from the true one
+  missing: gaps: 1; missing bars: 2
+  trades with known exposure: 1 of 1 (holding 1)
+  open positions with known exposure: 1
+  realized (observed, each amount floored to cents on its own): with known exposure -$48.78; no known exposure $0.00
+  max drawdown uses recorded account values; positions may be valued at their last observed close, and losses during missing bars are unknown
 ```
 
-`trades affected` are the trades with a flag: `entry` (decided before a gap became
-known and filled on or after the bar that closes it), `holding` (open across a gap),
-`exit` (closed on the bar that closes a gap: the recorded price and time are the first
-observation after it, and the stop or target may have been reached inside the gap) and
-`signal` (EMAX's EMAs spanned a gap when it decided). The `trades` and `open` lists in
-the JSON have one row for each affected trade or position, with the missing bars they
-span and the observed P&L, and `tail_gap` marks a position open when a gap follows the
-last bar. `realized: affected` and `not affected` split the observed realized P&L, which
-is not changed. Read them as where data was missing, not as which results are wrong or
-right: an affected trade may differ on complete data, and a trade not listed has no known
-gap of its instrument where the flags look, which is not a proof that it is right. A
-strategy client's signal is not known to the engine: the lines say so
-(`signal_known: false`) rather than reporting no signal exposure. `max_drawdown` is never
-edited; `drawdown_unobserved` says a position was open across a gap, so the figure covers
-observed frames only. Gaps closed in the warm-up are not counted here, since no trade is
-exposed to them; they are in the run's warnings.
+`gaps` and `missing bars` count every gap of the run, as many as its gap warnings, and
+are followed by `closed in the warm-up` and `after the last bar` when there are such
+gaps (subsets of the total). The trades with known exposure have a flag: `entry` (the
+order was decided before the gap's end, so it waited through it, and the gap closed on or
+before the bar it filled on), `holding` (open across a gap), `exit` (closed on the first
+bar after a gap, at that bar's prices: a stop or target inside that bar can be later than
+its open, and nothing shows that it was reached inside the gap) and `signal` (EMAX's EMAs
+spanned a gap when it chose the side or when it sent the order, a gap in the warm-up
+included). The `trades` and `open` lists in the JSON have one row for each, with the
+missing bars they span; a trade's row has its observed P&L, an open position's does not,
+and `tail_gap` marks a position open when a gap follows the last bar. A line shows only
+what is not zero. `realized` splits the observed realized P&L, which is not changed (each
+amount is floored to cents on its own, so two printed parts can differ by a cent from the
+printed total). Read the flags as where data was missing, not as which results are wrong
+or right: a trade with known exposure may differ on complete data, and one without has no
+known gap of its instrument where the flags look, which is not a proof that it is right.
+A strategy client's signal is not known to the engine: its line says `signal unknown`
+(`signal_known: false` in the JSON), rather than a count of zero. `max_drawdown` is never
+edited; the drawdown line is printed only when a position was open across a gap or into
+one after its last bar (`drawdown_unobserved`).
+
+The scanner, the ATR study and the indicators a strategy client runs itself are not told
+of gaps; they report nothing about them (a strategy client will be able to ask for them,
+#850). The result a strategy client receives lists at most the first 1000 rows of
+`trades` and of `open`; `trades_affected` and `open_affected` are the full counts, and
+run.json and the CLI have every row.
 
 The strategy and account are fixed, the ones the EMAX scenarios use: EMAX (windows 2
 and 4, a 1% stop) on each instrument and a 10,000 USD account. The engine trades the
