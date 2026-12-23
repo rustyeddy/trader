@@ -2,9 +2,11 @@ package barclient_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -760,4 +762,61 @@ func TestBars_TheCoverageStateOfSeveralPages(t *testing.T) {
 		assert.Equal(t, tt.want, got.Qualification.State, "%s then %s", tt.first, tt.second)
 		assert.Equal(t, marketdata.CoverageState(tt.first), got.Pages[0].Qualification.State)
 	}
+}
+
+// A refusal for the data carries the coverage state the server sent with it, or
+// unknown when it sent none this client can read; other errors are not one.
+func TestBars_ARefusalHasTheCoverageState(t *testing.T) {
+	invalid := `"coverage":{"complete":false,"summary":{"bad":1},"qualification":{"state":"invalid","invalid_months":1},"months":[`
+	want := marketdata.Qualification{State: marketdata.CoverageInvalid, InvalidMonths: 1}
+	unknown := marketdata.Qualification{State: marketdata.CoverageUnknown}
+	for name, tt := range map[string]struct {
+		status int
+		body   string
+		is     error // nil: neither sentinel
+		want   marketdata.Qualification
+	}{
+		"incomplete":     {422, `{"error":{"code":"incomplete","message":"m"},` + invalid + `]}}`, barclient.ErrIncomplete, want},
+		"no data":        {404, `{"error":{"code":"no_data","message":"m"},` + invalid + `]}}`, barclient.ErrNoData, want},
+		"mixed":          {422, `{"error":{"code":"mixed_series","message":"m"},` + invalid + `]}}`, nil, want},
+		"large coverage": {422, `{"error":{"code":"incomplete","message":"m"},` + invalid + strings.Repeat(`{"year":2024},`, 10000), barclient.ErrIncomplete, want},
+		"coverage first": {422, `{` + invalid + `]},"error":{"code":"incomplete"}}`, barclient.ErrIncomplete, want},
+		"no coverage":    {422, `{"error":{"code":"incomplete"}}`, barclient.ErrIncomplete, unknown},
+		"unknown state":  {422, `{"error":{"code":"incomplete"},"coverage":{"qualification":{"state":"mostly","invalid_months":1}}}`, barclient.ErrIncomplete, unknown},
+		"wrong type":     {422, `{"error":{"code":"incomplete"},"coverage":{"qualification":7}}`, barclient.ErrIncomplete, unknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer srv.Close()
+
+			_, err := barclient.Client{BaseURL: srv.URL}.Bars(context.Background(), baseRequest())
+
+			require.Error(t, err)
+			var refused *barclient.CoverageError
+			require.ErrorAs(t, err, &refused)
+			assert.Equal(t, tt.want, refused.Qualification)
+			assert.Equal(t, tt.is == barclient.ErrIncomplete, errors.Is(err, barclient.ErrIncomplete))
+			assert.Equal(t, tt.is == barclient.ErrNoData, errors.Is(err, barclient.ErrNoData))
+			assert.Contains(t, err.Error(), "returned status")
+		})
+	}
+}
+
+// A served page that is not complete is refused by a strict read with its state.
+func TestBars_AStrictReadOfAnIncompletePageHasItsState(t *testing.T) {
+	page := envelope([]map[string]any{goodBar(t0)}, map[string]any{"coverage": map[string]any{
+		"complete": false, "qualification": map[string]any{"state": "incomplete", "unexplained_bars": 2}}})
+	srv := newPagedServer(t, mustJSON(t, page))
+	req := baseRequest()
+	req.Strict = true
+
+	_, err := barclient.Client{BaseURL: srv.URL}.Bars(context.Background(), req)
+
+	require.ErrorIs(t, err, barclient.ErrIncomplete)
+	var refused *barclient.CoverageError
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageIncomplete, UnexplainedBars: 2}, refused.Qualification)
 }

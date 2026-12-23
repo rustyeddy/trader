@@ -155,7 +155,7 @@ type errorJSON struct {
 type errorBody struct {
 	Error errorJSON `json:"error"`
 	// Coverage describes what was and was not found, for an incomplete or an empty
-	// range.
+	// range. For a mixed series only its qualification says anything: invalid.
 	Coverage *coverageJSON `json:"coverage,omitempty"`
 }
 

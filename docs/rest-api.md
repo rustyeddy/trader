@@ -216,7 +216,7 @@ served, with the same `coverage` in the error.
 |---|---|
 | `invalid` | data fails validity requirements: a month with bad records or an unreadable file, months that are not one series, or an OANDA month that disagrees with its raw (or whose raw cannot be read) |
 | `incomplete` | expected bars are missing and nothing explains them |
-| `unknown` | the evidence is insufficient: no data held for the selection, a month whose file is from another build, a date the calendar does not cover, or an OANDA month with no raw to check it against |
+| `unknown` | the evidence is insufficient: no data held for the selection, a month whose file is from another build, a date the calendar does not cover, or an OANDA month with no raw to check it against, or one published again while it was read |
 | `qualified` | the only expected bars missing are on the reviewed list of known provider holes |
 | `complete` | every expected bar of the selection is present |
 
@@ -236,9 +236,11 @@ what cannot be judged prevents `qualified` and `complete`.
   `summary.excluded_bars`.
 - **Counts.** `invalid_months` and `unknown_months` count UTC months. `unexplained_bars`
   and `known_hole_bars` count bars before the first observed bar, between bars and after
-  the last. No bar is judged missing inside a month of another build.
+  the last. No bar is judged missing, or a known hole, inside a month of another build.
+  A month the calendar does not cover counts as unknown, and the rest is still judged.
 - **Month granularity.** A month with bad records makes any selection that touches it
-  `invalid`, even one that does not include the bad record's time.
+  `invalid`, even one that does not include the bad record's time, and even when the
+  month is also from another build.
 - **Raw cross-check.** Every report and read checks each loaded OANDA month of the
   selection against its raw partition (the checks of `trader data verify`), so this
   endpoint, `barclient`, `trader data audit` and the manifest give the same state for the
@@ -247,13 +249,18 @@ what cannot be judged prevents `qualified` and `complete`.
   the month that disagrees; `trader data audit` does. `audit --sample N` limits what the
   audit lists under `raw` and fails on, not the state. Trade-price series have no raw
   partitions.
+- **Same file.** The cross-check counts only for the very file the bars came from. When a
+  rebuild replaces the file in between, the month is `unknown`; ask again.
+- **Refusals.** `404 no_data`, `422 incomplete` and `422 mixed_series` carry the state too, in
+  their `coverage`. For `mixed_series` it is `invalid`, and the rest of `coverage` is empty.
 - **Cost.** The cross-check reads and compares the raw and canonical files of every month
   in the window, on every page: a later page checks the months from its own start to `to`
   again. For long ranges use a large `limit`, and allow for it in `--request-timeout`.
 - **Freshness and warnings are separate.** How recent a series is (`freshness`) and quality
   warnings such as `spread_shifts` never change the state.
 - **Manifest.** A dataset's state covers the data held, from its first observed bar to its
-  last; how far it reaches is `freshness`. A dataset with no readable data is `unknown`.
+  last; how far it reaches is `freshness`. A dataset with no bar to judge is `unknown`,
+  unless a month it holds has only bad records or cannot be read, which is `invalid`.
   It matches the other interfaces for a selection with those bounds.
 - `--allow-bad` and `--allow-missing` decide whether an audit passes, not what the state is.
 
@@ -464,8 +471,8 @@ be up to 1 MiB.
 
 ## Errors
 
-Every error is `{"error": {"code": "...", "message": "..."}}`, and `no_data` and
-`incomplete` also carry `coverage`.
+Every error is `{"error": {"code": "...", "message": "..."}}`, and `no_data`,
+`incomplete` and `mixed_series` also carry `coverage`.
 
 | Status | `code` | When |
 |---|---|---|
@@ -541,13 +548,16 @@ res, err := c.Bars(ctx, barclient.Request{Instrument: "EURUSD", Interval: "h1", 
   order, and `Result.Complete` is true only if every page was complete. `Strict` sends
   `partial=false` and fails with `ErrIncomplete` if any page's coverage is missing or
   incomplete, and also for a 422 `incomplete` refusal, however large its coverage block:
-  the client reads only the leading `error.code` and never decodes the rest.
+  the client reads only `error.code` and the coverage state, never the lists after them.
   `Result.Coverage` and `Result.Data` are set only for a one-page result.
 - `Result.Qualification` is the [coverage state](#coverage-state) of the range: the first
   page's, unless a later page's state takes precedence. `Page.Qualification` has each
   page's. A server or saved export that reports none gives `unknown`; a state the client
   does not know is `ErrMismatch`. `Strict` still tests `complete`: to require every
   expected bar, check `Result.Qualification.State == marketdata.CoverageComplete`.
+- A range refused for its data (`incomplete`, `no_data`, `mixed_series`) is a
+  `*barclient.CoverageError`: use `errors.As` to read its `Qualification`, which is `unknown`
+  when the server sent none. `errors.Is` with the sentinels works as before.
 - A 404 `no_data` is `ErrNoData`, distinct from `ErrIncomplete` and from any other 404
   (such as an unknown endpoint), which carry only the status and code.
 - `Result.Version` and `Result.Fingerprint` are the server's `data.version` and

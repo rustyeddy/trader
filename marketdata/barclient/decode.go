@@ -67,6 +67,22 @@ var (
 	ErrNoData = errors.New("barclient: no data for the range")
 )
 
+// CoverageError is a range refused because of its data: a strict request that is
+// incomplete (ErrIncomplete), no data held (ErrNoData), or months that are not one
+// series. Use errors.As to read why the data does not qualify, and errors.Is for
+// the sentinels, which it wraps.
+type CoverageError struct {
+	// Qualification is the coverage state the server reported with the refusal; its
+	// State is unknown when it reported none.
+	Qualification marketdata.Qualification
+	err           error
+}
+
+func (e *CoverageError) Error() string { return e.err.Error() }
+
+// Unwrap returns the refusal, which wraps ErrIncomplete or ErrNoData when it is one.
+func (e *CoverageError) Unwrap() error { return e.err }
+
 // Page is the provenance of one response page, in the order served.
 type Page struct {
 	// Coverage and Data are the page's raw JSON blocks (nil when absent).

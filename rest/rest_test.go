@@ -627,13 +627,18 @@ func TestBars_TradeDataIsDescribedAndQuoteDataIsNot(t *testing.T) {
 
 func TestBars_AMixedSeriesIsItsOwnError(t *testing.T) {
 	f := &fake{do: func(context.Context, service.BarsRequest) (service.BarsPage, error) {
-		return service.BarsPage{}, fmt.Errorf("%w: two snapshots", service.ErrBarsMixed)
+		return service.BarsPage{Coverage: service.BarsCoverage{Qualification: marketdata.Qualification{State: marketdata.CoverageInvalid}}},
+			fmt.Errorf("%w: two snapshots", service.ErrBarsMixed)
 	}}
 
 	rec := serve(t, Config{ReadBars: f.read}, goodQuery)
 
 	assert.Equal(t, http.StatusUnprocessableEntity, rec.Code)
-	assert.Equal(t, "mixed_series", decode[errorBody](t, rec).Error.Code)
+	body := decode[errorBody](t, rec)
+	assert.Equal(t, "mixed_series", body.Error.Code)
+	require.NotNil(t, body.Coverage)
+	assert.Equal(t, marketdata.CoverageInvalid, body.Coverage.Qualification.State)
+	assert.False(t, body.Coverage.Complete)
 }
 
 // quoteBar is a bar with bid, ask and the exact mid, whose prices differ per n.
@@ -1161,4 +1166,36 @@ func (l rewriteLimit) RoundTrip(req *http.Request) (*http.Response, error) {
 	q.Set("limit", l.limit)
 	req.URL.RawQuery = q.Encode()
 	return http.DefaultTransport.RoundTrip(req)
+}
+
+// A refusal has the coverage state a served page would, through the SDK too.
+func TestEndToEnd_ARefusalKeepsTheCoverageState(t *testing.T) {
+	bad := rawRec(utc(2024, 1, 9, 1))
+	bad.Complete = false
+	for name, tt := range map[string]struct {
+		raw  []oanda.Record
+		is   error
+		want marketdata.Qualification
+	}{
+		"strict, invalid": {[]oanda.Record{rawRec(utc(2024, 1, 9, 0)), bad, rawRec(utc(2024, 1, 9, 2))}, barclient.ErrIncomplete,
+			marketdata.Qualification{State: marketdata.CoverageInvalid, InvalidMonths: 1, UnexplainedBars: 1}},
+		"no data": {nil, barclient.ErrNoData, marketdata.Qualification{State: marketdata.CoverageUnknown, UnknownMonths: 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storetest.Root(t)
+			if tt.raw != nil {
+				writeRaw(t, tt.raw...)
+			}
+			srv := httptest.NewServer(realHandler())
+			defer srv.Close()
+
+			_, err := barclient.Client{BaseURL: srv.URL}.Bars(context.Background(), barclient.Request{Instrument: "EURUSD", Interval: "h1",
+				From: utc(2024, 1, 9, 0), To: utc(2024, 1, 9, 3), Strict: true})
+
+			require.ErrorIs(t, err, tt.is)
+			var refused *barclient.CoverageError
+			require.ErrorAs(t, err, &refused)
+			assert.Equal(t, tt.want, refused.Qualification)
+		})
+	}
 }

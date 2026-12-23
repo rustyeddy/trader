@@ -168,7 +168,8 @@ func (h *handler) bars(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "incomplete", err.Error(), &cov)
 		return
 	case errors.Is(err, service.ErrBarsMixed):
-		writeError(w, http.StatusUnprocessableEntity, "mixed_series", err.Error(), nil)
+		cov := coverageOf(page.Coverage)
+		writeError(w, http.StatusUnprocessableEntity, "mixed_series", err.Error(), &cov)
 		return
 	case errors.Is(err, context.DeadlineExceeded):
 		writeError(w, http.StatusGatewayTimeout, "timeout", "the request took too long", nil)
