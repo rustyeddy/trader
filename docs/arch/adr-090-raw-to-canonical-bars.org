@@ -747,6 +747,132 @@ position; none is judged.
 | Do not enter across missing observations                     | not built (#849)           |
 | Strategy protocol: opt-in gaps for remote workers            | not built (#850)           |
 
+** 12. Suspect observations (#841)
+
+Added for #841. The owner decided, on 2026-12-23: the limit of few quotes is 3, fixed, with
+no option; year-end and week-edge hours are flagged, labelled and listed last;
+=repeated_bid_ask= is kept; h1 and d1 are both included; and the flags are shown in
+=trader data audit=. Everything else here is the implementation's choice, open to review. This section builds on sections 7 and 10 and
+changes none of their rules: what fails a load, an audit or a strict read, and the
+coverage state, are as before.
+
+*What it is.* A *suspect observation* is a bar of an OANDA quote series, in the regular
+session, whose prices rest on little evidence. It is a *heuristic for review, not proof of
+a bad price*: quiet markets make the same bars. Nothing is rejected, removed, filled or
+modified, and no load, coverage state, strict read, REST answer or backtest result depends
+on it. It is *not* the stale-build concept: a "stale" month (=MonthStale=, sections 2, 3
+and 9) is a canonical file made by another build; a suspect observation is about the prices
+of a bar in a current file. The word "stale" is not used for it in code, JSON or text.
+
+*Rules.* =marketdata/service.Suspects(interval, bars, limit)= judges the bars of one series
+(strictly ascending, as a load returns them) that do not open in the weekly close, the
+session of =Load= (=regularSession= and =Suspects= share one predicate). A bar has a reason
+when:
+
+- =few_quotes=: =Bar.Volume=, OANDA's recorded activity count, used as the quote count, is 3
+  or fewer (fixed);
+- =flat_bid_ask=: the bid and the ask are both flat (open, high, low and close equal on
+  each side); one side flat is not flat, and a flat bar is flagged however many quotes it has;
+- =repeated_bid_ask=: all eight bid and ask prices equal those of the previous bar, which
+  must be the regular-session bar that opens exactly one interval earlier. Across a missing
+  bar, a weekend, a year-end closure or a bar outside the session there is no comparison;
+  a run of n identical bars flags the 2nd to the nth; quote counts are not compared.
+
+A bar can have several reasons. Each flagged bar has one context, the first that applies:
+=year_end= (=ClosureAt= says Holiday), =week_open= (h1: the scheduled Sunday 17:00 New York
+hour, whose previous hour is in the weekly close), =week_close= (h1: the scheduled Friday
+16:00 New York hour, whose next hour is), else =regular=. They are the scheduled hours, not
+the actual reopening or close: a reopening delayed by a holiday or an outage, or an early
+close, is not one (GBPUSD's first regular bar on 2019-10-20 is 23:00 UTC and is =regular=).
+They come from the calendar, not from which neighbours are stored; for d1 only =year_end=
+and =regular= apply. The report lists regular bars first, then week edges, then year-end bars, each by
+time, and bounds the list with a limit (zero lists none; counts are exact and =omitted= says
+how many were left out). The limit bounds what is returned, not the working memory: every
+suspect bar is held while the input is read (a few hundred over the whole archive).
+
+Each reason is judged from what the bar has. =few_quotes= is judged from =Volume= for every
+regular-session bar; =flat_bid_ask= and =repeated_bid_ask= only when both a bid and an ask
+are present. A bar without both is counted in =unjudged= and breaks a repeat comparison, so
+with =unjudged= above zero the price evidence is partial. That is not an error, a coverage
+state or a verdict, and loses nothing else; such a bar can still be flagged =few_quotes=.
+=Suspects= needs a series known to hold OANDA quotes: it cannot tell, and for a trade-price
+series =Volume= is shares. It refuses a regular-session bar that carries a trade price
+(=ErrInvalidRequest=); choosing the OANDA source is the caller's, the audit's, job.
+
+*Scope.* OANDA quote series, h1 and d1. Not trade-price series (no bid, ask or quote count),
+not weekly-close bars, not m1 or h4 (not canonical). Derived intervals do not exist in the
+tree. Months not loaded are not judged.
+
+*Measured* (read-only, over the archive on the machine that holds it on 2026-12-23: 26 pairs,
+h1 bars 2005-01-01 to 2026-12-23 09:00 UTC, d1 bars to 2026-12-21; the real =Suspects=
+over every pair, and an independent SQL count of the same files; the h1 totals were also
+recounted independently by the coordinating agent and the reviewer; =unjudged= is 0 for h1
+and d1):
+
+| h1, 3,556,052 regular-session bars | bars |
+|------------------------------------+------|
+| flagged, any reason                | 560  |
+| =few_quotes= / =flat_bid_ask= / =repeated_bid_ask= | 488 / 347 / 72 |
+| context =regular= / week edge (76 open, 10 close) / =year_end= | 175 / 86 / 299 |
+
+d1: 148,387 bars, 20 flagged (19 few quotes, 13 flat, none repeated; 2 regular, 18 year-end).
+Without the context split, 261 h1 bars are outside the year-end windows: the figure in the
+issue. The rule takes about 1.3 s over all h1 bars (0.35 microseconds a bar) in memory.
+At other limits (not offered; counted with the constant changed in a scratch copy): 1 quote
+385 flags, 5 quotes 734, 10 quotes 1,159.
+
+Where quiet periods dominate (measured): year-end windows hold 53% of flags, 2005 to 2009
+alone 221; 61 of the 86 week-edge flags are in 2023 and 2024 (60 week_open, 1 week_close),
+and 45 of those 61 are CHF crosses; EURCHF in 2012, at the franc floor, has 52 regular flags; 2019-10-20/21 flags every
+pair (48 bars). Without that event and EURCHF 2012, 75 regular flags remain in 22 years.
+The 17:00 New York hour, the daily rollover, holds 145 of the 488 few-quote bars: 20 with
+context =regular=, 76 =week_open= (the Sunday open is that hour) and 49 =year_end=. Among the 138
+=regular= few-quote bars, 20 (14%) are in that hour, which holds 3.4% of the =regular= bars. Without
+the 48 bars of 2019-10-20/21 it is 20 of 90, the most of any hour. So few-quote bars do
+concentrate at the rollover, and such a bar is still labelled =regular=.
+
+*Evidence for a flag* (measured against the local Dukascopy tick files, which cover 10 of
+the 26 pairs): of the 261 bars outside year-end windows, 57 are in those pairs; 23 have a
+reference hour of 100 or more ticks with differing first and last mid, and all 23 bars that
+have a reference hour are such (34 have none: 14 with no day directory, 20 with the day present
+and the hour absent). In 8 of the 21 =regular= ones the OANDA mid close is 10 pips or more from
+the reference's last mid. For ordinary unflagged regular-session bars of 7 pairs from 2012
+with 100 or more reference ticks, three samples of about 2,650 bars give 1.6% at 10 pips or
+more and a 99th percentile of 77 pips (first sample, not reproducible: its draw was not
+seeded), 1.58% and 79.2 pips (a seeded draw, seed 841, 2,650 bars) and 1.28% and 65.7 pips (the
+reviewer's independent draw). The first two samples left out bars with 50 or fewer quotes, UTC
+Saturdays and Sundays, Fridays from 19:00 UTC and Mondays before 03:00 UTC; the reviewer's had
+none of those exclusions. Example: GBPUSD 2019-10-20 23:00 and 2019-10-21 00:00 (1 and 2
+quotes, flat, the second also repeating the first) have a mid close of 1.29845. The Friday
+before, the last regular-session bar closed at 1.298315 and the last recorded bar (in the
+weekly close) at 1.298445, so the match with Friday's close is approximate. The reference's
+last mids for the two hours are 1.290390 and 1.291995, 80.6 and 64.55 pips away; the bar of
+01:00 opened at 1.2920. The disagreement is observed; it does not prove which feed is
+wrong.
+
+*Evidence against, and limits* (measured unless marked): 34 of the 57 flagged bars in those
+pairs have no reference hour, and 16 pairs have no reference at all, so most flags have no
+outside check; the two feeds also differ on ordinary bars (the 99th percentile of the baseline
+difference is 65 to 79 pips in the samples above), whichever is right; =repeated_bid_ask= is the weakest reason: 67 of its
+72 bars have a different quote count from the previous bar, 38 are not flat, 25 of those in
+2005 to 2007 and 13 in EURCHF 2012, and EURCHF 2005-01-31 06:00 repeats 05:00 with 1,091
+against 522 quotes in raw too. The flags in year-end windows (36 of 41 with a reference file
+had active reference ticks) and the Sunday-open hour are not all quiet markets either.
+*Inferred, not measured:* that the thin Sunday-open hours of 2023 and 2024 and EURCHF 2012 are
+genuinely quiet; that clusters across pairs are feed events; that coarse prices explain the
+2005 to 2007 repeats; that OANDA's recorded activity count is a count of quotes (OANDA's
+definition was not checked). Nothing stored proves that a price is wrong; an
+outside feed can show a disagreement, not which side is right, and none is required.
+
+*Built and not built.*
+
+| Step                                                        | State                       |
+|-------------------------------------------------------------+-----------------------------|
+| =Suspects= and its types in =marketdata/service=              | built (#841, first step)    |
+| =trader data audit= text and JSON, the OANDA source choice, summary, Users Guide | not built (#841, next step) |
+| Run warning in a backtest, REST, manifest, stored flags     | not proposed                |
+| External comparison                                         | left out                    |
+
 * Deferred
 
 Coverage of the ends of a range (a range that starts before the archive does, or
