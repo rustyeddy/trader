@@ -200,3 +200,34 @@ func TestQualify_ADateTheCalendarDoesNotCoverIsUnknown(t *testing.T) {
 		})
 	}
 }
+
+// A month is unknown only when a session could open in the part of it selected,
+// by the rule MissingTail follows.
+func TestQualify_AnUncoveredMonthNeedsAPossibleOpening(t *testing.T) {
+	at := func(y int, m time.Month, d, h, min int) time.Time { return time.Date(y, m, d, h, min, 0, 0, time.UTC) }
+	complete := marketdata.Qualification{State: marketdata.CoverageComplete}
+	unknown := marketdata.Qualification{State: marketdata.CoverageUnknown, UnknownMonths: 1}
+	jan4, dec29 := at(1999, 1, 4, 14, 30), at(2028, 12, 29, 14, 30)
+	never := at(2030, 1, 1, 0, 0)
+	for _, tt := range []struct {
+		name           string
+		bar            time.Time
+		from, to, asOf time.Time
+		want           marketdata.Qualification
+	}{
+		{"to at the opening", dec29, dec29, at(2029, 1, 1, 14, 30), never, complete},
+		{"to just after it", dec29, dec29, at(2029, 1, 1, 14, 30).Add(time.Nanosecond), never, unknown},
+		{"as of at the opening", dec29, dec29, at(2029, 2, 1, 0, 0), at(2029, 1, 1, 14, 30), complete},
+		{"from at the last uncovered opening", jan4, at(1998, 12, 31, 14, 30), jan4.Add(time.Hour), never, unknown},
+		{"from just after it", jan4, at(1998, 12, 31, 14, 30).Add(time.Nanosecond), jan4.Add(time.Hour), never, complete},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			data := &DataInfo{AvailabilityPolicy: "us-equity-close-v2"}
+			got := LoadResult{Months: []MonthStatus{month(tt.bar.Year(), tt.bar.Month(), Loaded)}, FirstBar: tt.bar, LastBar: tt.bar, Data: data}
+
+			q := Qualify(QualifyRequest{Source: "stooq", Instrument: "SPY", Interval: "d1", From: tt.from, To: tt.to, AsOf: tt.asOf}, got)
+
+			assert.Equal(t, tt.want, q)
+		})
+	}
+}

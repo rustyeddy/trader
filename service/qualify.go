@@ -47,7 +47,7 @@ func qualify(ctx context.Context, log *slog.Logger, req mdservice.QualifyRequest
 			}
 		}
 		switch {
-		case !judges(p, m): // published again since it was loaded
+		case !judges(p, m): // published again since it was loaded, or not readable again
 			q.UnknownMonths++
 		case p.State == VerifyOK:
 		case p.State == VerifyBad:
@@ -60,7 +60,8 @@ func qualify(ctx context.Context, log *slog.Logger, req mdservice.QualifyRequest
 }
 
 // judges reports whether the check p says something about the file loaded as m: it
-// read that file, or it found the raw absent or unreadable, whatever the file.
+// read that file, or it found the raw absent or unreadable, whatever the file. A
+// check that could not read the canonical file says nothing about the one loaded.
 func judges(p AuditPartition, m MonthStatus) bool {
-	return p.Error != "" || p.State == VerifyNoRaw || p.State == AuditUnverifiable || p.digest == m.Digest
+	return p.rawUnreadable || p.State == VerifyNoRaw || p.State == AuditUnverifiable || (p.digest != "" && p.digest == m.Digest)
 }

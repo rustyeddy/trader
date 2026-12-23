@@ -90,8 +90,10 @@ func countHoles(q *marketdata.Qualification, req QualifyRequest, got LoadResult,
 	count := func(from, to, asOf time.Time) error {
 		if got.Data != nil {
 			first, end := canonical.USEquityCalendarSpan()
-			markMonths(uncovered, outside(from, minTime(to, first), stale))
-			markMonths(uncovered, outside(maxTime(from, end), to, stale))
+			beyond := append(outside(from, minTime(to, first), stale), outside(maxTime(from, end), to, stale)...)
+			if err := markMonths(uncovered, beyond); err != nil {
+				return err
+			}
 			from, to = maxTime(from, first), minTime(to, end)
 		}
 		for _, part := range outside(from, to, stale) {
@@ -159,14 +161,22 @@ func missingBars(req QualifyRequest, data *DataInfo, from, to, asOf time.Time) (
 	return unexplained, known, err
 }
 
-// markMonths adds to months the first instant of each UTC month the parts touch.
-func markMonths(months map[time.Time]bool, parts [][2]time.Time) {
+// markMonths adds to months the first instant of each UTC month in which a US
+// equity session could open inside one of the parts.
+func markMonths(months map[time.Time]bool, parts [][2]time.Time) error {
 	for _, p := range parts {
 		from := p[0].UTC()
 		for m := time.Date(from.Year(), from.Month(), 1, 0, 0, 0, 0, time.UTC); m.Before(p[1]); m = m.AddDate(0, 1, 0) {
-			months[m] = true
+			open, err := canonical.NextUSEquityOpening(maxTime(from, m))
+			if err != nil {
+				return err
+			}
+			if open.Before(minTime(p[1], m.AddDate(0, 1, 0))) {
+				months[m] = true
+			}
 		}
 	}
+	return nil
 }
 
 func minTime(a, b time.Time) time.Time {

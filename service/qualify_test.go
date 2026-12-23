@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -17,7 +19,7 @@ import (
 func oneLoadedMonth(source string) (mdservice.QualifyRequest, mdservice.LoadResult) {
 	from, to := utc(2024, 1, 9, 0), utc(2024, 1, 9, 3)
 	return mdservice.QualifyRequest{Source: source, Instrument: "EURUSD", Interval: "h1", From: from, To: to, AsOf: to.Add(time.Hour)},
-		mdservice.LoadResult{Months: []MonthStatus{{Year: 2024, Month: time.January, State: MonthLoaded}},
+		mdservice.LoadResult{Months: []MonthStatus{{Year: 2024, Month: time.January, State: MonthLoaded, Digest: "sha256:a"}},
 			FirstBar: from, LastBar: utc(2024, 1, 9, 2)}
 }
 
@@ -25,7 +27,7 @@ func TestQualify_UsesTheCheckedMonthsAndChecksTheRest(t *testing.T) {
 	storetest.Root(t)
 	req, got := oneLoadedMonth(SourceOANDA)
 	checked := func(state string) []AuditPartition {
-		return []AuditPartition{{Year: 2024, Month: 1, State: state}}
+		return []AuditPartition{{Year: 2024, Month: 1, State: state, digest: "sha256:a"}}
 	}
 	for name, tt := range map[string]struct {
 		checked []AuditPartition
@@ -116,6 +118,44 @@ func TestQualify_ACheckOfAnotherPublicationIsNotEvidence(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			q, err := qualify(ctx, nil, req, tt.got, tt.checked)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, q)
+		})
+	}
+}
+
+// Only what the check read decides: a raw that cannot be read is invalid, and a
+// canonical file that cannot be read again says nothing about the bars loaded.
+func TestQualify_WhichFileCouldNotBeReadDecidesTheState(t *testing.T) {
+	month := "2024/01/EURUSD-2024-01-h1.csv"
+	for name, tt := range map[string]struct {
+		blocked string // a directory takes this file's place
+		want    marketdata.Qualification
+	}{
+		"canonical": {"oanda/canonical/EURUSD/" + month, marketdata.Qualification{State: marketdata.CoverageUnknown, UnknownMonths: 1}},
+		"raw":       {"", marketdata.Qualification{State: marketdata.CoverageInvalid, InvalidMonths: 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := storetest.Root(t)
+			publishHours(t, 0, 1, 2)
+			from, to := utc(2024, 1, 9, 0), utc(2024, 1, 9, 3)
+			got, err := mdservice.Load(context.Background(), mdservice.LoadRequest{Source: SourceOANDA, Instrument: "EURUSD", Interval: "h1", From: from, To: to})
+			require.NoError(t, err)
+			path := filepath.Join(root, tt.blocked)
+			if tt.blocked == "" {
+				require.NoError(t, filepath.WalkDir(filepath.Join(root, "oanda", "raw"), func(p string, d os.DirEntry, err error) error {
+					if err == nil && !d.IsDir() {
+						path = p
+					}
+					return err
+				}))
+			}
+			require.NoError(t, os.Remove(path))
+			require.NoError(t, os.Mkdir(path, 0o750))
+
+			q, err := qualify(context.Background(), nil,
+				mdservice.QualifyRequest{Source: SourceOANDA, Instrument: "EURUSD", Interval: "h1", From: from, To: to, AsOf: to}, got, nil)
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, q)

@@ -820,3 +820,29 @@ func TestBars_AStrictReadOfAnIncompletePageHasItsState(t *testing.T) {
 	require.ErrorAs(t, err, &refused)
 	assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageIncomplete, UnexplainedBars: 2}, refused.Qualification)
 }
+
+// An error that is not a refusal for the data is returned once its code is read,
+// however long the rest of its body takes.
+func TestBars_AnotherErrorDoesNotWaitForItsBody(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`{"error":{"code":"bad_gateway",`))
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_, err := barclient.Client{BaseURL: srv.URL}.Bars(ctx, baseRequest())
+
+	require.EqualError(t, err, "barclient: server returned status 502 (bad_gateway)")
+	require.NoError(t, ctx.Err(), "not cut off by the deadline")
+	var refused *barclient.CoverageError
+	assert.False(t, errors.As(err, &refused))
+}

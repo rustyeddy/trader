@@ -365,10 +365,11 @@ func manifestDataset(ctx context.Context, log *slog.Logger, s mdservice.SeriesIn
 	}
 }
 
-// samePublication reports whether two judgements of a series see the same bounds
+// samePublication reports whether two judgements of a series see the same months
+// held (what the audit covers), the same bounds
 // and the same latest expected bar, so a row built between them is consistent.
 func samePublication(a, b mdservice.SeriesInventory) bool {
-	return a.Months == b.Months && a.FirstBar.Equal(b.FirstBar) && a.LastBar.Equal(b.LastBar) &&
+	return a.Months == b.Months && a.FirstMonth.Equal(b.FirstMonth) && a.LastMonth.Equal(b.LastMonth) && a.FirstBar.Equal(b.FirstBar) && a.LastBar.Equal(b.LastBar) &&
 		a.Expected.Equal(b.Expected) && a.State == b.State && a.Reason == b.Reason
 }
 

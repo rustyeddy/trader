@@ -437,3 +437,18 @@ func TestTradeAvailable(t *testing.T) {
 	_, err := TradeAvailable(PolicyScheduledCloseV1, Session{})
 	assert.ErrorIs(t, err, ErrMalformedData)
 }
+
+func TestNextUSEquityOpening(t *testing.T) {
+	for name, tt := range map[string]struct{ at, want time.Time }{
+		"before the open":       {minute(2029, 1, 1, 0, 0), minute(2029, 1, 1, 14, 30)},
+		"at the open":           {minute(2029, 1, 1, 14, 30), minute(2029, 1, 1, 14, 30)},
+		"just after the open":   {minute(2029, 1, 1, 14, 30).Add(time.Nanosecond), minute(2029, 1, 2, 14, 30)},
+		"in summer time":        {minute(1998, 7, 31, 14, 0), minute(1998, 8, 1, 13, 30)},
+		"New York's day before": {minute(2029, 1, 2, 3, 0), minute(2029, 1, 2, 14, 30)},
+	} {
+		got, err := NextUSEquityOpening(tt.at)
+
+		require.NoError(t, err, name)
+		assert.Equal(t, tt.want, got, name)
+	}
+}

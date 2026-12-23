@@ -216,7 +216,7 @@ served, with the same `coverage` in the error.
 |---|---|
 | `invalid` | data fails validity requirements: a month with bad records or an unreadable file, months that are not one series, or an OANDA month that disagrees with its raw (or whose raw cannot be read) |
 | `incomplete` | expected bars are missing and nothing explains them |
-| `unknown` | the evidence is insufficient: no data held for the selection, a month whose file is from another build, a date the calendar does not cover, or an OANDA month with no raw to check it against, or one published again while it was read |
+| `unknown` | the evidence is insufficient: no data held for the selection, a month whose file is from another build, a date the calendar does not cover, or an OANDA month with no raw to check it against, or one whose file was replaced or could not be read again while it was checked |
 | `qualified` | the only expected bars missing are on the reviewed list of known provider holes |
 | `complete` | every expected bar of the selection is present |
 
@@ -237,7 +237,8 @@ what cannot be judged prevents `qualified` and `complete`.
 - **Counts.** `invalid_months` and `unknown_months` count UTC months. `unexplained_bars`
   and `known_hole_bars` count bars before the first observed bar, between bars and after
   the last. No bar is judged missing, or a known hole, inside a month of another build.
-  A month the calendar does not cover counts as unknown, and the rest is still judged.
+  A month in which a session could open in the selection on a date the calendar does not
+  cover counts as unknown, and the rest is still judged.
 - **Month granularity.** A month with bad records makes any selection that touches it
   `invalid`, even one that does not include the bad record's time, and even when the
   month is also from another build.
@@ -252,16 +253,18 @@ what cannot be judged prevents `qualified` and `complete`.
 - **Same file.** The cross-check counts only for the very file the bars came from. When a
   rebuild replaces the file in between, the month is `unknown`; ask again.
 - **Refusals.** `404 no_data`, `422 incomplete` and `422 mixed_series` carry the state too, in
-  their `coverage`. For `mixed_series` it is `invalid`, and the rest of `coverage` is empty.
+  their `coverage`. For `mixed_series` it is `invalid`; `complete` is
+  `false` and the summary and lists are defaults, which describe nothing.
 - **Cost.** The cross-check reads and compares the raw and canonical files of every month
   in the window, on every page: a later page checks the months from its own start to `to`
   again. For long ranges use a large `limit`, and allow for it in `--request-timeout`.
 - **Freshness and warnings are separate.** How recent a series is (`freshness`) and quality
   warnings such as `spread_shifts` never change the state.
-- **Manifest.** A dataset's state covers the data held, from its first observed bar to its
-  last; how far it reaches is `freshness`. A dataset with no bar to judge is `unknown`,
+- **Manifest.** Bars are judged missing from a dataset's first observed bar to its last, and
+  validity over every canonical month it holds, months outside those bars included; how far it reaches is `freshness`. A dataset with no bar to judge is `unknown`,
   unless a month it holds has only bad records or cannot be read, which is `invalid`.
-  It matches the other interfaces for a selection with those bounds.
+  It matches the other interfaces for a selection with those bounds when every month held
+  lies within them.
 - `--allow-bad` and `--allow-missing` decide whether an audit passes, not what the state is.
 
 Examples, for `EURUSD` `h1` over one Tuesday:
@@ -277,8 +280,16 @@ Examples, for `EURUSD` `h1` over one Tuesday:
 ### Migrating from `complete`
 
 `coverage.complete` and `partial=false` are unchanged, and so is `audit`'s `ok`. The new
-object is added beside them; `manifest_version` stays `1`. `complete: true` is not the
-same claim as `state: "complete"`:
+object is added beside them; `manifest_version` stays `1`. Two exceptions:
+
+- A bars read whose tail runs past the dates the calendar covers was a `500 internal`. It
+  is now served with `complete: false`, or refused with `422 incomplete` when
+  `partial=false`.
+- The manifest's `validation` covers every canonical month held. A month of only bad
+  records, or an unreadable one, before the first bar or after the last was left out of it,
+  and now fails it.
+
+`complete: true` is not the same claim as `state: "complete"`:
 
 - known provider holes are `complete: true` and `qualified`;
 - bars missing before the first observed bar do not affect `complete`, and are

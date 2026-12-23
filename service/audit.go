@@ -95,6 +95,8 @@ type AuditPartition struct {
 	// digest identifies the canonical file that was checked, so the evidence is
 	// used only for that file (qualify).
 	digest string
+	// rawUnreadable: Error is about the raw, not the canonical file.
+	rawUnreadable bool
 }
 
 // InstrumentAudit is everything found for one instrument: its load, as Status
@@ -345,7 +347,7 @@ func crossCheck(ctx context.Context, log *slog.Logger, req AuditRequest, r Serie
 
 func auditPartition(p PartitionVerification) AuditPartition {
 	ap := AuditPartition{Year: p.Year, Month: int(p.Month), Path: p.Path, State: p.State, RawRows: p.RawRows,
-		Bars: p.Bars, Bad: p.Bad, Explained: p.Explained, Omitted: p.Omitted, digest: p.Digest}
+		Bars: p.Bars, Bad: p.Bad, Explained: p.Explained, Omitted: p.Omitted, digest: p.Digest, rawUnreadable: p.RawUnreadable}
 	if p.Err != nil {
 		ap.Error = p.Err.Error()
 	}

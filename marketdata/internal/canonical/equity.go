@@ -91,6 +91,21 @@ func USEquityCalendarSpan() (from, to time.Time) {
 		time.Date(equityLastYear+1, time.January, 1, 0, 0, 0, 0, time.UTC)
 }
 
+// NextUSEquityOpening returns the first 09:30 New York at or after t, on any date:
+// when a session could open, whether or not the calendar covers or has one.
+func NextUSEquityOpening(t time.Time) (time.Time, error) {
+	ny, err := newYork()
+	if err != nil {
+		return time.Time{}, fmt.Errorf("canonical: %w", err)
+	}
+	y, m, d := t.In(ny).Date()
+	open := time.Date(y, m, d, 9, 30, 0, 0, ny)
+	if open.Before(t) {
+		open = time.Date(y, m, d+1, 9, 30, 0, 0, ny)
+	}
+	return open.UTC(), nil
+}
+
 var (
 	// ErrOutsideCalendar reports a date the calendar does not cover.
 	ErrOutsideCalendar = errors.New("canonical: date is outside the calendar")

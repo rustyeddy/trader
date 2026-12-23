@@ -493,3 +493,33 @@ func TestBuildManifest_AMonthOfOnlyBadRecordsIsInvalid(t *testing.T) {
 		assert.Equal(t, 1, d.Validation.BadRecords)
 	})
 }
+
+// The audit covers every month held, so a change of those months alone is a
+// republication too: here a month of only bad records moves from March to April
+// while the row is read, with the same bars, month count and inventory reason.
+func TestBuildManifest_AMonthThatMovesWhileItIsReadIsReadAgain(t *testing.T) {
+	root := storetest.Root(t)
+	ctx := context.Background()
+	putRaw(t, "EURUSD", 2024, time.January, rec(utc(2024, 1, 31, 23), true))
+	for _, m := range []time.Month{time.February, time.March, time.April} {
+		putRaw(t, "EURUSD", 2024, m, rec(utc(2024, m, 5, 0), false))
+	}
+	require.NoError(t, BuildCanonical(ctx, nil, BuildRequest{Instruments: []string{"EURUSD"}, Interval: "h1",
+		From: utc(2024, 1, 1, 0), To: utc(2024, 5, 1, 0)}, nil))
+	dir := filepath.Join(root, "oanda", "canonical", "EURUSD", "2024")
+	require.NoError(t, os.Rename(filepath.Join(dir, "04"), filepath.Join(root, "april")))
+	calls := 0
+	audit := func(ctx context.Context, log *slog.Logger, req AuditRequest) (AuditReport, error) {
+		if calls++; calls == 1 {
+			require.NoError(t, os.RemoveAll(filepath.Join(dir, "03")))
+			require.NoError(t, os.Rename(filepath.Join(root, "april"), filepath.Join(dir, "04")))
+		}
+		return Audit(ctx, log, req)
+	}
+
+	m, err := buildManifest(ctx, nil, manifestNow, audit)
+
+	require.NoError(t, err)
+	assert.Equal(t, 2, calls, "read again")
+	assert.Equal(t, 2, datasetOf(t, m, "oanda", "EURUSD", "h1").Qualification.InvalidMonths, "February and April")
+}

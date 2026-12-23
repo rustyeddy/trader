@@ -70,8 +70,10 @@ type PartitionVerification struct {
 	Findings  []Finding
 	// Omitted counts findings beyond the ones kept.
 	Omitted int
-	// Err is why a partition could not be checked: its raw is unreadable.
-	Err error
+	// Err is why a partition could not be checked: its raw is unreadable
+	// (RawUnreadable), or its canonical file could not be read from the disk.
+	Err           error
+	RawUnreadable bool
 }
 
 // VerifyCanonical checks canonical files against the raw OANDA partitions they
@@ -132,7 +134,7 @@ func verifyMonth(ctx context.Context, log *slog.Logger, symbol string, interval 
 		return res
 	}
 	if err != nil {
-		res.State, res.Err = VerifyBad, err
+		res.State, res.Err, res.RawUnreadable = VerifyBad, err, true
 		log.Error("raw partition unreadable", "symbol", symbol, "year", res.Year, "month", int(res.Month), "error", err)
 		return res
 	}
