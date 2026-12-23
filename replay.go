@@ -149,8 +149,7 @@ type gapCursor struct {
 	gaps []marketdata.Gap
 	next int
 	seen bool      // a bar of the instrument has been passed
-	prev time.Time // the opening time of the bar before the latest one
-	last time.Time // the latest bar's opening time
+	last time.Time // the opening time of the latest bar passed
 }
 
 // newGapRevealer is nil when no series has gaps, so a run without them pays one nil
