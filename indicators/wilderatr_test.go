@@ -1,6 +1,7 @@
 package indicators
 
 import (
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -164,4 +165,40 @@ func TestWilderATR_DependsOnlyOnTheBarsSinceItsStart(t *testing.T) {
 	feedWilderATR(t, late, bars[2:]...)
 	require.True(t, late.Ready())
 	assert.NotEqual(t, late.Value(), whole.Value())
+}
+
+// A gap is marked for 5*Period Updates from its closing sample, a reporting horizon: the
+// marks are those of the tracker, and Update, Ready and Value are as without a note.
+func TestWilderATR_AGapIsMarkedForFivePeriods(t *testing.T) {
+	checkReach(t, kindNamed(t, "WilderATR"), 1, 2, 3, 5, 14)
+}
+
+// The weight left of the true ranges before a gap, at the first unmarked Update. Every
+// close is the same, so a bar's true range is its own range, and the bars before the
+// gap of one run are wider than those of the other by a constant: the value difference
+// is that constant times the weight, exactly, because the smoothing is linear. The gap
+// is put at every position from the second sample, in the seed included.
+func TestWilderATR_TheHistoryBeforeAGapIsAFractionOfOnePercentAtTheHorizon(t *testing.T) {
+	const extra = 1000 // points
+	worstWeight := 0.0
+	for _, period := range []int{1, 2, 3, 5, 14, 30, 100} {
+		reach := 5 * period
+		for at := 1; at <= 2*period+3; at++ {
+			a, b := newWilderATR(t, period), newWilderATR(t, period)
+			for i := range at + reach + 2 {
+				half := int64(200 + 7*(i%5))
+				wide := half
+				if i < at {
+					wide += extra
+				}
+				require.NoError(t, a.Update(px(150000+half), px(150000-half), px(150000)))
+				require.NoError(t, b.Update(px(150000+wide), px(150000-wide), px(150000)))
+				if i-at == reach {
+					worstWeight = max(worstWeight, math.Abs(a.Value()-b.Value())/(2*extra*point))
+				}
+			}
+		}
+	}
+	assert.Less(t, worstWeight, 0.007, "documented: under 0.7%")
+	t.Logf("WilderATR: worst weight of the true ranges before a gap at 5*Period: %.4f%%", worstWeight*100)
 }

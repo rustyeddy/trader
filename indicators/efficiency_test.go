@@ -275,3 +275,12 @@ func TestEfficiency_LongSeriesMatchesAReference(t *testing.T) {
 		}
 	}
 }
+
+// A gap is marked for Period Updates from its closing sample: exactly while its
+// closing transition is inside the window. Changing only the bars from before the gap
+// changes the value for that long and no longer (window membership, #843).
+func TestEfficiency_AGapIsMarkedForPeriodUpdates(t *testing.T) {
+	for _, name := range []string{"Efficiency (log)", "Efficiency (price)"} {
+		checkReach(t, kindNamed(t, name), 1, 2, 3, 5, 14)
+	}
+}

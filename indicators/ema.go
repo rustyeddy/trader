@@ -26,6 +26,8 @@ type EMA struct {
 
 	value float64
 	ready bool
+
+	gaps gapTrack // reach 3*Period: see NoteGap
 }
 
 // NewEMA returns an EMA of the given period. period must be positive;
@@ -37,6 +39,7 @@ func NewEMA(period int) (*EMA, error) {
 	return &EMA{
 		period: period,
 		alpha:  2.0 / (float64(period) + 1),
+		gaps:   gapTrack{reach: satMul(period, 3)},
 	}, nil
 }
 
@@ -66,6 +69,7 @@ func (e *EMA) Update(sample float64) error {
 		return ErrNonFiniteSample
 	}
 
+	defer e.gaps.advance()
 	if !e.ready {
 		e.seedSum += sample
 		e.seedCount++
@@ -92,4 +96,21 @@ func (e *EMA) Ready() bool {
 // consult Ready, not infer readiness from Value.
 func (e *EMA) Value() float64 {
 	return e.value
+}
+
+// NoteGap tells an EMA that observations are missing between the last Update and
+// the next. The semantics, and what a mark means, are in GapSpan. Reach: a horizon
+// of 3*Period Updates, for reporting only.
+func (e *EMA) NoteGap() {
+	e.gaps.note()
+}
+
+// Gaps reports whether the current value is within the reach of a gap, and how long
+// ago the latest closed. The mark is a reporting horizon, not an accuracy
+// guarantee: the average can retain influence of the history before the gap. Once
+// seeded, the average before the gap has a weight of (1-alpha)^n after n accepted
+// samples, the closing one included, alpha = 2/(Period+1). When the mark is unset
+// that weight is under 0.25%, and under 0.34% for a gap inside the seed.
+func (e *EMA) Gaps() GapSpan {
+	return e.gaps.span()
 }

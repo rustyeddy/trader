@@ -29,6 +29,33 @@
 // log prices (NewLogEfficiency) or raw ones (NewPriceEfficiency); it has no value
 // when the closes in its window are all the same.
 //
+// # Known gaps
+//
+// Each type can be told that observations are missing between two samples:
+// NoteGap() before the Update that follows them, and Gaps reports whether the current
+// value is within the reach of a gap, and how many Updates ago the latest closed
+// (GapSpan, which also has the rules for a note). It is a mark beside the value, never
+// a change to it: Update, Ready and Value give the same results whether or not a gap
+// is noted, the indicator is never reset and no sample is made up. The number of
+// missing observations is not kept: the run's gap list has it.
+//
+// A finite window is marked while the gap's closing transition is inside the window the
+// value is computed from, counted in Updates from the closing sample: Period-1 for SMA,
+// RollingStdDev and ZScore, Period for ATR and Efficiency. That is window membership,
+// not a promise about the arithmetic: a running sum can keep rounding error from a
+// sample that has left the window. A recursive type can retain influence of the history
+// before a gap indefinitely, so its reach is a reporting horizon and not an accuracy
+// guarantee: 3*Period for EMA, 5*Period for WilderATR and RSI, 7*Period for ADX
+// (approved cutoffs). Once a gap has closed, an unset mark means the horizon has elapsed,
+// not that the value is accurate. The smoothed averages keep a weight that falls with the horizon (stated
+// with each type), but RSI and ADX are ratios of them, and after a quiet market the old
+// level can stay for as long as it lasts. Gaps.Since gives the exact distance for a
+// threshold of a caller's own.
+//
+// Nothing calls NoteGap in a backtest yet: the replay does not deliver gaps to a
+// strategy until a later step of #843, so a built-in strategy's indicators report no
+// gaps today.
+//
 // The package knows nothing of strategies, brokers, accounts or services, and a
 // test keeps it so. It is not a framework: there is no registry or factory, and a
 // new indicator is a new type here when a strategy needs it.

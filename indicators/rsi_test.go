@@ -249,3 +249,67 @@ func TestRSI_WilderSmoothingDiffersFromSimpleMovingAverage(t *testing.T) {
 	assert.False(t, math.Abs(simpleMovingAverageRSI-rsi.Value()) < 0.5,
 		"RSI must not match a simple-moving-average recomputation (%v)", rsi.Value())
 }
+
+// A gap is marked for 5*Period Updates from its closing sample, a reporting horizon: the
+// marks are those of the tracker, and Update, Ready and Value are as without a note.
+func TestRSI_AGapIsMarkedForFivePeriods(t *testing.T) {
+	checkReach(t, kindNamed(t, "RSI"), 1, 2, 3, 5, 14)
+}
+
+// The weight left of the price changes before a gap, at the first unmarked Update. Two
+// runs rise by different steps before the gap (and by the same step after it), so the
+// difference of their average gains is the difference of the steps times the weight
+// of the changes before the gap, exactly, because the smoothing is linear. The gap is
+// put at every position from the second sample, in the seed included.
+func TestRSI_TheHistoryBeforeAGapIsAFractionOfOnePercentAtTheHorizon(t *testing.T) {
+	const small, big = 0.001, 0.003
+	worstWeight := 0.0
+	for _, period := range []int{1, 2, 3, 5, 14, 30, 100} {
+		reach := 5 * period
+		for at := 1; at <= 2*period+3; at++ {
+			a, b := mustBuild(NewRSI(period)), mustBuild(NewRSI(period))
+			xa, xb := 1.5, 1.5
+			for i := range at + reach + 2 {
+				xa += small
+				if i < at {
+					xb += big
+				} else {
+					xb += small
+				}
+				require.NoError(t, a.Update(xa))
+				require.NoError(t, b.Update(xb))
+				if i-at == reach {
+					worstWeight = max(worstWeight, math.Abs(a.avgGain-b.avgGain)/(big-small))
+				}
+			}
+		}
+	}
+	assert.Less(t, worstWeight, 0.007, "documented: under 0.7%")
+	t.Logf("RSI: worst weight of the changes before a gap at 5*Period: %.4f%%", worstWeight*100)
+}
+
+// A quiet market after a gap can keep the old value for good: RSI is the ratio of two
+// averages, and after a steady rise or fall that then goes flat they decay by the same
+// factor. This pins the limitation the documentation states: the mark is unset after
+// 5*Period Updates and the values still differ by the full range.
+func TestRSI_AQuietMarketAfterAGapKeepsTheOldValueAfterTheMarkIsUnset(t *testing.T) {
+	const period = 14
+	up, down := mustBuild(NewRSI(period)), mustBuild(NewRSI(period))
+	for i := range 40 { // both end at 500
+		require.NoError(t, up.Update(500-float64(39-i)*0.5))
+		require.NoError(t, down.Update(500+float64(39-i)*0.5))
+	}
+	up.NoteGap()
+	down.NoteGap()
+	for i := range 5*period + 20 {
+		require.NoError(t, up.Update(500))
+		require.NoError(t, down.Update(500))
+		if i < 5*period {
+			assert.True(t, up.Gaps().Spans && down.Gaps().Spans, "update %d", i)
+		}
+	}
+	assert.False(t, up.Gaps().Spans)
+	assert.False(t, down.Gaps().Spans)
+	assert.Equal(t, 100.0, up.Value())
+	assert.Equal(t, 0.0, down.Value(), "the same closes since the gap, and the full range apart")
+}

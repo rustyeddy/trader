@@ -35,6 +35,8 @@ type ADX struct {
 
 	started                      bool
 	prevHigh, prevLow, prevClose num.Price
+
+	gaps gapTrack // reach 7*Period: see NoteGap; the smoothings above keep none
 }
 
 // NewADX returns an ADX of the given period. period must be positive; NewADX
@@ -44,7 +46,7 @@ func NewADX(period int) (*ADX, error) {
 		return nil, ErrInvalidPeriod
 	}
 	w := wilder{period: period}
-	return &ADX{tr: w, plus: w, minus: w, adx: w}, nil
+	return &ADX{tr: w, plus: w, minus: w, adx: w, gaps: gapTrack{reach: satMul(period, 7)}}, nil
 }
 
 // Period returns the period this ADX was constructed with.
@@ -59,6 +61,7 @@ func (a *ADX) Update(high, low, close num.Price) error {
 	if !a.started {
 		a.started = true
 		a.prevHigh, a.prevLow, a.prevClose = high, low, close
+		a.gaps.advance()
 		return nil
 	}
 	up, down := above(high, a.prevHigh), above(a.prevLow, low)
@@ -77,6 +80,7 @@ func (a *ADX) Update(high, low, close num.Price) error {
 	if a.tr.ready() {
 		a.adx.add(directionalIndex(a.tr.value, a.plus.value, a.minus.value))
 	}
+	a.gaps.advance()
 	return nil
 }
 
@@ -111,4 +115,23 @@ func (a *ADX) Value() float64 {
 		return 0
 	}
 	return a.adx.value
+}
+
+// NoteGap tells an ADX that observations are missing between the last Update and
+// the next. The semantics, and what a mark means, are in GapSpan. Reach: a horizon
+// of 7*Period Updates, for reporting only.
+func (a *ADX) NoteGap() {
+	a.gaps.note()
+}
+
+// Gaps reports whether the current value is within the reach of a gap, and how long
+// ago the latest closed. The mark is a reporting horizon, not an accuracy
+// guarantee. The smoothed true range and directional moves, and then the smoothed
+// index made from them, can retain influence of the history before the gap. ADX is
+// built from a ratio, so no weight bounds what is left in its value, and a quiet
+// market after the gap can keep the old one: at period 14, after a history of rises
+// only, bars that then repeat the same prices still leave ADX at 100 when the mark
+// is unset, where a flat history gives 0.
+func (a *ADX) Gaps() GapSpan {
+	return a.gaps.span()
 }

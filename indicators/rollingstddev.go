@@ -56,3 +56,17 @@ func (r *RollingStdDev) Value() float64 {
 	}
 	return r.w.stddev()
 }
+
+// NoteGap tells a RollingStdDev that observations are missing between the last
+// Update and the next. The semantics, and what a mark means, are in GapSpan. Reach:
+// Period-1 Updates, while the closing transition is inside the window (none for
+// Period 1).
+func (r *RollingStdDev) NoteGap() {
+	r.w.gaps.note()
+}
+
+// Gaps reports whether the current value is within the reach of a gap, and how long
+// ago the latest closed.
+func (r *RollingStdDev) Gaps() GapSpan {
+	return r.w.gaps.span()
+}

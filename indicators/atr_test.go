@@ -125,3 +125,43 @@ func TestAbove_IsTheDistanceAboveOrZero(t *testing.T) {
 	assert.True(t, above(px(5), px(9)).IsZero(), "below is no distance above")
 	assert.True(t, above(px(5), px(5)).IsZero())
 }
+
+// A gap is marked for Period Updates from its closing sample: exactly while its
+// closing transition is inside the window. Changing only the bars from before the gap
+// changes the value for that long and no longer (window membership, #843).
+func TestATR_AGapIsMarkedForPeriodUpdates(t *testing.T) {
+	checkReach(t, kindNamed(t, "ATR"), 1, 2, 3, 5, 14)
+}
+
+// The sum of true ranges is added to before the oldest leaves it, so bars near the
+// largest price can overflow it even when the final sum would fit. The error leaves
+// the ATR as it was, and a gap noted before the rejected bar is closed by the next
+// accepted one. A run without the note fails the same way with the same values.
+func TestATR_ARejectedBarDoesNotCloseAGap(t *testing.T) {
+	m := num.MustParsePrice("92233720368.54775807")
+	zero := num.Price{}
+	run := func(t *testing.T, note bool) *ATR {
+		a := mustBuild(NewATR(1))
+		require.NoError(t, a.Update(zero, zero, zero))
+		require.NoError(t, a.Update(m, zero, zero))
+		before, ready, marks := a.Value(), a.Ready(), a.Gaps()
+		if note {
+			a.NoteGap()
+		}
+		require.ErrorIs(t, a.Update(m, zero, m), num.ErrOverflow)
+		assert.Equal(t, before, a.Value())
+		assert.Equal(t, ready, a.Ready())
+		assert.Equal(t, marks, a.Gaps(), "a rejected bar changes no mark")
+		return a
+	}
+	t.Run("with a note", func(t *testing.T) {
+		a := run(t, true)
+		require.NoError(t, a.Update(zero, zero, zero))
+		assert.Equal(t, GapSpan{Spans: true, Since: 0}, a.Gaps(), "the next accepted bar closes the gap")
+	})
+	t.Run("control, no note", func(t *testing.T) {
+		a := run(t, false)
+		require.NoError(t, a.Update(zero, zero, zero))
+		assert.Equal(t, GapSpan{Since: -1}, a.Gaps())
+	})
+}

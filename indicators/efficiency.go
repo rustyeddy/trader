@@ -50,6 +50,8 @@ type Efficiency struct {
 	x      []float64 // the last Period+1 transformed closes, as a ring
 	next   int       // the slot the next one goes in: the oldest, once full
 	filled bool
+
+	gaps gapTrack // reach Period: see NoteGap
 }
 
 // NewLogEfficiency returns an Efficiency of the given period on the natural log of
@@ -70,7 +72,7 @@ func newEfficiency(period int, log bool) (*Efficiency, error) {
 	if period <= 0 || period > maxEfficiencyPeriod {
 		return nil, ErrInvalidPeriod
 	}
-	return &Efficiency{log: log, x: make([]float64, period+1)}, nil
+	return &Efficiency{log: log, x: make([]float64, period+1), gaps: gapTrack{reach: period}}, nil
 }
 
 // Period returns the period this Efficiency was constructed with.
@@ -97,6 +99,7 @@ func (e *Efficiency) Update(close float64) error {
 	if e.next == len(e.x) {
 		e.next, e.filled = 0, true
 	}
+	e.gaps.advance()
 	return nil
 }
 
@@ -159,4 +162,17 @@ func (e *Efficiency) Value() (ratio float64, ok bool) {
 // at is the i-th oldest transformed close of a full window.
 func (e *Efficiency) at(i int) float64 {
 	return e.x[(e.next+i)%len(e.x)]
+}
+
+// NoteGap tells an Efficiency that observations are missing between the last Update
+// and the next. The semantics, and what a mark means, are in GapSpan. Reach: Period
+// Updates, while the closing change is in the window.
+func (e *Efficiency) NoteGap() {
+	e.gaps.note()
+}
+
+// Gaps reports whether the current value is within the reach of a gap, and how long
+// ago the latest closed.
+func (e *Efficiency) Gaps() GapSpan {
+	return e.gaps.span()
 }

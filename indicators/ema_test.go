@@ -170,3 +170,40 @@ func TestEMA_DeterministicAcrossRepeatedRuns(t *testing.T) {
 		assert.Equal(t, first, run(), "run %d diverged from the first run", i+2)
 	}
 }
+
+// A gap is marked for 3*Period Updates from its closing sample, a reporting horizon: the
+// marks are those of the tracker, and Update, Ready and Value are as without a note.
+func TestEMA_AGapIsMarkedForThreePeriods(t *testing.T) {
+	checkReach(t, kindNamed(t, "EMA"), 1, 2, 3, 5, 14)
+}
+
+// The weight left of the history before a gap, at the first unmarked Update. The
+// bars before the gap of one run are those of the other plus a constant, so the value
+// difference is that constant times the weight, exactly, because an EMA is linear. The
+// gap is put at every position from the second sample, in the seed included: a gap
+// in the seed finds pre-gap samples in the first value, which then decay for
+// fewer than 3*Period Updates.
+func TestEMA_TheHistoryBeforeAGapIsAFractionOfOnePercentAtTheHorizon(t *testing.T) {
+	const shift = 0.05
+	worstWeight := 0.0
+	for _, period := range []int{1, 2, 3, 5, 14, 30, 100} {
+		reach := 3 * period
+		for at := 1; at <= 2*period+3; at++ {
+			bars := walkBars(uint64(period), at+reach+2, 0)
+			a, b := mustBuild(NewEMA(period)), mustBuild(NewEMA(period))
+			for i, bar := range bars {
+				x := closeOf(bar)
+				require.NoError(t, a.Update(x))
+				if i < at {
+					x += shift
+				}
+				require.NoError(t, b.Update(x))
+				if i-at == reach {
+					worstWeight = max(worstWeight, math.Abs(a.Value()-b.Value())/shift)
+				}
+			}
+		}
+	}
+	assert.Less(t, worstWeight, 0.0035, "documented: about a third of one percent at most")
+	t.Logf("EMA: worst weight of the history before a gap at 3*Period: %.4f%%", worstWeight*100)
+}

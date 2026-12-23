@@ -66,6 +66,8 @@ type RSI struct {
 	avgGain float64
 	avgLoss float64
 	ready   bool
+
+	gaps gapTrack // reach 5*Period: see NoteGap
 }
 
 // NewRSI returns an RSI of the given period. period must be positive;
@@ -77,7 +79,7 @@ func NewRSI(period int) (*RSI, error) {
 	if period <= 0 {
 		return nil, ErrInvalidPeriod
 	}
-	return &RSI{period: period}, nil
+	return &RSI{period: period, gaps: gapTrack{reach: satMul(period, 5)}}, nil
 }
 
 // Period returns the period this RSI was constructed with.
@@ -104,6 +106,7 @@ func (r *RSI) Update(sample float64) error {
 		return ErrNonFiniteSample
 	}
 
+	defer r.gaps.advance()
 	if !r.haveClose {
 		r.prevClose = sample
 		r.haveClose = true
@@ -168,4 +171,23 @@ func (r *RSI) Value() float64 {
 		rs := r.avgGain / r.avgLoss
 		return 100 - 100/(1+rs)
 	}
+}
+
+// NoteGap tells an RSI that observations are missing between the last Update and
+// the next. The semantics, and what a mark means, are in GapSpan. Reach: a horizon
+// of 5*Period Updates, for reporting only.
+func (r *RSI) NoteGap() {
+	r.gaps.note()
+}
+
+// Gaps reports whether the current value is within the reach of a gap, and how long
+// ago the latest closed. The mark is a reporting horizon, not an accuracy
+// guarantee. The averages of gains and losses can retain influence of the history
+// before the gap, with a weight of (1-1/Period)^n after n accepted samples, the
+// closing one included: under 0.7% when the mark is unset. RSI is a ratio of the
+// two, so that does not bound its value, and a quiet market after the gap can keep
+// the old one: at period 14, closes that stay constant after a steady rise still
+// leave RSI at 100 when the mark is unset, and after a steady fall at 0.
+func (r *RSI) Gaps() GapSpan {
+	return r.gaps.span()
 }

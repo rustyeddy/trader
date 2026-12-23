@@ -28,6 +28,8 @@ type WilderATR struct {
 	avg     wilder // smoothed true range
 	started bool
 	prev    num.Price // the previous bar's close
+
+	gaps gapTrack // reach 5*Period: see NoteGap
 }
 
 // NewWilderATR returns a WilderATR of the given period. period must be positive;
@@ -36,7 +38,7 @@ func NewWilderATR(period int) (*WilderATR, error) {
 	if period <= 0 {
 		return nil, ErrInvalidPeriod
 	}
-	return &WilderATR{avg: wilder{period: period}}, nil
+	return &WilderATR{avg: wilder{period: period}, gaps: gapTrack{reach: satMul(period, 5)}}, nil
 }
 
 // Period returns the period this WilderATR was constructed with.
@@ -51,6 +53,7 @@ func (a *WilderATR) Update(high, low, close num.Price) error {
 		a.avg.add(TrueRange(high, low, a.prev).Float64())
 	}
 	a.started, a.prev = true, close
+	a.gaps.advance()
 	return nil
 }
 
@@ -67,4 +70,20 @@ func (a *WilderATR) Value() float64 {
 		return 0
 	}
 	return a.avg.value
+}
+
+// NoteGap tells a WilderATR that observations are missing between the last Update
+// and the next. The semantics, and what a mark means, are in GapSpan. Reach: a
+// horizon of 5*Period Updates, for reporting only.
+func (a *WilderATR) NoteGap() {
+	a.gaps.note()
+}
+
+// Gaps reports whether the current value is within the reach of a gap, and how long
+// ago the latest closed. The mark is a reporting horizon, not an accuracy
+// guarantee: the smoothed true range can retain influence of the history before the
+// gap, with a weight of (1-1/Period)^n after n accepted samples, the closing one
+// included: under 0.7% when the mark is unset.
+func (a *WilderATR) Gaps() GapSpan {
+	return a.gaps.span()
 }

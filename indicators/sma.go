@@ -61,3 +61,16 @@ func (s *SMA) Value() float64 {
 	}
 	return s.w.mean
 }
+
+// NoteGap tells an SMA that observations are missing between the last Update and
+// the next. The semantics, and what a mark means, are in GapSpan. Reach: Period-1
+// Updates, while the closing transition is inside the window (none for Period 1).
+func (s *SMA) NoteGap() {
+	s.w.gaps.note()
+}
+
+// Gaps reports whether the current value is within the reach of a gap, and how long
+// ago the latest closed.
+func (s *SMA) Gaps() GapSpan {
+	return s.w.gaps.span()
+}

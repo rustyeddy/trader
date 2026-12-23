@@ -108,3 +108,10 @@ func TestZScore_DeterministicReplay(t *testing.T) {
 
 	assert.Equal(t, run(), run())
 }
+
+// A gap is marked for Period-1 Updates from its closing sample: exactly while its
+// closing transition is inside the window. Changing only the bars from before the gap
+// changes the value for that long and no longer (window membership, #843).
+func TestZScore_AGapIsMarkedForPeriodMinusOneUpdates(t *testing.T) {
+	checkReach(t, kindNamed(t, "ZScore"), 1, 2, 3, 5, 14)
+}

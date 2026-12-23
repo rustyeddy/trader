@@ -2,8 +2,8 @@ package indicators
 
 import "github.com/rustyeddy/trader/num"
 
-// maxATRPeriod keeps the sum of true ranges, each at most the largest price, far
-// inside the range of a num.Price.
+// maxATRPeriod bounds the period. The sum of true ranges is still checked on every
+// Update (see Update).
 const maxATRPeriod = 1_000_000
 
 // TrueRange is Wilder's true range for one bar: the largest of the bar's own range
@@ -47,6 +47,8 @@ type ATR struct {
 	sum    num.Price   // of ranges
 	bars   int         // seen so far, up to Period+1
 	prev   num.Price   // the previous bar's close
+
+	gaps gapTrack // reach Period: see NoteGap
 }
 
 // NewATR returns an ATR of the given period. period must be positive and at most
@@ -55,7 +57,7 @@ func NewATR(period int) (*ATR, error) {
 	if period <= 0 || period > maxATRPeriod {
 		return nil, ErrInvalidPeriod
 	}
-	return &ATR{ranges: make([]num.Price, period)}, nil
+	return &ATR{ranges: make([]num.Price, period), gaps: gapTrack{reach: period}}, nil
 }
 
 // Period returns the period this ATR was constructed with.
@@ -64,11 +66,14 @@ func (a *ATR) Period() int {
 }
 
 // Update advances a by one bar. The error is only that the sum of true ranges left
-// the range of a num.Price, which prices within it and a bounded period cannot
-// cause; a is unchanged when it is returned.
+// the range of a num.Price: the new range is added before the oldest is taken out, so
+// prices near the largest can reach it even when the final sum would fit. a is
+// unchanged when it is returned, and a gap noted before the bar waits for the next
+// accepted one.
 func (a *ATR) Update(high, low, close num.Price) error {
 	if a.bars == 0 {
 		a.bars, a.prev = 1, close
+		a.gaps.advance()
 		return nil
 	}
 	tr := TrueRange(high, low, a.prev)
@@ -85,6 +90,7 @@ func (a *ATR) Update(high, low, close num.Price) error {
 	if a.bars <= len(a.ranges) {
 		a.bars++
 	}
+	a.gaps.advance()
 	return nil
 }
 
@@ -100,4 +106,17 @@ func (a *ATR) Value() float64 {
 		return 0
 	}
 	return a.sum.Float64() / float64(len(a.ranges))
+}
+
+// NoteGap tells an ATR that observations are missing between the last Update and
+// the next. The semantics, and what a mark means, are in GapSpan. Reach: Period
+// Updates, while the closing bar's true range is in the average.
+func (a *ATR) NoteGap() {
+	a.gaps.note()
+}
+
+// Gaps reports whether the current value is within the reach of a gap, and how long
+// ago the latest closed.
+func (a *ATR) Gaps() GapSpan {
+	return a.gaps.span()
 }

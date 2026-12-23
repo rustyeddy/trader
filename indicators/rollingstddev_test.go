@@ -106,3 +106,10 @@ func TestRollingStdDev_SlideMatchesNaiveRecompute(t *testing.T) {
 		assert.InDelta(t, want, r.Value(), 1e-9)
 	}
 }
+
+// A gap is marked for Period-1 Updates from its closing sample: exactly while its
+// closing transition is inside the window. Changing only the bars from before the gap
+// changes the value for that long and no longer (window membership, #843).
+func TestRollingStdDev_AGapIsMarkedForPeriodMinusOneUpdates(t *testing.T) {
+	checkReach(t, kindNamed(t, "RollingStdDev"), 1, 2, 3, 5, 14)
+}

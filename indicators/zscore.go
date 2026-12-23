@@ -69,3 +69,16 @@ func (z *ZScore) Value() (score float64, ok bool) {
 	}
 	return (z.w.last - z.w.mean) / sd, true
 }
+
+// NoteGap tells a ZScore that observations are missing between the last Update and
+// the next. The semantics, and what a mark means, are in GapSpan. Reach: Period-1
+// Updates, while the closing transition is inside the window (none for Period 1).
+func (z *ZScore) NoteGap() {
+	z.w.gaps.note()
+}
+
+// Gaps reports whether the current value is within the reach of a gap, and how long
+// ago the latest closed.
+func (z *ZScore) Gaps() GapSpan {
+	return z.w.gaps.span()
+}
