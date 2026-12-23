@@ -435,6 +435,106 @@ cannot be judged prevents =qualified= and =complete=. The counts (=invalid_month
 The wire format, examples and migration guidance are in =docs/rest-api.md= (Coverage
 state).
 
+** 11. Known missing observations in a run (#843)
+
+Approved by the owner on 2026-12-23 (design of #843, with the owner's decisions on
+entries, exits and timing). It builds on sections 7 and 10 and changes none of their
+rules: what fails a load is as before. *Only the first step is built* (see "Built and
+not built"); the rest is the approved design.
+
+*The gap, beside the bars.* =marketdata.Gap= (=Instrument=, =Kind=, =Start=, =End=,
+=Bars=; =[Start, End)=, UTC) and =marketdata.GapKind= are public models; the
+service's =Gap= and =GapKind= are aliases. A =Series= has =Gaps=, next to =Bars=:
+
+- It holds the missing observations of the range the series was read for: runs on the
+  list of known provider holes, and unexplained gaps when the request allowed missing
+  data (=AllowMissing=; the warm-up always does). It also holds the known holes before
+  the first and after the last bar, which a load does not judge (section 7); an
+  unexplained gap there is not judged and is not listed.
+- It never holds a scheduled closure: a year-end closure is classified =closure= by the
+  load, as before, and is not a missing observation; a weekend is not a gap; a bar the
+  regular session excludes is not missing. =Series.Validate= refuses a closure, a gap of
+  another instrument, an empty, disordered or overlapping gap, and a gap with a bar
+  opening inside it. Unexplained gaps keep their strict rejection: a load fails on one
+  unless allowed, and nothing here changes that.
+- A gap is not a bar: nothing is synthesized, carried forward or shifted, and no price
+  is inferred for it. A series that was not given gaps (one read through =barclient=)
+  has none, which is not proof that nothing is missing.
+- =End= is when the bar after the last missing one would open. It is *not always a
+  stored bar*: a weekend between the last missing bar and the next stored one ends the gap
+  at the start of the weekly close, and a change of class (a closure, then a hole) splits
+  a gap where the class changes, so the first part ends where the second begins. The bar
+  that closes a gap is the first delivered bar with =Time >= End=. (Both checked in
+  =marketdata/service/load_test.go=.)
+- A backtest has one list per instrument over the warm-up month, the stretch between the
+  last warm-up bar and the first bar of the range (which neither load judges, so it is
+  asked for with =KnownHolesIn=, uncut), and the range. Every gap in it is a run warning
+  (=RunWarning=, kind =known_hole= or =unexplained=). A hole that straddles the start of
+  the range is one gap from where it began.
+
+*When a gap becomes known (the timing rule).* Nothing learns of a gap before it could be
+observed, and a report made after the run may use everything. A gap is revealed in the
+frame that delivers the first bar after it, before that frame's bars and its fills, and
+never earlier: a late bar and a missing one cannot be told apart until the next one
+arrives. Gaps before the first bar and after the last are never revealed to a strategy
+or an indicator; they are for reports. =Start=, =End= and =Bars= follow from the calendar
+and the bars' times; =Kind= is a classification made afterwards from the reviewed list.
+
+*Owner decisions (2026-12-23).*
+
+1. *Entries.* A trade is not entered across missing observations. At the frame that
+   reveals a gap of an instrument, every pending open of that instrument (market, limit
+   or stop) is cancelled with a recorded reason, before the broker processes the frame.
+   The strategy is told in that frame and not before. A close sent with it goes ahead. A
+   signal that arises on the first bar after the gap is allowed and flagged. Other
+   kinds of gap than closures (a known hole, and an unexplained gap a run allowed) get
+   the same rule; a closure, a weekend and a session exclusion are not gaps and keep
+   today's behaviour exactly. This changes trading results of runs that cross a gap with
+   an entry pending: it is its own change (#849), and is not built.
+2. *Exits.* An exit that falls in a gap waits for the next valid bar and fills at that
+   bar's real prices, never at a level assumed to have traded inside the gap. The engine
+   already does this (stops, targets and trailing stops are tested only against observed
+   bars: at the open when the bar opens beyond the level, at the level when the bar's own
+   range reaches it, stops before targets; a strategy's close fills at the next bar's
+   open; a margin closeout at the close of the first bar the margin rules run on). It
+   changes no price; the trades are marked as exposed in a later step.
+3. *Timing.* As above.
+4. *Indicators.* An indicator is told of a gap (=NoteGap=) and its result says whether
+   it is marked (=Gaps()=); it keeps running and is never reset. A finite window is
+   marked while the gap is inside it (SMA, RollingStdDev, ZScore: Period-1 updates after
+   the gap's closing sample; ATR, Efficiency: Period). A recursive indicator never forgets a
+   gap fully, so it is marked for a fixed number of updates per type, 3 periods for EMA,
+   5 for Wilder ATR and RSI and 7 for ADX, which leaves at most about 0.6% of the
+   pre-gap value (a decay computed, not measured on data; the ADX figure approximates
+   two cascaded smoothings). After that it is mostly clean, never unaffected.
+
+*Reports (approved design).* A run's summary gains an optional =missing= object, absent
+when the run has no gap: the trades whose holding or exit lies across a gap (the exit
+price and time are the first observation after it), open positions, entries cancelled
+by the rule, and the observed profit split between affected and unaffected trades. The
+maximum drawdown keeps its meaning and is flagged as a lower bound when a position was
+open across a gap. Observed results are never edited. Formats change only by optional
+fields. The strategy protocol delivers gaps to a remote worker only when its run request
+opts in (#850).
+
+*What cannot be claimed.* That a stop, a target or a margin limit was respected inside a
+gap; that an affected trade's result equals the result on complete data; that the
+maximum drawdown is the maximum; that a run with no listed gap has complete data (the
+coverage state of section 10 says that); that a value past an indicator's horizon is
+unaffected; that =Kind= was known at replay time. Gaps beside the first and last bar are
+reported, not judged.
+
+*Built and not built.*
+
+| Step                                                         | State                      |
+|--------------------------------------------------------------+----------------------------|
+| =marketdata.Gap=, =Series.Gaps=, validation, =GapsIn=, filled by the load, run warnings over warm-up, boundary and range, with unexplained gaps | built (#843, first step) |
+| Indicator gap tracking (=NoteGap=, =Gaps()=)                 | not built (#843)           |
+| The replay reveals gaps to strategies (=gapAware=)           | not built (#843)           |
+| Trade exposure and summary =missing=                         | not built (#843)           |
+| Do not enter across missing observations                     | not built (#849)           |
+| Strategy protocol: opt-in gaps for remote workers            | not built (#850)           |
+
 * Deferred
 
 Coverage of the ends of a range (a range that starts before the archive does, or

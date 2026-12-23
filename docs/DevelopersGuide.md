@@ -143,7 +143,11 @@ build:     raw partition --ReadSourcePartition--> marketdata.SourcePartition
   gap, a year-end holiday is a reported `KnownClosure`, a run on the reviewed list
   `canonical/known_holes.csv` (bars the provider does not have) is a reported
   `KnownHole`, any other missing bar is `Unexplained` and fails the load unless `AllowMissing`. The ends of the range are
-  not judged (a forming candle is never stored). `Load` does not call
+  not judged (a forming candle is never stored). `Load` puts the missing ones in
+  `Series.Gaps` (`marketdata.Gap`, beside the bars: known holes and allowed
+  unexplained gaps, with the known holes before the first and after the last bar,
+  never a closure or a weekend; ADR-090 section 11), and `RunBacktest` lists them,
+  over the warm-up, the range and what lies between, in `RunWarning`s. `Load` does not call
   `Series.Validate`: every file is validated as it is read and months are read in
   order, so the series is already valid; a consumer that needs the guarantee
   (`runSeries`) validates it itself.

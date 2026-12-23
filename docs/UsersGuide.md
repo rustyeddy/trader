@@ -1289,13 +1289,21 @@ missing). Three files are enough to read a run:
   metrics below). A run that was cut off, say by a crash, still says `running`. A
   research-only run (Stooq) also has `evidence` from the start and, once its bars
   loaded, `data`; an OANDA run has neither (see
-  [SPY from Stooq](#spy-from-stooq-research-only)). A run whose range has a
-  `known_hole` (bars the provider does not have), between bars or at either end of
-  the range, is replayed across it and has `warnings`, one per hole cut to the
-  range: `instrument`, `kind`, `start`, `end` (exclusive) and `bars`. A known hole
-  is not counted as a missing bar after the last one, so a strict read of a range
-  that ends on one is complete. Each is also logged as a warning on stderr. An unexplained gap still
-  fails the run unless missing data is allowed. A range that holds a
+  [SPY from Stooq](#spy-from-stooq-research-only)). A run whose history has a
+  `known_hole` (bars the provider does not have) is replayed across it and has
+  `warnings`, one per hole: `instrument`, `kind`, `start`, `end` (exclusive) and
+  `bars`. The history is the month before the range (the warm-up), the stretch
+  between the warm-up and the range, and the range, between bars or at either end of
+  the range, so a hole in the warm-up is listed, and a hole that straddles the start
+  of the range is one warning from where it began. A run that allows missing data
+  (`--allow-missing`) also lists the gaps nothing explains, with `kind`
+  `unexplained`; the warm-up always allows them. A year-end closure and a weekend are
+  never warnings. A known hole is not counted as a missing bar after the last one, so
+  a strict read of a range that ends on one is complete. Each is also logged as a
+  warning on stderr. An unexplained gap still fails the run unless missing data is
+  allowed. Nothing about trading changes: these are reports, and the replay goes from
+  the bar before a gap to the bar after it (see ADR-090 section 11 for what is
+  planned: marked indicators and trades, and not entering across a gap, #849). A range that holds a
   [spread shift](#spread-shifts) has a warning of `kind` `spread_shift`: `start` is
   when it began and `spread` holds the median spread `before` and `after` and their
   `ratio`; it has no `end` or `bars`.
