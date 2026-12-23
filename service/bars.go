@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/rustyeddy/trader/internal/clock"
@@ -247,6 +248,10 @@ func ReadBars(ctx context.Context, log *slog.Logger, req BarsRequest) (BarsPage,
 	case !req.After.IsZero():
 		lo = req.After.UTC().Add(time.Nanosecond)
 	}
+	// A gap after the last selected bar is bounded only by a bar the session
+	// selection excluded. Nothing selected follows it, so it is the tail's to
+	// report (above), and listing it here would report the same bars twice.
+	got.Gaps = slices.DeleteFunc(got.Gaps, func(g Gap) bool { return g.Start.After(got.LastBar) })
 	page.Coverage = coverageOf(got, lo, end)
 	if tail != nil {
 		page.Coverage.Complete = false

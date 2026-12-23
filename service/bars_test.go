@@ -452,3 +452,48 @@ func TestReadBars_CoverageIdentifiesTheMonthsFromThePageOn(t *testing.T) {
 
 	assert.Equal(t, [][]time.Month{{time.January, time.February}, {time.February}, {time.February}}, months)
 }
+
+// A Saturday observation bounds the missing bars before it, but nothing selected
+// follows them: they are in the missing tail, and not a gap as well.
+func TestReadBars_BarsMissingBeforeAnExcludedObservationAreReportedOnce(t *testing.T) {
+	fri19, fri20 := utc(2024, 1, 5, 19), utc(2024, 1, 5, 20)
+	sat, nextSat := utc(2024, 1, 6, 1), utc(2024, 1, 13, 1)
+	for name, tc := range map[string]struct {
+		recorded []time.Time
+		limit    int
+		tail     int // bars missing after the last selected one
+	}{
+		"Friday 21:00 is missing":         {[]time.Time{fri19, fri20, sat}, 0, 1},
+		"in pages":                        {[]time.Time{fri19, fri20, sat}, 1, 1},
+		"only excluded bars are recorded": {[]time.Time{sat, nextSat}, 0, 120},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storetest.Root(t)
+			var recs []oanda.Record
+			for _, at := range tc.recorded {
+				recs = append(recs, quote(at, "1.10000", 2))
+			}
+			putRaw(t, "EURUSD", 2024, time.January, recs...)
+			buildCanonical(t, janToMar("EURUSD"))
+			req := barsReq(tc.recorded[0], tc.recorded[len(tc.recorded)-1].Add(time.Hour))
+			req.Limit = tc.limit
+
+			all := pages(t, req)
+			for _, p := range all {
+				assert.Empty(t, p.Coverage.Gaps)
+				assert.Zero(t, p.Coverage.Summary.GapsUnexplained)
+				assert.Equal(t, tc.tail, p.Coverage.Summary.TailMissingBars)
+				assert.False(t, p.Coverage.Complete)
+			}
+			require.NotNil(t, all[len(all)-1].Coverage.MissingTail)
+			assert.Equal(t, tc.tail, all[len(all)-1].Coverage.MissingTail.Bars)
+
+			// As recorded, the Saturday bar is served, so the same bars are a gap.
+			req.AsRecorded = true
+			all = pages(t, req)
+			assert.Equal(t, 1, all[0].Coverage.Summary.GapsUnexplained)
+			assert.Zero(t, all[0].Coverage.Summary.TailMissingBars)
+			assert.Nil(t, all[len(all)-1].Coverage.MissingTail)
+		})
+	}
+}
