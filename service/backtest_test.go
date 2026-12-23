@@ -1505,6 +1505,19 @@ func TestRunBacktest_CountsNotMeasuredAreAbsentAndAMeasuredZeroStays(t *testing.
 
 		assert.Equal(t, map[string]any{"instrument": "EURUSD"}, got)
 	})
+	t.Run("the range loads months but an unexplained gap fails it", func(t *testing.T) {
+		storetest.Root(t)
+		var rows []oanda.Record
+		for _, h := range []int{0, 1, 2, 3, 8, 9} { // 04:00 to 07:00 are missing
+			rows = append(rows, quote(utc(2024, time.January, 9, h), "1.10000", 2))
+		}
+		putRaw(t, "EURUSD", 2024, time.January, rows...)
+		buildCanonical(t, janToMar("EURUSD"))
+
+		got := session(t, backtestReq(t, "EURUSD"))
+
+		assert.Equal(t, map[string]any{"instrument": "EURUSD"}, got, "bars that were not served were not counted")
+	})
 	t.Run("the run stops before the warm-up", func(t *testing.T) {
 		storetest.Root(t)
 		month(t, "EURUSD", time.January, 110000, wave...)
