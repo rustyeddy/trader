@@ -442,7 +442,9 @@ res, err := c.Bars(ctx, barclient.Request{Instrument: "EURUSD", Interval: "h1", 
   empty: a partial result is never returned.
 - `Request.AsRecorded` asks for `session=as_recorded`. `Result.Session` is the selection
   the server reported and `Result.ExcludedBars` the first page's count. A response of the
-  other selection, or an `AsRecorded` request a server does not echo, is `ErrMismatch`. An
+  other selection, or an `AsRecorded` request a server does not echo, is `ErrMismatch`. So
+  is, for a live page or a saved export, a `session` other than `regular` or `as_recorded`,
+  a negative `excluded_bars`, or a non-zero one without `session: regular`. An
   empty `Session` is a server or saved export from before the selection existed: its bars
   are as recorded.
 - Every page must describe the requested series and range, and every bar must open in
