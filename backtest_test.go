@@ -986,22 +986,22 @@ func tapFrames(t *testing.T, strat strategy, tradeFrom time.Time, series ...mark
 // rule of the engine's own can use it: a strategy that is not gapAware, and a remote one.
 func TestBacktestRunSeries_TheFramesCarryTheGapsForEveryStrategy(t *testing.T) {
 	series := gapped(hSeries("EURUSD", 0, 1, 4, 5), holeBetween("EURUSD", 2, 4))
-	check := func(t *testing.T, frames []frame, told bool) {
+	check := func(t *testing.T, frames []frame) {
 		var gaps, toldGaps int
 		for _, f := range frames {
 			gaps += len(f.gaps)
 			toldGaps += len(f.told)
 		}
 		assert.Equal(t, 1, gaps)
-		assert.Equal(t, map[bool]int{true: 1, false: 1}[told], toldGaps, "told to a strategy that was given the earlier bar")
+		assert.Equal(t, 1, toldGaps, "eligible to be told: the strategy was given the earlier bar")
 	}
-	t.Run("not gapAware", func(t *testing.T) { check(t, tapFrames(t, &seenStrategy{}, time.Time{}, series), true) })
+	t.Run("not gapAware", func(t *testing.T) { check(t, tapFrames(t, &seenStrategy{}, time.Time{}, series)) })
 	t.Run("remote", func(t *testing.T) {
 		captureLogs(t)
 		w := startWorker(t, workerOpts{})
 		frames := tapFrames(t, w.remote("remote"), time.Time{}, series)
 		w.finish()
-		check(t, frames, true)
+		check(t, frames)
 	})
 }
 
@@ -1061,7 +1061,7 @@ func TestBacktestRunSeriesFrom_AGapBeforeAWarmupFirstBarIsInNoLiveFrame(t *testi
 	assert.NotContains(t, spy.kinds(), "gap EURUSD")
 }
 
-// A remote strategy sees the same bars with gaps listed or not: the wire is unchanged.
+// A remote worker is sent the same feedback groups with gaps listed or not.
 func TestRemoteStrategy_GapsDoNotChangeWhatTheWorkerIsSent(t *testing.T) {
 	run := func(withGaps bool) [][]remotestrat.Event {
 		bars := stopBars([4]int64{110000, 110100, 109900, 110000}, [4]int64{110000, 110100, 109900, 110050},

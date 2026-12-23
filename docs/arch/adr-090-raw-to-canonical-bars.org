@@ -516,7 +516,7 @@ and the bars' times; =Kind= is a classification made afterwards from the reviewe
 
 1. *Entries.* A trade is not entered across missing observations. At the frame that
    reveals a gap of an instrument, every pending open of that instrument (market, limit
-   or stop) is cancelled with a recorded reason, before the broker processes the frame.
+   or stop) is cancelled with a recorded reason, before the broker expires or fills anything.
    The strategy is told in that frame and not before. A close sent with it goes ahead. A
    signal that arises on the first bar after the gap is allowed and flagged. Other
    kinds of gap than closures (a known hole, and an unexplained gap a run allowed) get
@@ -587,10 +587,7 @@ record, and no strategy is told of a gap before its first bar). Inside the frame
 frame; then a strategy that implements the optional, unexported =gapAware= (=onGaps=) is
 told of the gaps the frame's bars close; then it is given the feedback; then it sees the
 frame's bars. A frame the broker refuses tells the strategy nothing, and the callback,
-which comes after the broker, cannot influence the frame's execution. This order (told
-after the broker, not before) is an implementation decision of the coordinating agent
-during review of step 3, not the owner's; it does not change what the strategy learns or
-when it learns it relative to its bars. A rule about pending entries (#849) is the
+which comes after the broker, cannot influence the frame's execution. A rule about pending entries (#849) is the
 engine's work: it sits in the broker after its frame checks and reads =frame.gaps=, and
 needs no callback first. =onGaps= receives borrowed, read-only gaps, only updates the
 strategy's own state and returns no order; orders come from =onBars=. Warm-up works the

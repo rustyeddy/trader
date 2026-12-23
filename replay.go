@@ -170,8 +170,7 @@ func newGapRevealer(series []marketdata.Series) *gapRevealer {
 
 // closing returns the gaps the bar closes, each once, and the opening time of the
 // instrument's selected bar before it (zero for its first bar, whose gaps are the ones
-// before it). Call it once for
-// every selected bar, in the order they are replayed.
+// before it). Call it once for every selected bar, in the order they are replayed.
 func (r *gapRevealer) closing(b marketdata.Bar) ([]marketdata.Gap, time.Time) {
 	if r == nil {
 		return nil, time.Time{}
@@ -192,16 +191,16 @@ func (r *gapRevealer) closing(b marketdata.Bar) ([]marketdata.Gap, time.Time) {
 	return c.gaps[start:c.next:c.next], prev
 }
 
-// attach sets the frame's gaps from its bars and returns the gaps of its warm-up bars
-// (those that opened before tradeFrom, when it is not zero), which are not part of the
-// frame the trader processes, and the part of them a strategy is told. warmed says the
-// strategy is given warm-up bars. A gap of a live bar goes to f.gaps whatever the
+// attach sets the frame's gaps from its live bars and returns the gaps of its warm-up
+// bars (those that opened before tradeFrom, when it is not zero) that a strategy given
+// warm-up bars is told: they are not part of the frame the trader processes. warmed says
+// the strategy is given warm-up bars. A gap of a live bar goes to f.gaps whatever the
 // strategy, and to f.told when the strategy was given an earlier bar of the instrument:
 // any live one, or a warm-up one if it is warmed. A gap before the instrument's first bar
 // follows no bar, so it is never told. Without gaps in the run it does nothing.
-func (r *gapRevealer) attach(f *frame, tradeFrom time.Time, warmed bool) (warmGaps, warmTold []marketdata.Gap) {
+func (r *gapRevealer) attach(f *frame, tradeFrom time.Time, warmed bool) (warmTold []marketdata.Gap) {
 	if r == nil {
-		return nil, nil
+		return nil
 	}
 	isWarm := func(at time.Time) bool { return !tradeFrom.IsZero() && at.Before(tradeFrom) }
 	for _, b := range f.bars {
@@ -211,7 +210,6 @@ func (r *gapRevealer) attach(f *frame, tradeFrom time.Time, warmed bool) (warmGa
 		}
 		follows := !prev.IsZero() // a bar came before the gap
 		if isWarm(b.Time) {
-			warmGaps = append(warmGaps, gaps...)
 			if follows {
 				warmTold = append(warmTold, gaps...)
 			}
@@ -222,5 +220,5 @@ func (r *gapRevealer) attach(f *frame, tradeFrom time.Time, warmed bool) (warmGa
 			f.told = append(f.told, gaps...)
 		}
 	}
-	return warmGaps, warmTold
+	return warmTold
 }

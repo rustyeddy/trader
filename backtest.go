@@ -74,7 +74,7 @@ func (bt *backtest) runSeriesFrom(ctx context.Context, tr *trader, tradeFrom tim
 		}
 		last = f.bars[len(f.bars)-1]
 
-		_, warmTold := reveal.attach(&f, tradeFrom, w != nil)
+		warmTold := reveal.attach(&f, tradeFrom, w != nil)
 		if !tradeFrom.IsZero() {
 			var warm []marketdata.Bar
 			live := make([]marketdata.Bar, 0, len(f.bars))
