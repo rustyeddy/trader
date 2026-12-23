@@ -1000,19 +1000,71 @@ func TestLoad_AClosureFollowedByAnUnexplainedGapEndsAtTheNextClassNotAtABar(t *t
 	assert.NoError(t, got.Series.Validate())
 }
 
-func TestLoad_AGapBoundedByAnExcludedBarIsNotListedBeforeTheFirstSelectedBar(t *testing.T) {
+// An unexplained gap the load classified, bounded by a bar the regular session
+// excluded, lies before the first selected bar or after the last. It is still a
+// missing observation of the series, so an allowed run keeps it: the earlier version
+// of this test asserted that it was dropped, which was wrong.
+func TestLoad_AnUnexplainedGapBoundedByAnExcludedBarIsListedAtTheEdgeOfTheSelection(t *testing.T) {
+	t.Run("before the first selected bar", func(t *testing.T) {
+		storetest.Root(t)
+		saturday, reopening := utc(2024, time.January, 6, 12), utc(2024, time.January, 7, 22)
+		after := reopening.Add(time.Hour)
+		_, err := Build(context.Background(), h1Source(row(1, saturday), row(2, after)), builtAt)
+		require.NoError(t, err)
+		req := LoadRequest{Source: "oanda", Instrument: "EURUSD", Interval: "h1", From: saturday, To: utc(2024, time.January, 8, 0), AllowMissing: true}
+
+		got, err := Load(context.Background(), req)
+
+		require.NoError(t, err)
+		assert.Len(t, got.Gaps, 1, "the load sees it between the excluded bar and the first one")
+		assert.Equal(t, []Gap{{Instrument: "EURUSD", Kind: Unexplained, Start: reopening, End: after, Bars: 1}}, got.Series.Gaps)
+		assert.NoError(t, got.Series.Validate())
+	})
+	t.Run("after the last selected bar", func(t *testing.T) {
+		storetest.Root(t)
+		friday, saturday := utc(2024, time.January, 5, 19), utc(2024, time.January, 6, 12)
+		_, err := Build(context.Background(), h1Source(row(1, friday), row(2, saturday)), builtAt)
+		require.NoError(t, err)
+		req := LoadRequest{Source: "oanda", Instrument: "EURUSD", Interval: "h1", From: utc(2024, time.January, 5, 0), To: utc(2024, time.January, 7, 0), AllowMissing: true}
+
+		got, err := Load(context.Background(), req)
+
+		require.NoError(t, err)
+		assert.Equal(t, friday, got.LastBar, "the Saturday bar is excluded")
+		// 20:00 and 21:00 are missing; the weekly close follows.
+		assert.Equal(t, []Gap{{Instrument: "EURUSD", Kind: Unexplained, Start: utc(2024, time.January, 5, 20), End: utc(2024, time.January, 5, 22), Bars: 2}}, got.Series.Gaps)
+		assert.NoError(t, got.Series.Validate())
+	})
+	t.Run("strict loads still fail", func(t *testing.T) {
+		storetest.Root(t)
+		saturday := utc(2024, time.January, 6, 12)
+		_, err := Build(context.Background(), h1Source(row(1, saturday), row(2, utc(2024, time.January, 7, 23))), builtAt)
+		require.NoError(t, err)
+
+		_, err = Load(context.Background(), LoadRequest{Source: "oanda", Instrument: "EURUSD", Interval: "h1", From: saturday, To: utc(2024, time.January, 8, 0)})
+
+		assert.ErrorIs(t, err, ErrIncomplete)
+	})
+}
+
+// A known hole of two sessions that an excluded Saturday bar bounds on the left is one
+// gap, not the interior copy and the head copy of it.
+func TestLoad_AKnownHoleBoundedByAnExcludedBarIsListedOnce(t *testing.T) {
 	storetest.Root(t)
-	saturday, reopening := utc(2024, time.January, 6, 12), utc(2024, time.January, 7, 22)
-	after := reopening.Add(time.Hour)
-	_, err := Build(context.Background(), h1Source(row(1, saturday), row(2, after)), builtAt)
+	// EURNZD d1 is on the list from 2008-10-12 21:00 to 2008-10-14 21:00 (two
+	// sessions). Saturday the 11th is excluded; Tuesday the 14th is the first bar.
+	saturday, tuesday := utc(2008, time.October, 11, 21), utc(2008, time.October, 14, 21)
+	p := h1Source(row(1, saturday), row(2, tuesday), row(3, tuesday.Add(24*time.Hour)))
+	p.Instrument, p.Interval, p.Year, p.Month = "EURNZD", "d1", 2008, time.October
+	_, err := Build(context.Background(), p, builtAt)
 	require.NoError(t, err)
-	req := LoadRequest{Source: "oanda", Instrument: "EURUSD", Interval: "h1", From: saturday, To: utc(2024, time.January, 8, 0), AllowMissing: true}
 
-	got, err := Load(context.Background(), req)
+	got, err := Load(context.Background(), LoadRequest{Source: "oanda", Instrument: "EURNZD", Interval: "d1", From: saturday, To: utc(2008, time.October, 17, 0)})
 
 	require.NoError(t, err)
-	assert.Len(t, got.Gaps, 1, "the load sees it between the excluded bar and the first one")
-	assert.Empty(t, got.Series.Gaps, "it lies before the first bar of the series, where only known holes are listed")
+	assert.Equal(t, tuesday, got.FirstBar)
+	assert.Equal(t, []Gap{{Instrument: "EURNZD", Kind: KnownHole, Start: utc(2008, time.October, 12, 21), End: tuesday, Bars: 2}}, got.Series.Gaps)
+	assert.NoError(t, got.Series.Validate())
 }
 
 func TestLoad_ARangeWithNoBarHasNoSeriesGaps(t *testing.T) {
@@ -1024,4 +1076,32 @@ func TestLoad_ARangeWithNoBarHasNoSeriesGaps(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, got.Series.Bars)
 	assert.Empty(t, got.Series.Gaps, "all of it is missing, which is not a gap between bars")
+}
+
+// A gap at an end of the requested range is cut at the request: Start or End is then
+// From or To, not a bar's opening time, and Bars counts the missing bars that open
+// inside [Start, End) (marketdata.Gap).
+func TestLoad_ASeriesGapAtAnEndOfTheRangeIsCutAtTheRequestAndCountsTheBarsThatOpenInIt(t *testing.T) {
+	t.Run("head, From between two opens", func(t *testing.T) {
+		storetest.Root(t)
+		holeMonth(t, utc(2007, 1, 9, 21), utc(2007, 1, 9, 22))
+
+		got, err := Load(context.Background(), hole2007(utc(2007, 1, 9, 12).Add(30*time.Minute), utc(2007, 1, 10, 0)))
+
+		require.NoError(t, err)
+		// 13:00 to 20:00 open inside the range: eight bars.
+		assert.Equal(t, []Gap{{Instrument: "EURUSD", Kind: KnownHole, Start: utc(2007, 1, 9, 12).Add(30 * time.Minute), End: utc(2007, 1, 9, 21), Bars: 8}}, got.Series.Gaps)
+		assert.NoError(t, got.Series.Validate())
+	})
+	t.Run("tail, To between two opens", func(t *testing.T) {
+		storetest.Root(t)
+		holeMonth(t, utc(2007, 1, 8, 21), utc(2007, 1, 8, 22))
+
+		got, err := Load(context.Background(), hole2007(utc(2007, 1, 8, 0), utc(2007, 1, 9, 12).Add(30*time.Minute)))
+
+		require.NoError(t, err)
+		// 23:00 on the 8th to 12:00 on the 9th open inside the range: fourteen bars.
+		assert.Equal(t, []Gap{{Instrument: "EURUSD", Kind: KnownHole, Start: utc(2007, 1, 8, 23), End: utc(2007, 1, 9, 12).Add(30 * time.Minute), Bars: 14}}, got.Series.Gaps)
+		assert.NoError(t, got.Series.Validate())
+	})
 }

@@ -373,23 +373,22 @@ func loadFrom(ctx context.Context, req LoadRequest, series canonical.Series) (Lo
 	return result, nil
 }
 
-// seriesGaps is what Series.Gaps holds for a successful load: the interior gaps that
-// are missing observations (a known hole, or an unexplained gap the request
-// allowed) and the known holes before the first and after the last bar, which the
-// load does not judge (a candle still forming is not a hole, and an unexplained
-// gap there is not judged either). A closure is not missing and is left out, and
-// so are weekends, which are never gaps. Each gap names the instrument. A range
-// with no bar has none: all of it is missing, which is not a gap between bars.
+// seriesGaps is what Series.Gaps holds for a successful load: the gaps the load
+// classified that are missing observations (a known hole, or an unexplained gap the
+// request allowed), and the known holes before the first and after the last bar,
+// which the load does not judge (a candle still forming is not a hole, and nothing
+// is inferred there: no unexplained gap is made up for a stretch no one judged). A
+// closure is not missing and is left out, and so are weekends, which are never gaps.
+// Each gap names the instrument, and the list is in time order. A range with no bar
+// has none: all of it is missing, which is not a gap between bars.
+//
+// An excluded bar (the weekly close) can bound a classified gap on the side of the
+// first selected bar or the last: an unexplained one there is kept, since only the
+// load judged it; a known hole there is the same hole head or tail finds, so it is
+// left to them.
 func seriesGaps(req LoadRequest, r LoadResult, trade bool) ([]marketdata.Gap, error) {
 	if r.FirstBar.IsZero() {
 		return nil, nil
-	}
-	var out []marketdata.Gap
-	add := func(gs []Gap) {
-		for _, g := range gs {
-			g.Instrument = req.Instrument
-			out = append(out, g)
-		}
 	}
 	head, err := KnownHolesIn(req.Source, req.Instrument, req.Interval, trade, req.From.UTC(), r.FirstBar)
 	if err != nil {
@@ -399,13 +398,17 @@ func seriesGaps(req LoadRequest, r LoadResult, trade bool) ([]marketdata.Gap, er
 	if err != nil {
 		return nil, err
 	}
-	add(head)
-	// An excluded bar can bound a gap that lies before the first selected bar or
-	// after the last: head and tail already cover those.
-	add(slices.DeleteFunc(slices.Clone(r.Gaps), func(g Gap) bool {
-		return g.Kind == KnownClosure || g.Start.Before(r.FirstBar) || g.Start.After(r.LastBar)
-	}))
-	add(tail)
+	out := slices.Concat(head, tail)
+	for _, g := range r.Gaps {
+		atEdge := g.Start.Before(r.FirstBar) || g.Start.After(r.LastBar)
+		if g.Kind == Unexplained || (g.Kind == KnownHole && !atEdge) {
+			out = append(out, g)
+		}
+	}
+	for i := range out {
+		out[i].Instrument = req.Instrument
+	}
+	slices.SortFunc(out, func(a, b Gap) int { return a.Start.Compare(b.Start) })
 	return out, nil
 }
 
