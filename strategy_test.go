@@ -559,9 +559,9 @@ func TestEmax_Opened_ASkippedOpenIsFlatAndASentOneIsNot(t *testing.T) {
 		e := newTestEmax(t, 2, 4)
 		e.exited = before
 
-		assert.Nil(t, e.opened(ceiling, short), "a short's stop above the largest price")
+		assert.Nil(t, e.opened(ceiling, short, false), "a short's stop above the largest price")
 		assert.True(t, e.exited, "skipped, exited before: %v", before)
-		require.NotNil(t, e.opened(closes(1)[0], long))
+		require.NotNil(t, e.opened(closes(1)[0], long, false))
 		assert.False(t, e.exited, "sent, exited before: %v", before)
 	}
 }
@@ -705,4 +705,110 @@ func TestEmax_AnOpenCarriesWhetherAnEMASpannedAGap(t *testing.T) {
 		require.NotNil(t, o)
 		assert.Equal(t, gap, o.gapSignal)
 	}
+}
+
+// flipCloses is a flat run, a rise that makes EMAX go long, and a fall that makes it
+// flip: a close on the crossover bar, then the short on the next.
+func flipCloses() []int64 {
+	var c []int64
+	for range 14 {
+		c = append(c, 100000)
+	}
+	for i := int64(1); i <= 6; i++ {
+		c = append(c, 100000+i*500)
+	}
+	for i := int64(1); i <= 14; i++ {
+		c = append(c, 103000-i*600)
+	}
+	return c
+}
+
+// driveEmax feeds the closes to EMAX one bar at a time and returns the orders by bar
+// index. A gap is noted before the bar at gapAt (when it is not negative). stopAt, when
+// positive, tells EMAX before that bar that the broker stopped its position out.
+func driveEmax(t *testing.T, gapAt, stopAt int) map[int]*order {
+	t.Helper()
+	e := &emax{short: 2, long: 4, stopPct: rateOnePercent, tick: px(1)}
+	require.NoError(t, e.init())
+	out := map[int]*order{}
+	prev := int64(100000)
+	for i, c := range flipCloses() {
+		if i == gapAt {
+			e.emaShort.NoteGap()
+			e.emaLong.NoteGap()
+		}
+		if i == stopAt {
+			e.feedback([]feedbackEvent{{order: &order{action: close, reason: reasonStopLoss}, orderEvent: orderEvent{state: stateFilled}}})
+		}
+		if o := e.onBar(context.Background(), hbar("EURUSD", hour(i), prev, c)); o != nil {
+			out[i] = o
+		}
+		prev = c
+	}
+	return out
+}
+
+// firstOpenAfter is the bar index and order of the first open after index i.
+func openAfter(orders map[int]*order, i int) (int, *order) {
+	for k := i + 1; k < 40; k++ {
+		if o := orders[k]; o != nil && o.action == open {
+			return k, o
+		}
+	}
+	return -1, nil
+}
+
+// A flip's open carries the mark from the crossover that chose the side, or from the bar
+// the order is sent on, either: the signal waited through the missing bars.
+func TestEmax_AFlipsOpenIsMarkedFromTheCrossoverOrTheOrder(t *testing.T) {
+	plain := driveEmax(t, -1, 0)
+	var flip int // the crossover bar: the close
+	for k, o := range plain {
+		if o.action == close {
+			flip = k
+		}
+	}
+	require.NotZero(t, flip)
+	at, o := openAfter(plain, flip)
+	require.Equal(t, flip+1, at, "the short follows on the next bar")
+	assert.False(t, o.gapSignal, "no gap anywhere")
+
+	t.Run("marked at the crossover, expired when the order is sent", func(t *testing.T) {
+		// The long EMA (reach 12) has Since 11 at the crossover and 12 at the order.
+		orders := driveEmax(t, flip-11, -1)
+		at, o := openAfter(orders, flip)
+		require.Equal(t, flip+1, at)
+		assert.True(t, o.gapSignal)
+	})
+	t.Run("unmarked at the crossover, marked when the order is sent", func(t *testing.T) {
+		orders := driveEmax(t, flip+1, -1)
+		at, o := openAfter(orders, flip)
+		require.Equal(t, flip+1, at)
+		assert.True(t, o.gapSignal)
+	})
+	t.Run("a gap that has expired before the crossover marks nothing", func(t *testing.T) {
+		orders := driveEmax(t, flip-12, -1)
+		_, o := openAfter(orders, flip)
+		assert.False(t, o.gapSignal)
+	})
+	t.Run("after a broker stop the open follows the crossover too", func(t *testing.T) {
+		// EMAX was told its position is gone: the crossover sends no close, and the open
+		// still waits for the next bar, with the crossover's mark.
+		orders := driveEmax(t, flip-11, flip)
+		assert.Nil(t, orders[flip], "nothing to close")
+		at, o := openAfter(orders, flip)
+		require.Equal(t, flip+1, at)
+		assert.True(t, o.gapSignal)
+		clean := driveEmax(t, -1, flip)
+		_, o = openAfter(clean, flip)
+		assert.False(t, o.gapSignal)
+	})
+	t.Run("an immediate entry is marked by its own bar", func(t *testing.T) {
+		first, o := openAfter(plain, -1)
+		require.NotNil(t, o)
+		assert.False(t, o.gapSignal)
+		orders := driveEmax(t, first, -1)
+		_, o = openAfter(orders, -1)
+		assert.True(t, o.gapSignal)
+	})
 }

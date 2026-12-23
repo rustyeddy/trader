@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -179,9 +181,12 @@ func TestExposure_AnOpenPositionAndATailGap(t *testing.T) {
 	tr, m := runExposure(t, map[int][]*order{0: {openLong("EURUSD")}}, eur)
 
 	require.NotNil(t, m)
-	assert.Equal(t, 0, m.Gaps)
+	assert.Equal(t, 1, m.Gaps, "a tail gap is a gap of the run")
+	assert.Equal(t, 4, m.MissingBars)
 	assert.Equal(t, 1, m.TailGaps)
+	assert.Equal(t, 0, m.WarmupGaps)
 	require.Len(t, m.Open, 1)
+	assert.Equal(t, 1, m.OpenAffected)
 	assert.True(t, m.Open[0].TailGap)
 	assert.False(t, m.Open[0].Holding)
 	assert.True(t, m.DrawdownUnobserved)
@@ -263,13 +268,32 @@ func TestExposure_AnAllowedUnexplainedGapIsExposureToo(t *testing.T) {
 	assert.True(t, exit)
 }
 
-// A gap closed in the warm-up is not counted, and exposes no trade.
-func TestExposure_AWarmupGapIsNotCounted(t *testing.T) {
+// A gap closed in the warm-up is in the report, counted as the warm-up's, and exposes no
+// trade by waiting or holding; a signal marked by it is reported.
+func TestExposure_AWarmupGapIsReportedAndItsSignalToo(t *testing.T) {
 	captureLogs(t)
 	eur := gapped(hSeries("EURUSD", 0, 1, 4, 5, 6, 7), holeBetween("EURUSD", 2, 4))
 	res, err := RunSeries(context.Background(), "x", hour(5), eur)
 	require.NoError(t, err)
-	assert.Nil(t, res.Summary().Missing)
+	m := res.Summary().Missing
+	require.NotNil(t, m, "the run lists a gap")
+	assert.Equal(t, 1, m.Gaps)
+	assert.Equal(t, 2, m.MissingBars)
+	assert.Equal(t, 1, m.WarmupGaps)
+	assert.Equal(t, 0, m.TailGaps)
+	assert.Empty(t, m.Trades)
+
+	// The first trade of upThenDown without h1: its EMAs span the hole when EMAX decides,
+	// whether or not any live bar closes a gap (no tail gap is needed to report it).
+	res, err = RunSeries(context.Background(), "x", hour(4), withHole(wave("EURUSD", 1, upThenDown...), 1, 2))
+	require.NoError(t, err)
+	m = res.Summary().Missing
+	require.NotNil(t, m)
+	assert.Equal(t, 1, m.WarmupGaps)
+	require.NotEmpty(t, m.Trades)
+	assert.True(t, m.Trades[0].Signal, "a warm-up hole marked the signal")
+	assert.False(t, m.Trades[0].Entry)
+	assert.False(t, m.Trades[0].Holding)
 }
 
 // The observed numbers are never edited: a run's summary with the gap listed is the
@@ -303,7 +327,7 @@ func TestExposure_NeverEditsTheObservedNumbersAndSplitsRealized(t *testing.T) {
 // The summary round-trips as JSON and prints its lines; without a gap neither has them.
 func TestExposure_JSONAndText(t *testing.T) {
 	captureLogs(t)
-	eur := withHole(wave("EURUSD", 1, upThenDown...), 4, 6)
+	eur := withHole(wave("EURUSD", 1, upThenDown...), 6, 8)
 	res, err := RunSeries(context.Background(), "x", time.Time{}, eur)
 	require.NoError(t, err)
 
@@ -317,9 +341,11 @@ func TestExposure_JSONAndText(t *testing.T) {
 
 	var out bytes.Buffer
 	require.NoError(t, res.Write(&out))
-	assert.Contains(t, out.String(), "  missing: 1 gaps, 2 bars;")
-	assert.Contains(t, out.String(), "  realized: affected ")
-	assert.Contains(t, out.String(), "  unobserved: stops, targets, margin and equity inside missing bars were not observed")
+	assert.Contains(t, out.String(), "  missing: gaps: 1; missing bars: 2\n")
+	assert.Contains(t, out.String(), "  trades with known exposure: 1 of 1 (holding 1)\n")
+	assert.Contains(t, out.String(), "  open positions with known exposure: 1\n")
+	assert.Contains(t, out.String(), "no known exposure $0.00\n")
+	assert.Contains(t, out.String(), "  max drawdown uses recorded account values; positions may be valued at their last observed close, and losses during missing bars are unknown\n")
 
 	plain := wave("EURUSD", 1, upThenDown...)
 	res, err = RunSeries(context.Background(), "x", time.Time{}, plain)
@@ -382,7 +408,8 @@ func TestExposure_ARemoteRunDoesNotClaimTheSignal(t *testing.T) {
 	assert.True(t, m.Open[0].Entry, "the engine's own exposure is known for any strategy")
 	var out bytes.Buffer
 	require.NoError(t, res.Write(&out))
-	assert.Contains(t, out.String(), "signal: not known for strategy remote")
+	assert.Contains(t, out.String(), "signal unknown")
+	assert.NotContains(t, out.String(), "signal 0")
 }
 
 // A closing frame the broker refuses records nothing: the run fails and no gap of it is
@@ -403,4 +430,128 @@ func TestExposure_ARefusedFrameRecordsNoGapAndAHeadGapIsRecorded(t *testing.T) {
 	require.NotNil(t, m)
 	assert.Equal(t, 1, m.Gaps, "the gap before the first bar is in the record")
 	assert.Equal(t, hour(3), tr.closed[0].at)
+}
+
+func openShort(instrument string) *order {
+	return &order{instrument: instrument, direction: short, action: open, orderType: marketOrder,
+		price: px(100000), stopLoss: px(101000)}
+}
+
+// restingLong is a buy limit at the bars' price, which fills at the open of the next bar of
+// its instrument.
+func restingLong(instrument string) *order {
+	o := openLong(instrument)
+	o.orderType = limitOrder
+	return o
+}
+
+// An entry waited through a gap when it was decided before the gap's End and the gap's
+// closing bar is at or before the entry bar. EUR has a hole [h2,h4) and no bar until h6, two hours
+// after the gap's End; the GBP bars decide the entries, available at h2 (Start), h3, h4 (End) and h5, h6. Only
+// the first were decided before End: the availability of the closing bar (h7) is when the
+// gap becomes known, not the end of the missing interval.
+func TestExposure_AnEntryWaitedWhenDecidedBeforeTheGapsEnd(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		gap  marketdata.Gap
+		eur  []int
+	}{
+		{"interior", holeBetween("EURUSD", 2, 4), []int{0, 1, 6, 7}},
+		{"head", holeBetween("EURUSD", 0, 4), []int{6, 7}},
+	} {
+		for _, d := range []struct {
+			decidedOn int // the GBP bar; the decision is when it is available, an hour later
+			waited    bool
+		}{{1, true}, {2, true}, {3, false}, {4, false}, {5, false}} {
+			t.Run(fmt.Sprintf("%s decided at h%d", tc.name, d.decidedOn+1), func(t *testing.T) {
+				eur := gapped(hSeries("EURUSD", tc.eur...), tc.gap)
+				gbp := hSeries("GBPUSD", 0, 1, 2, 3, 4, 5, 6, 7, 8, 9)
+				_, m := runExposure(t, map[int][]*order{d.decidedOn: {restingLong("EURUSD")}}, eur, gbp)
+
+				require.NotNil(t, m)
+				if d.waited {
+					require.Len(t, m.Open, 1, "the entry waited through the hole")
+					assert.True(t, m.Open[0].Entry)
+					assert.Equal(t, tc.gap.Bars, m.Open[0].MissingBars)
+				} else {
+					assert.Empty(t, m.Open, "decided at or after the gap's End: nothing waited")
+				}
+			})
+		}
+	}
+}
+
+// An entry still waiting at the end counts when it was decided before the End of a gap of
+// its instrument, a gap after its instrument's last bar included, and not otherwise.
+func TestExposure_AnEntryStillWaitingCountsWhenDecidedBeforeAGapsEnd(t *testing.T) {
+	eur := func() marketdata.Series {
+		return gapped(hSeries("EURUSD", 0, 1), holeBetween("EURUSD", 2, 4)) // a tail gap
+	}
+	gbp := hSeries("GBPUSD", 0, 1, 2, 3, 4, 5)
+	resting := func(at int) *order {
+		o := restingLong("EURUSD")
+		o.price, o.stopLoss = px(95000), px(94000) // never reached
+		return o
+	}
+	for at, want := range map[int]int{0: 1, 2: 1, 3: 0, 4: 0} { // decided at h1, h3, h4, h5
+		_, m := runExposure(t, map[int][]*order{at: {resting(at)}}, eur(), gbp)
+		require.NotNil(t, m)
+		assert.Equal(t, want, m.PendingAcrossGaps, "decided on the bar at h%d", at)
+		assert.Equal(t, 1, m.TailGaps)
+		assert.Equal(t, 1, m.Gaps)
+	}
+	// A gap closed by a live bar, with the order decided at or after its End: not waiting.
+	closed := gapped(hSeries("EURUSD", 0, 1, 6, 7), holeBetween("EURUSD", 2, 4))
+	_, m := runExposure(t, map[int][]*order{1: {resting(1)}}, closed, hSeries("GBPUSD", 0, 1, 2, 3, 4, 5, 6, 7))
+	assert.Equal(t, 1, m.PendingAcrossGaps)
+	_, m = runExposure(t, map[int][]*order{3: {resting(3)}}, closed, hSeries("GBPUSD", 0, 1, 2, 3, 4, 5, 6, 7))
+	assert.Equal(t, 0, m.PendingAcrossGaps)
+}
+
+// An opposite-side reversal sent as a group: the close and the new entry both fill on the
+// bar that closes the gap. The old trade has exit and holding, the new position has entry.
+func TestExposure_AnOppositeSideReversalOnTheClosingBar(t *testing.T) {
+	eur := gapped(hSeries("EURUSD", 0, 1, 2, 5, 6), holeBetween("EURUSD", 3, 5))
+	_, m := runExposure(t, map[int][]*order{0: {openLong("EURUSD")}, 2: {closeIt("EURUSD"), openShort("EURUSD")}}, eur)
+
+	require.NotNil(t, m)
+	require.Len(t, m.Trades, 1)
+	assert.Equal(t, "long", m.Trades[0].Direction)
+	assert.True(t, m.Trades[0].Exit)
+	assert.True(t, m.Trades[0].Holding)
+	assert.False(t, m.Trades[0].Entry)
+	require.Len(t, m.Open, 1)
+	assert.Equal(t, "short", m.Open[0].Direction)
+	assert.True(t, m.Open[0].Entry, "decided before the gap's End, filled on the closing bar")
+	assert.False(t, m.Open[0].Holding)
+}
+
+// The report's text for one gap, for several, and for a run without exposure or a strategy
+// that cannot say its signal.
+func TestExposure_TextForOneAndManyGaps(t *testing.T) {
+	write := func(m *MissingObservations, trades int) string {
+		var b strings.Builder
+		require.NoError(t, m.write(&b, trades))
+		return b.String()
+	}
+	zero := usd(0)
+	one := &MissingObservations{Gaps: 1, MissingBars: 2, SignalKnown: true, RealizedAffected: zero, RealizedUnaffected: zero}
+	assert.Equal(t, "  missing: gaps: 1; missing bars: 2\n"+
+		"  trades with known exposure: none of 3\n"+
+		"  realized (observed, each amount floored to cents on its own): with known exposure $0.00; no known exposure $0.00\n",
+		write(one, 3))
+
+	many := &MissingObservations{Gaps: 5, MissingBars: 9, WarmupGaps: 1, TailGaps: 2, TradesAffected: 2, OpenAffected: 1,
+		PendingAcrossGaps: 3, SignalKnown: true, DrawdownUnobserved: true,
+		Trades:           []TradeExposure{{Entry: true, Holding: true, Exit: true}, {Holding: true, Signal: true}},
+		RealizedAffected: usd(-5), RealizedUnaffected: usd(7)}
+	assert.Equal(t, "  missing: gaps: 5; missing bars: 9; closed in the warm-up: 1; after the last bar: 2\n"+
+		"  trades with known exposure: 2 of 14 (entry 1, holding 2, exit 1 (on the first bar after the gap), signal 1)\n"+
+		"  open positions with known exposure: 1; entries still waiting that waited through a gap: 3\n"+
+		"  realized (observed, each amount floored to cents on its own): with known exposure -$5.00; no known exposure $7.00\n"+
+		"  max drawdown uses recorded account values; positions may be valued at their last observed close, and losses during missing bars are unknown\n",
+		write(many, 14))
+
+	unknown := &MissingObservations{Gaps: 1, MissingBars: 1, RealizedAffected: zero, RealizedUnaffected: zero}
+	assert.Contains(t, write(unknown, 0), "trades with known exposure: 0 of 0 (signal unknown)\n")
 }

@@ -75,9 +75,9 @@ type Summary struct {
 	// recorded, and for the scenario regression.
 	PriceSeries []PriceSeries `json:"price_series,omitempty"`
 	// Missing is what the run knew it did not observe: known gaps and the trades and
-	// positions they touch (see MissingObservations). Absent when the run has no gap,
-	// so the summary of such a run is as it was. The numbers above are never edited
-	// by it.
+	// positions they touch (see MissingObservations). Absent when no series of the run
+	// lists a gap, so the summary of such a run is as it was. The numbers above are
+	// never edited by it.
 	Missing *MissingObservations `json:"missing,omitempty"`
 }
 

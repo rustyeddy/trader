@@ -107,7 +107,7 @@ func (bt *backtest) runSeriesFrom(ctx context.Context, tr *trader, tradeFrom tim
 			return err
 		}
 	}
-	tr.tail = reveal.unclosed(tradeFrom)
+	tr.tail, tr.counts = reveal.unclosed(), reveal.counts()
 	return nil
 }
 
@@ -288,7 +288,7 @@ func newResult(scenario string, bars int, tr *trader) (*result, error) {
 	if err := r.tradeStats(grossProfit, grossLoss); err != nil {
 		return nil, err
 	}
-	if r.missing, err = tr.missing(r.realized); err != nil {
+	if r.missing, err = tr.missing(); err != nil {
 		return nil, err
 	}
 	for _, instrument := range act.positionSymbols() {
@@ -335,7 +335,7 @@ func (r *result) write(w io.Writer) error {
 		fmt.Fprintf(&b, "  evidence: %s (%s)\n", e.Class, strings.Join(e.Reasons, ", "))
 	}
 	if r.missing != nil {
-		if err := r.missing.write(&b, r.trades, r.strategy); err != nil {
+		if err := r.missing.write(&b, r.trades); err != nil {
 			return err
 		}
 	}

@@ -146,11 +146,12 @@ type trader struct {
 	// accountLog, when not nil, observes the account around every frame.
 	accountLog *accountLog
 
-	// closed is the engine's record of the gaps the traded frames closed, in order, and
-	// tail the gaps after an instrument's last traded bar (exposure.go reads both after
-	// the run). Both are empty for a run without gaps.
+	// closed is the engine's record of the gaps the traded frames closed, in order;
+	// tail the gaps after an instrument's last bar and counts the totals over the run's
+	// series (exposure.go reads them after the run). All are empty for a run without gaps.
 	closed []closedGap
 	tail   []marketdata.Gap
+	counts gapCounts
 
 	// feedbackLog is what a strategy that wants feedback has been told.
 	feedbackLog feedbackLog

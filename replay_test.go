@@ -493,20 +493,35 @@ func TestGapRevealer_SeveralGapsCloseOnOneBarAndInstrumentsAreSeparate(t *testin
 	assert.Equal(t, [][]marketdata.Gap{nil, nil, nil}, closedBy(r, b), "GBPUSD has none")
 }
 
-// The gaps no bar closed are the ones after an instrument's last bar, in instrument order,
-// and an instrument whose bars are all before since has none.
-func TestGapRevealer_UnclosedAreTheGapsAfterTheLastBar(t *testing.T) {
+// The gaps no bar closed are the ones after an instrument's last bar, in instrument
+// order; counts are over every gap of the run, and warm-up closings are counted by attach.
+func TestGapRevealer_UnclosedAreTheGapsAfterTheLastBarAndCountsCoverEveryGap(t *testing.T) {
 	h := time.Hour
 	eur := barSet("EURUSD", h, 0, h, 2*h)
 	eur.Gaps = []marketdata.Gap{gapOf("EURUSD", marketdata.GapKnownHole, 2*h, 4*h, 2), gapOf("EURUSD", marketdata.GapKnownHole, 6*h, 8*h, 2)}
 	gbp := barSet("GBPUSD", h, 0, h)
-	gbp.Gaps = []marketdata.Gap{gapOf("GBPUSD", marketdata.GapKnownHole, 3*h, 5*h, 2)}
-	r := newGapRevealer([]marketdata.Series{gbp, eur})
-	assert.Empty(t, r.unclosed(time.Time{}), "no bar has been passed")
+	gbp.Gaps = []marketdata.Gap{gapOf("GBPUSD", marketdata.GapKnownHole, 3*h, 5*h, 3)}
+	none := barSet("USDJPY", h)
+	none.Gaps = []marketdata.Gap{gapOf("USDJPY", marketdata.GapKnownHole, 0, h, 1)}
+	r := newGapRevealer([]marketdata.Series{gbp, eur, none})
+	assert.Empty(t, r.unclosed(), "no bar has been passed")
 	closedBy(r, eur)
 	closedBy(r, gbp)
 
-	assert.Equal(t, []marketdata.Gap{eur.Gaps[0], eur.Gaps[1], gbp.Gaps[0]}, r.unclosed(time.Time{}))
-	assert.Equal(t, []marketdata.Gap{eur.Gaps[0], eur.Gaps[1]}, r.unclosed(mergeStart.Add(2*h)), "GBPUSD ended before since")
-	assert.Nil(t, (*gapRevealer)(nil).unclosed(time.Time{}))
+	assert.Equal(t, []marketdata.Gap{eur.Gaps[0], eur.Gaps[1], gbp.Gaps[0]}, r.unclosed())
+	assert.Equal(t, gapCounts{gaps: 4, bars: 8}, r.counts(), "every gap, an instrument without bars included")
+	assert.Nil(t, (*gapRevealer)(nil).unclosed())
+	assert.Equal(t, gapCounts{}, (*gapRevealer)(nil).counts())
+
+	// attach counts the gaps a warm-up bar closes.
+	r = newGapRevealer([]marketdata.Series{eur})
+	f := frame{bars: eur.Bars[2:3]}
+	r.closing(eur.Bars[0])
+	r.closing(eur.Bars[1])
+	r.attach(&f, mergeStart.Add(10*h), false)
+	assert.Equal(t, 0, r.counts().warmup, "the bar closes no gap")
+	r = newGapRevealer([]marketdata.Series{gapped(eur, gapOf("EURUSD", marketdata.GapKnownHole, 0, 2*h, 2))})
+	f = frame{bars: eur.Bars[2:3]}
+	r.attach(&f, mergeStart.Add(10*h), false)
+	assert.Equal(t, 1, r.counts().warmup, "a warm-up bar closed it")
 }

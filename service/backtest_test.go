@@ -1693,8 +1693,20 @@ func TestRunBacktest_TheResultReportsMissingObservationsOnlyForARunWithGaps(t *t
 	missing, ok := result["missing"].(map[string]any)
 	require.True(t, ok, "a run with gaps has a missing object")
 	assert.Equal(t, float64(2), missing["gaps"], "the known hole and the allowed unexplained gap")
+	assert.Equal(t, float64(len(res.Warnings)), missing["gaps"], "as many as the run's gap warnings")
 	assert.Equal(t, float64(24), missing["missing_bars"])
 	assert.Equal(t, true, missing["signal_known"])
+
+	// A hole in the warm-up is a warning, and is in the report as the warm-up's.
+	storetest.Root(t)
+	spyFebMarch2011(t, "20110217")
+	res, err = RunBacktest(context.Background(), nil, spyMarch2011(t))
+	require.NoError(t, err)
+	require.Len(t, res.Warnings, 1)
+	missing, ok = readRunDir(t, res.Dir).rec["result"].(map[string]any)["missing"].(map[string]any)
+	require.True(t, ok, "a hole only in the warm-up is reported")
+	assert.Equal(t, float64(len(res.Warnings)), missing["gaps"])
+	assert.Equal(t, float64(1), missing["warmup_gaps"])
 
 	storetest.Root(t)
 	spyFebruary2011(t, "")
