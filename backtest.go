@@ -14,6 +14,9 @@ import (
 )
 
 type backtest struct {
+	// tap, when not nil, sees each frame as the trader is given it, gaps included. It
+	// is for tests.
+	tap func(frame)
 }
 
 // run replays bars through the trader one bar at a time: each bar is a group of
@@ -63,10 +66,7 @@ func (bt *backtest) runSeriesFrom(ctx context.Context, tr *trader, tradeFrom tim
 	}
 	w, _ := tr.strategy.(warmer)
 	ga, _ := tr.strategy.(gapAware)
-	var reveal *gapRevealer
-	if ga != nil {
-		reveal = newGapRevealer(series)
-	}
+	reveal := newGapRevealer(series) // nil without gaps; the same whatever the strategy
 	var last marketdata.Bar
 	for f, err := range frames(mergedBars(ctx, series...)) {
 		if err != nil {
@@ -74,23 +74,21 @@ func (bt *backtest) runSeriesFrom(ctx context.Context, tr *trader, tradeFrom tim
 		}
 		last = f.bars[len(f.bars)-1]
 
+		warmGaps := reveal.attach(&f, tradeFrom, w != nil)
 		if !tradeFrom.IsZero() {
 			var warm []marketdata.Bar
-			var warmGaps []marketdata.Gap
 			live := make([]marketdata.Bar, 0, len(f.bars))
 			for _, b := range f.bars {
 				if b.Time.Before(tradeFrom) {
 					warm = append(warm, b)
-					if w != nil { // a warm-up bar nobody is given reveals nothing
-						warmGaps = append(warmGaps, reveal.closing(b)...)
-					}
 				} else {
 					live = append(live, b)
-					f.gaps = append(f.gaps, reveal.closing(b)...)
 				}
 			}
 			if len(warm) > 0 && w != nil {
-				if len(warmGaps) > 0 {
+				// Warm-up bars are given to the strategy here, not in a frame the
+				// broker sees, so their gaps are told here, before the bars.
+				if ga != nil && len(warmGaps) > 0 {
 					ga.onGaps(warmGaps)
 				}
 				if err := w.warm(ctx, warm); err != nil {
@@ -101,10 +99,9 @@ func (bt *backtest) runSeriesFrom(ctx context.Context, tr *trader, tradeFrom tim
 				continue
 			}
 			f.bars = live
-		} else {
-			for _, b := range f.bars {
-				f.gaps = append(f.gaps, reveal.closing(b)...)
-			}
+		}
+		if bt.tap != nil {
+			bt.tap(f)
 		}
 		if err := tr.onFrame(ctx, f); err != nil {
 			return err

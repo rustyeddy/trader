@@ -170,18 +170,22 @@ func (tr *trader) onFrame(ctx context.Context, f frame) error {
 			return err
 		}
 	}
-	// Gaps this frame's bars close are told first: before the broker processes the
-	// frame and before the strategy sees its bars, and in no earlier frame. This is
-	// also where a rule about pending entries, if there is one, acts (#849).
-	if ga, ok := tr.strategy.(gapAware); ok && len(f.gaps) > 0 {
-		ga.onGaps(f.gaps)
-	}
 	if err := tr.broker.onFrame(ctx, f); err != nil {
 		if len(f.bars) == 1 {
 			b := f.bars[0]
 			return fmt.Errorf("broker on bar %s %s: %w", b.Instrument, b.Time.Format(time.DateOnly), err)
 		}
 		return fmt.Errorf("broker on frame at %s: %w", f.availableAt.Format(time.RFC3339), err)
+	}
+
+	// The frame is accepted and executed. A gapAware strategy is now told of the gaps
+	// the frame's bars close: in the closing bar's frame, before the feedback and
+	// before it sees the bars, and in no earlier frame. A frame the broker refuses
+	// tells it nothing. The callback comes after the broker, so it cannot influence
+	// this frame's execution. A rule about pending entries (#849) is the engine's work
+	// and sits in the broker, after its frame checks, using f.gaps.
+	if ga, ok := tr.strategy.(gapAware); ok && len(f.told) > 0 {
+		ga.onGaps(f.told)
 	}
 
 	if fb, ok := tr.strategy.(feedbacker); ok {

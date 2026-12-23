@@ -34,13 +34,22 @@ type warmer interface {
 
 // gapAware is implemented by a strategy that wants to be told of known missing
 // observations (#843). It is told of a gap in the frame of the first bar delivered
-// after it, before the broker processes that frame and before the strategy sees the
-// frame's bars, and never earlier: nothing learns of a gap before it could be
-// observed. A gap's Start, End and Bars follow from the bars already seen and the
-// calendar. Kind is a classification made afterwards from a reviewed list. A strategy
-// that does not implement it, a remote one included, is not told, and behaves as it
-// always did. During the warm-up the gaps of the warm-up bars are told the same way,
-// before those bars are given to warm. The gaps are valid only for the call.
+// after it (the closing bar): after the broker has processed that frame, and before the
+// feedback and before the strategy sees the frame's bars, and never earlier. A frame the
+// broker refuses tells it nothing. Nothing learns of a gap before it could be observed:
+// a gap's Start, End and Bars follow from the bars already seen and the calendar, and
+// the closing bar exists when the strategy is told, but its values are given only in
+// onBars. Kind is a classification made afterwards from a reviewed list, not something
+// known at replay time. A strategy is told only of a gap that follows a bar it was given:
+// none before the first bar of an instrument it was given, and none after the last.
+// During the warm-up the gaps of the warm-up bars are told before those bars are given
+// to warm. A strategy that does not implement it, a remote one included, is not told and
+// behaves as it always did; the engine's own record of the gaps does not depend on it.
+//
+// The gaps are borrowed: read-only, and valid only for the call. onGaps only updates
+// the strategy's own state (as EMAX notes the gap on its indicators). It returns no
+// order, and an order the strategy returned earlier is the engine's from then on, not to
+// be changed. Orders come from onBars.
 type gapAware interface {
 	onGaps(gaps []marketdata.Gap)
 }

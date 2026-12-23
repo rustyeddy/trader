@@ -450,7 +450,8 @@ func gapOf(instrument string, kind marketdata.GapKind, from, to time.Duration, b
 func closedBy(r *gapRevealer, s marketdata.Series) [][]marketdata.Gap {
 	var out [][]marketdata.Gap
 	for _, b := range s.Bars {
-		out = append(out, slices.Clone(r.closing(b)))
+		gaps, _ := r.closing(b)
+		out = append(out, slices.Clone(gaps))
 	}
 	return out
 }
@@ -459,7 +460,8 @@ func TestGapRevealer_NilWithoutGapsAndNeverRevealsAnything(t *testing.T) {
 	s := barSet("EURUSD", time.Hour, 0, time.Hour)
 	r := newGapRevealer([]marketdata.Series{s})
 	assert.Nil(t, r)
-	assert.Nil(t, r.closing(s.Bars[0]), "a nil revealer is safe to ask")
+	gaps, _ := r.closing(s.Bars[0])
+	assert.Nil(t, gaps, "a nil revealer is safe to ask")
 }
 
 // A gap is closed by the first bar with Time >= End, which need not be at End; one

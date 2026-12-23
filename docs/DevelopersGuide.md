@@ -307,15 +307,20 @@ account and broker (`replay.go`, `backtest.go`):
   "warmup":true}` (`Client.Warm`), the client's `strategy.WithWarmup` function learns
   from it, and it answers with no orders; an order in that answer fails the run.
 - Gaps. `Series.Gaps` reaches the replay through `gapRevealer` (`replay.go`), the one
-  place the engine reads it: each gap is attached to the first bar delivered for its
-  instrument with `Time >= End`, and one before the first delivered bar or with no bar
-  after it is never revealed. A strategy that implements the unexported optional
-  `gapAware` (`onGaps`) is told in that bar's frame, in `trader.onFrame`, before the
-  broker processes the frame and before the strategy sees the bars; the gaps of a
-  warm-up bar are told before `warm`. EMAX calls `NoteGap` on its EMAs. A strategy
-  that does not implement it, a remote one included, is as before (the wire is #850),
-  and the scanner, the ATR study and `backtest.run` take bare bars and are not told.
-  Nothing it writes changes. Do not read `Series.Gaps` elsewhere in the engine.
+  place the engine reads it. Its cursor passes over every selected bar of a series,
+  warm-up bars included, whatever the strategy, and attaches each gap to the first bar
+  for its instrument with `Time >= End`; a gap before the first selected bar or with no
+  bar after it is never revealed. `frame.gaps` is that record for the live bars, the same
+  for every strategy (it is what #849 and the exposure step read); `frame.told` is the
+  part a strategy that implements the unexported optional `gapAware` (`onGaps`) is told:
+  gaps that follow a bar it was given. In `trader.onFrame` the order is: broker, then
+  `onGaps`, then feedback, then the bars. A frame the broker refuses tells it nothing, and
+  the callback cannot influence the frame's execution; it gets borrowed, read-only gaps,
+  only updates the strategy's own state and orders come from `onBars`. The gaps of a
+  warm-up bar are told before `warm`. EMAX calls `NoteGap` on its EMAs. A strategy that
+  does not implement it, a remote one included, is as before (the wire is #850), and the
+  scanner, the ATR study and `backtest.run` take bare bars and are not told. Nothing it
+  writes changes. Do not read `Series.Gaps` elsewhere in the engine.
 
 ## Tests
 
