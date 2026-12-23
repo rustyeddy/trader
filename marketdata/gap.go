@@ -57,11 +57,12 @@ func (g Gap) String() string {
 
 // GapsIn returns the gaps of the series whose time window [Start, End) overlaps
 // [from, to), in order and as they are: a gap that crosses an end of the range is
-// returned whole, and its Bars is not cut. It is the windows that are compared, so a
-// gap is returned even when none of its missing bars opens inside the range. A zero to leaves the range open-ended. The result shares nothing with
-// the series. A nonzero to that is not after from is an empty range and matches
-// nothing. A series that was not given its gaps, such as one read through the
-// REST client, has none, which is not proof that none is missing.
+// returned whole, and its Bars is not cut. It is the windows that are compared, so
+// a gap is returned even when none of its missing bars opens inside the range. A
+// zero to leaves the range open-ended. The result shares nothing with the series.
+// A nonzero to that is not after from is an empty range and matches nothing. A
+// series that was not given its gaps, such as one read through the REST client, has
+// none, which is not proof that none is missing.
 func (s Series) GapsIn(from, to time.Time) []Gap {
 	if !to.IsZero() && !to.After(from) {
 		return nil

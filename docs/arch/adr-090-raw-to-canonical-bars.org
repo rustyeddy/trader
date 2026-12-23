@@ -449,8 +449,12 @@ service's =Gap= and =GapKind= are aliases. A =Series= has =Gaps=, next to =Bars=
 - It holds the missing observations of the range the series was read for: runs on the
   list of known provider holes, and unexplained gaps when the request allowed missing
   data (=AllowMissing=; the warm-up always does). It also holds the known holes before
-  the first and after the last bar, which a load does not judge (section 7); an
-  unexplained gap there is not judged and is not listed.
+  the first and after the last bar. The *observed* ends of a load are the first and last
+  bar it saw, the ones the regular session excludes included; the *selected* ends are
+  those of the bars it returns. A load judges only between observed bars (section 7), so
+  an unexplained gap is listed when it lies there, even when an excluded bar bounds it
+  and it is before the first selected bar or after the last. Beyond the observed ends
+  nothing is judged: only known holes are looked up, and no unexplained gap is listed.
 - It never holds a scheduled closure: a year-end closure is classified =closure= by the
   load, as before, and is not a missing observation; a weekend is not a gap; a bar the
   regular session excludes is not missing. =Series.Validate= refuses a closure, a gap of
@@ -467,8 +471,7 @@ service's =Gap= and =GapKind= are aliases. A =Series= has =Gaps=, next to =Bars=
   and a change of class (a closure, then a hole) splits a gap where the class changes,
   so the first part ends where the second begins. The bar that closes a gap is the first
   delivered bar with =Time >= End=. (Checked in =marketdata/service/load_test.go=.)
-- *The ends of the range are cut at the request* (owner decision, 2026-12-23, review of
-  the first step). A gap before the first bar or after the last is cut at the request's
+- *The ends of the range are cut at the request.* A gap before the first bar or after the last is cut at the request's
   =From= or =To=, so its =Start= or =End= can be that time and not a bar's opening time.
   =Bars= counts only the missing bars that open inside =[Start, End)=, so it is exact for
   the range asked (a load from 12:30 over a hole reports =Start= 12:30 and counts the
@@ -479,14 +482,22 @@ service's =Gap= and =GapKind= are aliases. A =Series= has =Gaps=, next to =Bars=
   bounds, before the first selected bar or after the last, is kept. Only the load judged
   it. A known hole there is the one head or tail finds, listed once. No unexplained gap
   is made up for a stretch no load judged, and strictness is as before.
-- A backtest has one list per instrument over the warm-up month, the stretch between the
-  last warm-up bar and the first bar of the range (which neither load judges, so only
-  its known holes are asked for with =KnownHolesIn=, uncut), and the range. An
-  instrument with no range bar keeps its warm-up's gaps, and one with no warm-up bar its
-  range's. Every gap in the list is a run warning (=RunWarning=, kind =known_hole= or
-  =unexplained=), logged once from the joined list. A hole that straddles the start of
-  the range is one gap from where it began. Before the join is complete (no bar, a
-  warm-up error) the range's own warnings are the ones returned and logged.
+- A backtest has one list per instrument over the warm-up month, the range and the
+  stretch between them, joined by one rule. The join does no new unexplained-gap
+  detection. A side's own gaps are its =Series.Gaps= when it selected a bar, and, when it
+  selected none (it has only excluded bars, or none), what its load classified between
+  the bars it saw. Unexplained gaps are all kept. Known holes are asked for once with
+  =KnownHolesIn=, uncut, over the stretch the loads left unjudged: from the last warm-up
+  bar (the request's =From= when the warm-up selected none) to the first range bar (the
+  request's =To= when the range selected none); the known holes either side listed there,
+  cut at =From= or =To=, are replaced by that lookup. So a hole across the start of the
+  range is one gap from where it began when the warm-up has a bar, and is cut at =From=
+  when it has none, since there is no history before it; a hole after the last warm-up
+  bar of an instrument with no range bar runs through =To=. An instrument with no selected
+  bar on either side adds nothing to the replay and has no gaps. Every gap in the list is
+  a run warning (=RunWarning=, kind =known_hole= or =unexplained=), logged once from the
+  joined list. Before the join is complete (no bar, a warm-up error) the range's own
+  warnings are the ones returned and logged.
 
 *When a gap becomes known (the timing rule).* Nothing learns of a gap before it could be
 observed, and a report made after the run may use everything. A gap is revealed in the
