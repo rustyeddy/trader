@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -138,7 +139,7 @@ func TestLoad_ReportsEveryMonthWithItsCounts(t *testing.T) {
 func TestLoad_AMissingMonthFailsUnlessAllowed(t *testing.T) {
 	storetest.Root(t)
 	buildMonth(t, 2024, time.January, 2)
-	buildMonth(t, 2024, time.March, 2)
+	buildMonth(t, 2024, time.March, 4) // a Monday: March 2 is a Saturday, outside the regular session
 	req := janToMarch(func(r *LoadRequest) { r.To = utc(2024, 4, 1, 0) })
 
 	strict, err := Load(context.Background(), req)
@@ -622,4 +623,119 @@ func TestSeriesFirstExpectedSession_FollowsTheSeriesAvailabilityPolicy(t *testin
 			assert.Equal(t, open, got)
 		}
 	}
+}
+
+// The US clocks change on 2024-03-10 and 2024-11-03, so the weekly close is 47
+// hours long over one and 49 over the other: a UTC-day or fixed-hour rule fails.
+func TestLoad_TheRegularSessionFollowsNewYorkTimeAcrossBothClockChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		start                 time.Time
+		lastFriday, reopening time.Time
+		excluded              int
+	}{
+		{"spring forward", utc(2024, time.March, 8, 12), utc(2024, time.March, 8, 21), utc(2024, time.March, 10, 21), 47},
+		{"fall back", utc(2024, time.November, 1, 12), utc(2024, time.November, 1, 20), utc(2024, time.November, 3, 22), 49},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storetest.Root(t)
+			buildHours(t, tc.start, 72)
+			req := LoadRequest{Source: "oanda", Instrument: "EURUSD", Interval: "h1", From: tc.start, To: tc.start.Add(72 * time.Hour)}
+
+			regular, err := Load(context.Background(), req)
+			require.NoError(t, err)
+			req.AsRecorded = true
+			recorded, err := Load(context.Background(), req)
+			require.NoError(t, err)
+
+			assert.Len(t, recorded.Series.Bars, 72, "every observation is still there")
+			assert.Zero(t, recorded.Excluded)
+			assert.Equal(t, tc.excluded, regular.Excluded)
+			require.Len(t, regular.Series.Bars, 72-tc.excluded)
+			assert.Empty(t, regular.Gaps, "the excluded span is the weekly close, not a gap")
+			var times []time.Time
+			for _, b := range regular.Series.Bars {
+				times = append(times, b.Time)
+			}
+			i := slices.Index(times, tc.lastFriday)
+			require.GreaterOrEqual(t, i, 0, "Friday 16:00 New York stays")
+			assert.Equal(t, tc.reopening, times[i+1], "the next bar is Sunday 17:00 New York, which stays")
+			require.Equal(t, 72, regular.Months[0].Good, "the file's counts are the file's")
+		})
+	}
+}
+
+func TestLoad_TheRegularSessionOfD1BarsDropsFridayAndSaturdayOpenings(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opens,
+		regular []time.Time
+	}{
+		{"spring forward",
+			[]time.Time{utc(2024, time.March, 7, 22), utc(2024, time.March, 8, 22), utc(2024, time.March, 9, 22), utc(2024, time.March, 10, 21), utc(2024, time.March, 11, 21)},
+			[]time.Time{utc(2024, time.March, 7, 22), utc(2024, time.March, 10, 21), utc(2024, time.March, 11, 21)}},
+		{"fall back",
+			[]time.Time{utc(2024, time.October, 31, 21), utc(2024, time.November, 1, 21), utc(2024, time.November, 2, 21), utc(2024, time.November, 3, 22), utc(2024, time.November, 4, 22)},
+			[]time.Time{utc(2024, time.October, 31, 21), utc(2024, time.November, 3, 22), utc(2024, time.November, 4, 22)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storetest.Root(t)
+			months := map[time.Month][]marketdata.SourceRow{}
+			for _, at := range tc.opens {
+				months[at.Month()] = append(months[at.Month()], row(len(months[at.Month()])+1, at))
+			}
+			for m, rows := range months {
+				p := h1Source(rows...)
+				p.Interval, p.Year, p.Month = "d1", 2024, m
+				_, err := Build(context.Background(), p, builtAt)
+				require.NoError(t, err)
+			}
+			req := LoadRequest{Source: "oanda", Instrument: "EURUSD", Interval: "d1", From: tc.opens[0], To: tc.opens[len(tc.opens)-1].Add(time.Hour)}
+
+			regular, err := Load(context.Background(), req)
+			require.NoError(t, err)
+			req.AsRecorded = true
+			recorded, err := Load(context.Background(), req)
+			require.NoError(t, err)
+
+			opened := func(bars []marketdata.Bar) (out []time.Time) {
+				for _, b := range bars {
+					out = append(out, b.Time)
+				}
+				return out
+			}
+			assert.Equal(t, tc.regular, opened(regular.Series.Bars))
+			assert.Equal(t, 2, regular.Excluded)
+			assert.Equal(t, tc.opens, opened(recorded.Series.Bars))
+		})
+	}
+}
+
+func TestLoad_ARangeOfOnlyExcludedBarsIsEmptyAndCounted(t *testing.T) {
+	storetest.Root(t)
+	buildHours(t, utc(2024, time.January, 6, 0), 5) // a Saturday
+
+	got, err := Load(context.Background(), LoadRequest{Source: "oanda", Instrument: "EURUSD", Interval: "h1",
+		From: utc(2024, time.January, 6, 0), To: utc(2024, time.January, 7, 0)})
+
+	require.NoError(t, err)
+	assert.Empty(t, got.Series.Bars)
+	assert.Equal(t, 5, got.Excluded)
+	assert.True(t, got.FirstBar.IsZero() && got.LastBar.IsZero(), "no observed coverage of the selection")
+}
+
+func TestLoad_AFailedLoadStillCountsWhatWasExcluded(t *testing.T) {
+	storetest.Root(t)
+	buildHours(t, utc(2024, time.January, 6, 0), 5) // a Saturday
+
+	got, err := Load(context.Background(), LoadRequest{Source: "oanda", Instrument: "EURUSD", Interval: "h1",
+		From: utc(2024, time.January, 6, 0), To: utc(2024, time.March, 1, 0)})
+
+	require.ErrorIs(t, err, ErrIncomplete) // February is missing
+	assert.Equal(t, 5, got.Excluded)
+}
+
+func TestRegularSession_AnIntervalWithNoCalendarIsAnError(t *testing.T) {
+	_, _, err := regularSession("h4", []marketdata.Bar{{Time: utc(2024, 1, 2, 0)}})
+	assert.ErrorIs(t, err, canonical.ErrUnsupportedInterval)
 }
