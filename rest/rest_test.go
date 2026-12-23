@@ -948,7 +948,7 @@ func TestBars_AFractionalSecondStartSurvivesTheWireAndDecode(t *testing.T) {
 	assert.ErrorIs(t, err, barclient.ErrNotWholeRange)
 }
 
-func TestBars_SessionSelectsTheRecordedObservationsAndIsReported(t *testing.T) {
+func TestBars_TheSessionParameterReachesTheServiceAndItsAnswerIsWritten(t *testing.T) {
 	f := &fake{page: samplePage()}
 	f.page.Session = service.SessionRegular
 	f.page.Coverage.Summary.ExcludedBars = 3
@@ -1003,5 +1003,52 @@ func TestDecodeCursor_AnUnknownVersionIsNotOurs(t *testing.T) {
 		token := base64.RawURLEncoding.EncodeToString([]byte(`{"v":` + v + `,"q":"q","a":"2024-01-09T01:00:00Z"}`))
 		_, err := decodeCursor(token, "q")
 		assert.ErrorContains(t, err, "not a cursor this API issued", "version %s", v)
+	}
+}
+
+// The real handler and SDK over an offline fixture: every hour from Friday
+// 2024-01-05 12:00 to Monday 12:00 UTC, the weekly close (48 bars, Friday 22:00
+// to Sunday 22:00) included.
+func TestEndToEnd_TheSessionSelectionAndAsOfThroughTheSDK(t *testing.T) {
+	storetest.Root(t)
+	from, to := utc(2024, 1, 5, 12), utc(2024, 1, 8, 12)
+	var recs []oanda.Record
+	for at := from; at.Before(to); at = at.Add(time.Hour) {
+		recs = append(recs, rawRec(at))
+	}
+	writeRaw(t, recs...)
+	srv := httptest.NewServer(realHandler())
+	defer srv.Close()
+	reopening := utc(2024, 1, 7, 22) // the first eligible bar after the close
+	available := reopening.Add(time.Hour)
+
+	for _, tc := range []struct {
+		name       string
+		asOf       time.Time
+		asRecorded bool
+		bars       int
+		last       time.Time
+	}{
+		{"regular, just before the reopening bar is available", available.Add(-time.Nanosecond), false, 10, utc(2024, 1, 5, 21)},
+		{"regular, as it becomes available", available, false, 11, reopening},
+		{"as recorded, just before", available.Add(-time.Nanosecond), true, 58, reopening.Add(-time.Hour)},
+		{"as recorded, as it becomes available", available, true, 59, reopening},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := barclient.Client{BaseURL: srv.URL}.Bars(context.Background(), barclient.Request{
+				Instrument: "EURUSD", Interval: "h1", From: from, To: to, AsOf: tc.asOf, AsRecorded: tc.asRecorded})
+
+			require.NoError(t, err)
+			require.Len(t, res.Bars, tc.bars)
+			assert.True(t, res.Bars[tc.bars-1].Time.Equal(tc.last), "last bar %s", res.Bars[tc.bars-1].Time)
+			assert.True(t, res.Bars[0].Time.Equal(from))
+			assert.Equal(t, service.SessionSelection(tc.asRecorded), res.Session)
+			want := 48
+			if tc.asRecorded {
+				want = 0
+			}
+			assert.Equal(t, want, res.ExcludedBars)
+			assert.Contains(t, string(res.Coverage), `"raw_fingerprint":"sha256:`)
+		})
 	}
 }

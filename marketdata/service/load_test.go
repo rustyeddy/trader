@@ -795,3 +795,22 @@ func TestLoad_ATradeSeriesIsIdentifiedByItsDataNotByInputs(t *testing.T) {
 	require.NotNil(t, got.Data)
 	assert.Empty(t, got.Inputs)
 }
+
+// Holiday hours are not part of the weekly close: the regular session keeps what
+// was recorded on them.
+func TestLoad_TheRegularSessionKeepsAWeekdayHolidayBar(t *testing.T) {
+	storetest.Root(t)
+	christmas := utc(2024, time.December, 25, 12) // a Wednesday, inside the year-end closure
+	p := h1Source(row(1, christmas))
+	p.Year, p.Month = 2024, time.December
+	_, err := Build(context.Background(), p, builtAt)
+	require.NoError(t, err)
+
+	got, err := Load(context.Background(), LoadRequest{Source: "oanda", Instrument: "EURUSD", Interval: "h1",
+		From: utc(2024, time.December, 25, 0), To: utc(2024, time.December, 26, 0)})
+
+	require.NoError(t, err)
+	require.Len(t, got.Series.Bars, 1)
+	assert.Equal(t, christmas, got.Series.Bars[0].Time)
+	assert.Empty(t, got.Excluded)
+}
