@@ -15,6 +15,7 @@ import (
 
 	"github.com/rustyeddy/trader/internal/store"
 	"github.com/rustyeddy/trader/internal/store/storetest"
+	"github.com/rustyeddy/trader/num"
 	"github.com/rustyeddy/trader/provider/oanda"
 	"github.com/rustyeddy/trader/service"
 	"github.com/stretchr/testify/assert"
@@ -330,7 +331,8 @@ func TestDataAudit_OANDAReportsItsCoverage(t *testing.T) {
 	out, _, err := runData(t, nil, auditArgs(t, root, "2024-01-02T02:00:00Z")...)
 
 	require.NoError(t, err)
-	assert.Contains(t, out, "  coverage: first bar 2024-01-02T00:00:00Z, last bar 2024-01-02T01:00:00Z\n  OK: 2 bars\n")
+	assert.Contains(t, out, "  coverage: first bar 2024-01-02T00:00:00Z, last bar 2024-01-02T01:00:00Z\n")
+	assert.Contains(t, out, "  OK: 2 bars\n")
 }
 
 // A spread shift is a warning line in the text, and does not change the verdict (#834).
@@ -375,4 +377,115 @@ func TestDataAuditAndManifest_ShowTheSameCoverageState(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(manifestJSON), &manifest))
 	require.Len(t, manifest.Datasets, 1)
 	assert.Equal(t, want, manifest.Datasets[0].Qualification)
+}
+
+// movingRaw is an hourly raw record whose prices move and differ from other k.
+func movingRaw(at time.Time, k int, quotes int64) oanda.Record {
+	r := rawRec(at, true)
+	n := 10000 + k*7
+	p := func(d int) num.Price { return num.MustParsePrice(fmt.Sprintf("1.%05d", n+d)) }
+	r.BidOpen, r.BidHigh, r.BidLow, r.BidClose = p(0), p(30), p(-5), p(10)
+	r.AskOpen, r.AskHigh, r.AskLow, r.AskClose = p(10), p(40), p(5), p(20)
+	r.Volume = quotes
+	return r
+}
+
+// buildHoursOf builds the hours of Tuesday 2024-01-09 from 10:00 for symbol, with
+// the given quote count at 13:00 (all others 500).
+func buildHoursOf(t *testing.T, root string, symbols []string, thin int64) {
+	t.Helper()
+	for _, sym := range symbols {
+		var recs []oanda.Record
+		for i := 0; i < 6; i++ {
+			q := int64(500)
+			if i == 3 {
+				q = thin
+			}
+			recs = append(recs, movingRaw(utc(2024, 1, 9, 10+i), i, q))
+		}
+		putRawMonth(t, sym, oanda.RawH1, 2024, time.January, recs...)
+	}
+	args := buildArgs(t, root, "2024-02-01")
+	args[7] = strings.Join(symbols, ",")
+	_, _, err := runData(t, nil, args...)
+	require.NoError(t, err)
+}
+
+func suspectAuditArgs(t *testing.T, root string, symbols []string, extra ...string) []string {
+	t.Helper()
+	return append([]string{"data", "audit", "--config", writeConfig(t, ""), "--data-root", root, "--instrument", strings.Join(symbols, ","),
+		"--interval", "h1", "--from", "2024-01-09T10:00:00Z", "--to", "2024-01-09T16:00:00Z"}, extra...)
+}
+
+func TestDataAudit_SuspectObservationsAreShownAndTheVerdictAndExitCodeAreTheSame(t *testing.T) {
+	root := storetest.Root(t)
+	buildHoursOf(t, root, []string{"EURUSD"}, 1) // one bar with a single quote
+	flagged, _, ferr := runData(t, nil, suspectAuditArgs(t, root, []string{"EURUSD"})...)
+	root2 := storetest.Root(t)
+	buildHoursOf(t, root2, []string{"EURUSD"}, 500) // the same prices, nothing thin
+	clean, _, cerr := runData(t, nil, suspectAuditArgs(t, root2, []string{"EURUSD"})...)
+
+	require.NoError(t, ferr)
+	require.NoError(t, cerr, "the same exit code")
+	assert.Contains(t, flagged, "  suspect observations: 1 of 6 checked bars flagged (regular 1, week edge 0, year end 0); few quotes 1, flat bid and ask 0, repeated bid and ask 0\n")
+	assert.Contains(t, flagged, "    2024-01-09T13:00:00Z  1 quote  few quotes\n")
+	assert.Contains(t, flagged, "suspect observations: 1 of 6 checked bars flagged in 1 instrument")
+	assert.True(t, strings.HasSuffix(flagged, "audit: OK\n"))
+	assert.True(t, strings.HasSuffix(clean, "audit: OK\n"))
+
+	// Old text is unchanged apart from the two added lines: the report without
+	// them is the clean audit's output, line for line.
+	strip := func(out string) string {
+		var keep []string
+		for _, l := range strings.SplitAfter(out, "\n") {
+			if !strings.HasPrefix(l, "suspect observations:") && !strings.HasPrefix(l, "note: suspect observations") && !strings.HasPrefix(l, "  suspect observations:") && !strings.HasPrefix(l, "    2024-01-09T13:00:00Z") {
+				keep = append(keep, l)
+			}
+		}
+		return strings.Join(keep, "")
+	}
+	assert.Equal(t, strip(clean), strip(flagged))
+	var added []string
+	for _, l := range strings.SplitAfter(clean, "\n") {
+		if strings.Contains(l, "suspect observations") {
+			added = append(added, l)
+		}
+	}
+	assert.Len(t, added, 2, "a clean, complete audit gains exactly the total line and the note")
+}
+
+func TestDataAudit_SeveralInstrumentsGiveALineEachAndJSONCarriesTheBars(t *testing.T) {
+	root := storetest.Root(t)
+	symbols := []string{"EURUSD", "GBPUSD"}
+	buildHoursOf(t, root, symbols, 2)
+
+	text, _, err := runData(t, nil, suspectAuditArgs(t, root, symbols)...)
+	require.NoError(t, err)
+	assert.Equal(t, 2, strings.Count(text, "  suspect observations: 1 of 6 checked bars flagged"))
+	assert.NotContains(t, text, "    2024-01-09T13:00:00Z", "rows only for one instrument")
+	assert.Contains(t, text, "suspect observations: 2 of 12 checked bars flagged in 2 instruments (regular 2, week edge 0, year end 0); audit one instrument to list its bars\n")
+
+	js, _, err := runData(t, nil, suspectAuditArgs(t, root, symbols, "--format", "json")...)
+	require.NoError(t, err)
+	assert.Contains(t, js, `"suspect_observations": {`)
+	assert.Contains(t, js, `"time": "2024-01-09T13:00:00Z"`)
+	assert.Contains(t, js, `"reasons": [`)
+	assert.Contains(t, js, `"instruments_judged": 2`)
+	assert.NotContains(t, js, "suspect_not_judged")
+	assert.NotContains(t, js, "suspect_skipped")
+}
+
+func TestDataAudit_AStooqSeriesSaysSuspectObservationsAreNotJudged(t *testing.T) {
+	root := storetest.Root(t)
+	buildSPY(t, root, spyAroundEaster)
+
+	out, _, err := runData(t, nil, spyStatusArgs(t, root, "audit", "2024-04-02")...)
+	require.NoError(t, err)
+	assert.Contains(t, out, "note: suspect observations not judged: suspect observations are judged for OANDA quote series only; the stooq series has trade prices, not quotes\n")
+	assert.NotContains(t, out, "bars flagged")
+
+	js, _, err := runData(t, nil, spyStatusArgs(t, root, "audit", "2024-04-02", "--format", "json")...)
+	require.NoError(t, err)
+	assert.Contains(t, js, `"suspect_skipped"`)
+	assert.NotContains(t, js, `"suspect_observations"`, "not judged, not zero")
 }

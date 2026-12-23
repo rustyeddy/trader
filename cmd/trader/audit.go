@@ -48,6 +48,17 @@ For each instrument it combines:
            counts behind it; --allow-bad, --allow-missing and --sample do not change it
   tail     how many bars the calendar expects after the last observed one, before
            --to and available by now; shown only when there are any
+  suspect oanda quotes only: bars of the regular session with few quotes (3 or
+           fewer), a flat bid and ask, or the same bid and ask as the bar exactly
+           one interval earlier (both sides in both bars; never compared across
+           a missing bar or the weekly close). A flag is labelled where it lies:
+           week open and week close are the scheduled h1 hours (Sunday 17:00 and
+           Friday 16:00 New York; d1 has none), and year end, which takes
+           precedence. A heuristic for review, not proof of a bad price. Counts are of the checked bars, not
+           of the range: months not loaded in full counts only the bad or missing
+           months you allowed, and the coverage state says what else is missing.
+           It lists bars for one instrument, counts for several, and changes
+           neither the verdict nor the exit code
   raw     oanda only: each canonical file against the raw partition it was built
            from (the checks of trader data verify): raw rows accounted for, exact
            prices and volume, bad-record reasons, the raw fingerprint and build, and
@@ -183,12 +194,14 @@ func writeAuditText(say func(string, ...any), r service.AuditReport) {
 		for _, sh := range ia.SpreadShifts {
 			say("  warning: %s\n", sh)
 		}
+		writeSuspectText(say, ia, len(r.Instruments) == 1)
 		say("  %s: %d bars\n", okText(ia.OK), ia.Bars)
 	}
 	s := r.Summary
 	say("total: months %d (loaded %d, bad %d, missing %d, stale %d); bars %d; gaps %d unexplained, %d known closures, %d known holes; raw verified %d, failed %d, unverifiable %d, no raw %d, no canonical %d, findings %d\n",
 		s.Months, s.MonthsLoaded, s.MonthsBad, s.MonthsMissing, s.MonthsStale, s.Bars, s.GapsUnexplained, s.GapsClosure, s.GapsKnownHole,
 		s.RawVerified, s.RawFailed, s.RawUnverifiable, s.RawNoRaw, s.RawNoCanonical, s.RawFindings)
+	writeSuspectTotal(say, r)
 	if r.RawSkipped != "" {
 		say("note: no raw cross-check: %s\n", r.RawSkipped)
 	}

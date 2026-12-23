@@ -117,6 +117,12 @@ type InstrumentAudit struct {
 	SpreadShifts []SpreadShiftInfo `json:"spread_shifts,omitempty"`
 	// OK is true when nothing about this instrument fails the audit.
 	OK bool `json:"ok"`
+	// Suspect is the suspect observations of the loaded bars (#841): a heuristic
+	// for review, never proof of a bad price. It changes neither OK nor the exit
+	// code. Absent when they are not judged: SuspectNotJudged says why for an
+	// OANDA instrument, and AuditReport.SuspectSkipped for a trade-price source.
+	Suspect          *AuditSuspect `json:"suspect_observations,omitempty"`
+	SuspectNotJudged string        `json:"suspect_not_judged,omitempty"`
 }
 
 // AuditSummary counts what the audit found, over every instrument.
@@ -134,6 +140,9 @@ type AuditSummary struct {
 	RawNoCanonical     int `json:"raw_no_canonical"`
 	RawFindings        int `json:"raw_findings"`
 	InstrumentsFailing int `json:"instruments_failing"`
+	// Suspect adds up the instruments' suspect observations; absent when the
+	// audit does not judge them (see AuditReport.SuspectSkipped).
+	Suspect *AuditSuspectSummary `json:"suspect_observations,omitempty"`
 }
 
 // AuditReport is the result of Audit: machine-readable as it is (it marshals to
@@ -152,6 +161,9 @@ type AuditReport struct {
 	Instruments []InstrumentAudit `json:"instruments"`
 	Summary     AuditSummary      `json:"summary"`
 	OK          bool              `json:"ok"`
+	// SuspectSkipped says why suspect observations were not judged, when they were
+	// not: a trade-price series has no quotes.
+	SuspectSkipped string `json:"suspect_skipped,omitempty"`
 }
 
 // Audit is the operator's integrity check of one source's canonical data. For each
@@ -175,7 +187,8 @@ type AuditReport struct {
 //     duplicate dates and other rejected rows are the bad records of its months.
 //
 // It also reports the spread shifts in the range (SpreadShifts), as a warning
-// that never fails it. It reuses those rules and defines none of its own. A report is always returned
+// that never fails it, and, for OANDA quotes, the suspect observations of the loaded
+// bars (Suspect, #841; ADR-090 section 12), a heuristic that never fails it either. It reuses those rules and defines none of its own. A report is always returned
 // with ErrAuditFailed when the data is not sound; a request that cannot run, or
 // cancellation, returns the error alone. Nothing is written. log may be nil.
 func Audit(ctx context.Context, log *slog.Logger, req AuditRequest) (AuditReport, error) {
@@ -197,6 +210,11 @@ func Audit(ctx context.Context, log *slog.Logger, req AuditRequest) (AuditReport
 	}
 	report := AuditReport{Source: source, Interval: req.Interval, From: req.From.UTC(), To: req.To.UTC(),
 		AllowBad: req.AllowBad, AllowMissing: req.AllowMissing, Sample: req.Sample, OK: true}
+	if !req.observedOnly {
+		if report.SuspectSkipped = suspectSkipped(source); report.SuspectSkipped == "" {
+			report.Summary.Suspect = &AuditSuspectSummary{}
+		}
+	}
 	if tradeSource(source) {
 		report.RawSkipped = "the " + source + " series is built from one snapshot, not raw partition by partition; its snapshot is named in each instrument's data"
 	}
@@ -232,6 +250,9 @@ func Audit(ctx context.Context, log *slog.Logger, req AuditRequest) (AuditReport
 		}
 		if !req.observedOnly && r.Err == nil {
 			ia.SpreadShifts = spreadShiftInfos(r.Series.Bars, time.Time{}, time.Time{})
+		}
+		if report.Summary.Suspect != nil {
+			auditSuspects(req.Interval, r, &ia, report.Summary.Suspect)
 		}
 		if source == SourceOANDA {
 			if err := crossCheck(ctx, log, req, r, &ia, &report.Summary); err != nil {

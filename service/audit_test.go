@@ -42,7 +42,11 @@ func TestAudit_SoundDataPassesAndIsCounted(t *testing.T) {
 	assert.Equal(t, "loaded", ia.Months[0].State)
 	require.Len(t, ia.Raw, 1)
 	assert.Equal(t, "verified", ia.Raw[0].State)
-	assert.Equal(t, AuditSummary{StatusSummary: StatusSummary{Months: 1, MonthsLoaded: 1, Bars: 5}, RawVerified: 1, RawChecked: 1}, got.Summary)
+	require.NotNil(t, got.Summary.Suspect, "an OANDA audit judges suspect observations (#841)")
+	assert.Equal(t, 5, got.Summary.Suspect.Checked)
+	counts := got.Summary
+	counts.Suspect = nil
+	assert.Equal(t, AuditSummary{StatusSummary: StatusSummary{Months: 1, MonthsLoaded: 1, Bars: 5}, RawVerified: 1, RawChecked: 1}, counts)
 }
 
 func TestAudit_AnUnexplainedGapFailsUnlessAllowedAndIsStillReported(t *testing.T) {
