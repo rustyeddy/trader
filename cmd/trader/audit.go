@@ -48,6 +48,12 @@ For each instrument it combines:
            counts behind it; --allow-bad, --allow-missing and --sample do not change it
   tail     how many bars the calendar expects after the last observed one, before
            --to and available by now; shown only when there are any
+  suspect oanda quotes only: bars of the regular session with few quotes (3 or
+           fewer), a flat bid and ask, or the bid and ask of the bar before. A
+           heuristic for review, not proof of a bad price: quiet markets make
+           the same bars, so each flag says where in the week or year it lies.
+           It lists bars for one instrument, counts for several, and changes
+           neither the verdict nor the exit code
   raw     oanda only: each canonical file against the raw partition it was built
            from (the checks of trader data verify): raw rows accounted for, exact
            prices and volume, bad-record reasons, the raw fingerprint and build, and
@@ -183,12 +189,14 @@ func writeAuditText(say func(string, ...any), r service.AuditReport) {
 		for _, sh := range ia.SpreadShifts {
 			say("  warning: %s\n", sh)
 		}
+		writeSuspectText(say, ia, len(r.Instruments) == 1)
 		say("  %s: %d bars\n", okText(ia.OK), ia.Bars)
 	}
 	s := r.Summary
 	say("total: months %d (loaded %d, bad %d, missing %d, stale %d); bars %d; gaps %d unexplained, %d known closures, %d known holes; raw verified %d, failed %d, unverifiable %d, no raw %d, no canonical %d, findings %d\n",
 		s.Months, s.MonthsLoaded, s.MonthsBad, s.MonthsMissing, s.MonthsStale, s.Bars, s.GapsUnexplained, s.GapsClosure, s.GapsKnownHole,
 		s.RawVerified, s.RawFailed, s.RawUnverifiable, s.RawNoRaw, s.RawNoCanonical, s.RawFindings)
+	writeSuspectTotal(say, r)
 	if r.RawSkipped != "" {
 		say("note: no raw cross-check: %s\n", r.RawSkipped)
 	}
