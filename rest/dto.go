@@ -59,6 +59,8 @@ type summaryJSON struct {
 	GapsKnownHole    int `json:"gaps_known_hole"`
 	GapsKnownClosure int `json:"gaps_known_closure"`
 	TailMissingBars  int `json:"tail_missing_bars,omitempty"`
+	// ExcludedBars counts the bars the regular session left out.
+	ExcludedBars int `json:"excluded_bars"`
 }
 
 type missingTailJSON struct {
@@ -94,7 +96,9 @@ type barsJSON struct {
 	From       time.Time  `json:"from"`
 	To         time.Time  `json:"to"`
 	AsOf       *time.Time `json:"as_of,omitempty"`
-	Bars       []barJSON  `json:"bars"`
+	// Session is the selection the bars are of: "regular" or "as_recorded".
+	Session string    `json:"session"`
+	Bars    []barJSON `json:"bars"`
 	// NextCursor is present when more bars follow: pass it back as cursor, with the
 	// same other parameters, for the next page.
 	NextCursor string       `json:"next_cursor,omitempty"`
@@ -181,7 +185,8 @@ func coverageOf(c service.BarsCoverage) coverageJSON {
 	out := coverageJSON{Complete: c.Complete, Months: []monthJSON{}, Gaps: []gapJSON{},
 		Summary: summaryJSON{Months: c.Summary.Months, Loaded: c.Summary.Loaded, Bad: c.Summary.Bad, Missing: c.Summary.Missing,
 			Stale: c.Summary.Stale, GapsUnexplained: c.Summary.GapsUnexplained, GapsKnownHole: c.Summary.GapsKnownHole,
-			GapsKnownClosure: c.Summary.GapsKnownClosure, TailMissingBars: c.Summary.TailMissingBars}}
+			GapsKnownClosure: c.Summary.GapsKnownClosure, TailMissingBars: c.Summary.TailMissingBars,
+			ExcludedBars: c.Summary.ExcludedBars}}
 	if !c.From.IsZero() {
 		from := c.From.UTC()
 		out.From = &from

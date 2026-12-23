@@ -33,6 +33,9 @@ import (
 	"github.com/rustyeddy/trader/marketdata"
 )
 
+// sessionAsRecorded is the API's name for the diagnostic session selection.
+const sessionAsRecorded = "as_recorded"
+
 // Errors, classifiable with errors.Is.
 var (
 	// ErrNextCursor reports a saved page that is not the last: Decode cannot follow
@@ -86,6 +89,12 @@ type Result struct {
 	From, To time.Time
 	// AsOf is the as_of the server reported; zero if none.
 	AsOf time.Time
+	// Session is the selection the server reported, "regular" or "as_recorded";
+	// empty from a server that predates it, whose bars are as recorded.
+	Session string
+	// ExcludedBars is the first page's coverage.summary.excluded_bars: the bars the
+	// regular session left out of the whole range.
+	ExcludedBars int
 	// RetrievedAt is the envelope's retrieved_at (an archived envelope); zero if none.
 	RetrievedAt time.Time
 	// Version and Fingerprint are data.version and data.snapshot_fingerprint, equal
@@ -125,6 +134,7 @@ type wireEnvelope struct {
 	From        time.Time       `json:"from"`
 	To          time.Time       `json:"to"`
 	AsOf        time.Time       `json:"as_of"`
+	Session     string          `json:"session"`
 	RetrievedAt time.Time       `json:"retrieved_at"`
 	Fingerprint string          `json:"fingerprint"`
 	Bars        []wireBar       `json:"bars"`
@@ -239,6 +249,9 @@ func decodePage(src []byte) (Result, string, error) {
 	var cov struct {
 		Complete bool       `json:"complete"`
 		From     *time.Time `json:"from"`
+		Summary  struct {
+			ExcludedBars int `json:"excluded_bars"`
+		} `json:"summary"`
 	}
 	if len(p.Coverage) > 0 {
 		if err := json.Unmarshal(p.Coverage, &cov); err != nil {
@@ -251,7 +264,7 @@ func decodePage(src []byte) (Result, string, error) {
 	}
 
 	return Result{
-		Series: s, From: env.From, To: env.To, AsOf: env.AsOf, RetrievedAt: env.RetrievedAt,
+		Series: s, From: env.From, To: env.To, AsOf: env.AsOf, Session: env.Session, ExcludedBars: cov.Summary.ExcludedBars, RetrievedAt: env.RetrievedAt,
 		Version: p.Version, Fingerprint: p.Fingerprint, ArchiveFingerprint: p.ArchiveFingerprint, Complete: p.Complete,
 		Pages: []Page{p}, Coverage: p.Coverage, Data: p.Data,
 	}, env.NextCursor, nil

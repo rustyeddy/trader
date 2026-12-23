@@ -850,14 +850,15 @@ func TestEndToEnd_ASavedPageShowsWhetherItIsTheWholeRange(t *testing.T) {
 
 // The wire format of a real handler response, frozen from the response before
 // coverage.from existed (generated on main at d827f48, independently of this
-// change). The only difference is coverage.from.
+// change). The only differences are coverage.from and, since #842, session and
+// coverage.summary.excluded_bars.
 const goldenBarsResponse = `{"source":"oanda","instrument":"EURUSD","interval":"h1","from":"2024-01-09T00:00:00Z","to":"2024-01-09T03:00:00Z","as_of":"2024-01-09T04:00:00Z","bars":[` +
 	`{"time":"2024-01-09T00:00:00Z","available_at":"2024-01-09T01:00:00Z","volume":100,"bid":{"open":"1.10000","high":"1.10100","low":"1.09900","close":"1.10050"},"ask":{"open":"1.10010","high":"1.10110","low":"1.09910","close":"1.10060"},"mid":{"open":"1.10005","high":"1.10105","low":"1.09905","close":"1.10055"}},` +
 	`{"time":"2024-01-09T01:00:00Z","available_at":"2024-01-09T02:00:00Z","volume":100,"bid":{"open":"1.10000","high":"1.10100","low":"1.09900","close":"1.10050"},"ask":{"open":"1.10010","high":"1.10110","low":"1.09910","close":"1.10060"},"mid":{"open":"1.10005","high":"1.10105","low":"1.09905","close":"1.10055"}},` +
 	`{"time":"2024-01-09T02:00:00Z","available_at":"2024-01-09T03:00:00Z","volume":100,"bid":{"open":"1.10000","high":"1.10100","low":"1.09900","close":"1.10050"},"ask":{"open":"1.10010","high":"1.10110","low":"1.09910","close":"1.10060"},"mid":{"open":"1.10005","high":"1.10105","low":"1.09905","close":"1.10055"}}],` +
-	`"coverage":{"from":"2024-01-09T00:00:00Z","complete":true,"summary":{"months":1,"loaded":1,"bad":0,"missing":0,"stale":0,"gaps_unexplained":0,"gaps_known_hole":0,"gaps_known_closure":0},"months":[],"gaps":[]}}`
+	`"coverage":{"from":"2024-01-09T00:00:00Z","complete":true,"summary":{"months":1,"loaded":1,"bad":0,"missing":0,"stale":0,"gaps_unexplained":0,"gaps_known_hole":0,"gaps_known_closure":0,"excluded_bars":0},"months":[],"gaps":[]},"session":"regular"}`
 
-func TestEndToEnd_TheWireFormatIsTheOldOnePlusCoverageFrom(t *testing.T) {
+func TestEndToEnd_TheWireFormatIsTheOldOnePlusTheNewFields(t *testing.T) {
 	storetest.Root(t)
 	var recs []oanda.Record
 	for h := range 3 {
@@ -928,4 +929,39 @@ func TestBars_AFractionalSecondStartSurvivesTheWireAndDecode(t *testing.T) {
 	require.Equal(t, http.StatusOK, last.Code, last.Body.String())
 	_, err = barclient.Decode(last.Body.Bytes())
 	assert.ErrorIs(t, err, barclient.ErrNotWholeRange)
+}
+
+func TestBars_SessionSelectsTheRecordedObservationsAndIsReported(t *testing.T) {
+	f := &fake{page: samplePage()}
+	f.page.Session = service.SessionRegular
+	f.page.Coverage.Summary.ExcludedBars = 3
+	cfg := Config{ReadBars: f.read}
+	const base = BarsPath + "?instrument=EURUSD&interval=h1&from=2024-01-09&to=2024-01-10"
+
+	for _, s := range []string{"", "&session=regular", "&session=AS_RECORDED"} {
+		rec := serve(t, cfg, base+s)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Equal(t, s == "&session=AS_RECORDED", f.got[len(f.got)-1].AsRecorded, "%q", s)
+		got := decode[barsJSON](t, rec)
+		assert.Equal(t, "regular", got.Session, "what the service read")
+		assert.Equal(t, 3, got.Coverage.Summary.ExcludedBars)
+	}
+
+	rec := serve(t, cfg, base+"&session=weekend")
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Contains(t, rec.Body.String(), "as_recorded")
+}
+
+func TestBars_ACursorBelongsToItsSessionSelection(t *testing.T) {
+	f := &fake{page: samplePage()}
+	f.page.NextAfter = utc(2024, 1, 9, 1)
+	cfg := Config{ReadBars: f.read}
+	const base = BarsPath + "?instrument=EURUSD&interval=h1&from=2024-01-09&to=2024-01-10"
+	regular := decode[barsJSON](t, serve(t, cfg, base)).NextCursor
+	recorded := decode[barsJSON](t, serve(t, cfg, base+"&session=as_recorded")).NextCursor
+
+	assert.Equal(t, http.StatusOK, serve(t, cfg, base+"&session=regular&cursor="+regular).Code, "the default, spelled out")
+	assert.Equal(t, http.StatusOK, serve(t, cfg, base+"&session=as_recorded&cursor="+recorded).Code)
+	assert.Equal(t, http.StatusBadRequest, serve(t, cfg, base+"&cursor="+recorded).Code)
+	assert.Equal(t, http.StatusBadRequest, serve(t, cfg, base+"&session=as_recorded&cursor="+regular).Code)
 }

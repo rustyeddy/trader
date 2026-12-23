@@ -622,3 +622,65 @@ func TestBars_ReadsEveryPageWhetherOrNotCoverageSaysWhereItStarts(t *testing.T) 
 		})
 	}
 }
+
+func TestBars_AsRecordedIsAskedForEchoedAndReported(t *testing.T) {
+	srv := newPagedServer(t, mustJSON(t, envelope([]map[string]any{goodBar(t0)}, map[string]any{"session": "as_recorded"})))
+	req := baseRequest()
+	req.AsRecorded = true
+
+	res, err := barclient.Client{BaseURL: srv.URL, HTTP: srv.Client()}.Bars(context.Background(), req)
+
+	require.NoError(t, err)
+	assert.Equal(t, "as_recorded", srv.requests()[0].URL.Query().Get("session"))
+	assert.Equal(t, "as_recorded", res.Session)
+}
+
+func TestBars_ReportsTheSessionAndTheExcludedCountOfTheWholeRange(t *testing.T) {
+	coverage := func(n int) map[string]any {
+		return map[string]any{"complete": true, "summary": map[string]any{"excluded_bars": n}}
+	}
+	srv := newPagedServer(t,
+		mustJSON(t, envelope([]map[string]any{goodBar(t0)}, map[string]any{"session": "regular", "next_cursor": "c1", "coverage": coverage(48)})),
+		mustJSON(t, envelope([]map[string]any{goodBar(t0.Add(time.Hour))}, map[string]any{"session": "regular", "coverage": coverage(2)})))
+
+	res, err := barclient.Client{BaseURL: srv.URL, HTTP: srv.Client()}.Bars(context.Background(), baseRequest())
+
+	require.NoError(t, err)
+	assert.Empty(t, srv.requests()[0].URL.Query().Get("session"), "the default is the server's")
+	assert.Equal(t, "regular", res.Session)
+	assert.Equal(t, 48, res.ExcludedBars)
+}
+
+func TestBars_ASessionThatWasNotAskedForIsRefused(t *testing.T) {
+	for name, tc := range map[string]struct {
+		asRecorded bool
+		pages      []string // each page's session; "" is a server that says none
+	}{
+		"a server that ignores the selection": {true, []string{""}},
+		"regular for as recorded":             {true, []string{"regular"}},
+		"as recorded for the default":         {false, []string{"as_recorded"}},
+		"the selection changes between pages": {false, []string{"regular", ""}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var pages [][]byte
+			for i, s := range tc.pages {
+				over := map[string]any{}
+				if s != "" {
+					over["session"] = s
+				}
+				if i < len(tc.pages)-1 {
+					over["next_cursor"] = "c1"
+				}
+				pages = append(pages, mustJSON(t, envelope([]map[string]any{goodBar(t0.Add(time.Duration(i) * time.Hour))}, over)))
+			}
+			srv := newPagedServer(t, pages...)
+			req := baseRequest()
+			req.AsRecorded = tc.asRecorded
+
+			res, err := barclient.Client{BaseURL: srv.URL, HTTP: srv.Client()}.Bars(context.Background(), req)
+
+			require.ErrorIs(t, err, barclient.ErrMismatch)
+			assert.Empty(t, res.Bars)
+		})
+	}
+}
