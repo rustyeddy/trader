@@ -1589,9 +1589,10 @@ a missing bar or the weekly close, so the first bar after a gap is not a repeat.
 Each flag also has a context, because quiet markets make the same bars. `regular` is
 every other hour and is listed first. `week_open` and `week_close` are the scheduled
 h1 hours (Sunday 17:00 and Friday 16:00 New York time; d1 has no week edges, so d1
-shows none), and `year_end` is the Christmas and New Year window. These last three
-are listed after the regular ones. A first stored bar of the week that opens at a
-different hour, such as 23:00 UTC after a hole, is `regular`.
+shows none), and `year_end` is the Christmas and New Year window, which takes
+precedence over a week edge. These last three are listed after the regular ones.
+Outside the year-end window, a first stored bar of the week that opens at a different
+hour, such as 23:00 UTC after a hole, is `regular`.
 
 ```
 $ trader data audit --instrument GBPUSD --interval h1 --from 2005-01-01 \
@@ -1615,8 +1616,9 @@ note: suspect observations are heuristics for review, not proof of a bad price; 
 audit: OK
 ```
 
-`--allow-missing` is why this passes although the coverage state is `incomplete`: the
-ten bars after the last one are not yet there. The suspect counts say nothing of that.
+This was run on 2026-12-23 before 21:00 UTC; the missing tail depends on when the audit
+runs. `--allow-missing` is why it passes although the coverage state is `incomplete`: the
+bars after the last one are not yet there. The suspect counts say nothing of that.
 
 For one instrument the text lists at most 10 bars, regular ones first. For several it
 gives one line per instrument that has something to show, with counts and no bars, and
@@ -1637,8 +1639,8 @@ instruments up, with `instruments_judged` (the check ran on the loaded bars, whi
 may be none) and `instruments_not_judged`. The counts are always exact.
 
 **What the counts cover.** `checked` is the number of regular-session bars that were
-loaded in the range and judged, not the number the range should have: a range of a
-weekend, or a loaded month with no bar in the range, has none, and the text then says
+loaded in the range and judged, not the number the range should have: a range entirely
+in the weekly close, or a loaded month with no bar in the range, has none, and the text then says
 `no regular-session bars checked` instead of `0 of 0`, so that it never reads as clean.
 `partial_months` counts only the canonical months you allowed to be bad
 (`--allow-bad`, only their good bars were judged) or missing (`--allow-missing`). Zero
