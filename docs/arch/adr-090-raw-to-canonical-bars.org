@@ -443,7 +443,7 @@ the first bar after a gap; apply the same rules to unexplained gaps a run allows
 public =marketdata.Gap= and the optional =gapAware= strategy method; and per-type
 indicator horizons. How gaps are cut, joined and listed below is implementation detail.
 This section builds on sections 7 and 10 and changes none of their rules: what fails a
-load is as before. *Only the first step is built* (see "Built and not built").
+load is as before. *Only the first two steps are built* (see "Built and not built").
 
 *The gap, beside the bars.* =marketdata.Gap= (=Instrument=, =Kind=, =Start=, =End=,
 =Bars=; =[Start, End)=, UTC) and =marketdata.GapKind= are public models; the
@@ -530,14 +530,36 @@ and the bars' times; =Kind= is a classification made afterwards from the reviewe
    open; a margin closeout at the close of the first bar the margin rules run on). It
    changes no price; the trades are marked as exposed in a later step.
 3. *Timing.* As above.
-4. *Indicators.* An indicator is told of a gap (=NoteGap=) and its result says whether
-   it is marked (=Gaps()=); it keeps running and is never reset. A finite window is
-   marked while the gap is inside it (SMA, RollingStdDev, ZScore: Period-1 updates after
-   the gap's closing sample; ATR, Efficiency: Period). A recursive indicator never forgets a
-   gap fully, so it is marked for a fixed number of updates per type, 3 periods for EMA,
-   5 for Wilder ATR and RSI and 7 for ADX, which leaves at most about 0.6% of the
-   pre-gap value (a decay computed, not measured on data; the ADX figure approximates
-   two cascaded smoothings). After that it is mostly clean, never unaffected.
+4. *Indicators.* An indicator is told of a gap (=NoteGap(missing)=, before the update that
+   follows the gap, the one that closes it) and its result says whether it is marked
+   (=Gaps()=, a =GapSpan= with =Spans=, =Missing= and =Since=). It keeps running, is never
+   reset, is given no sample and computes the same values whether or not a gap was noted.
+   A finite window is marked exactly while the gap lies inside what the value is computed
+   from, counted in updates from the gap's closing sample (the closing sample is the first):
+   SMA, RollingStdDev, ZScore: Period-1; ATR, Efficiency: Period. Each was derived from the
+   code and proved by changing only the samples before the gap, which changes the value
+   for exactly that many updates and no longer after. A recursive indicator never forgets
+   a gap fully, so it is marked for a fixed number of updates per type: 3 periods for EMA,
+   5 for Wilder ATR and RSI and 7 for ADX. What is left of the history before the gap at
+   that horizon was measured (the design had computed it): at most about 0.33% for EMA
+   (0.25% when the gap is after the seed), 0.65% for the averages inside Wilder ATR and
+   RSI, whether the gap is in the seed or after it. RSI and ADX are ratios, so a change
+   of regime after the gap can magnify what is left. RSI moved at most about 1.5 points of
+   100 at its horizon. *ADX moved at most about 2.3 points of 100, up to about 6% of the
+   difference the history made before the gap, which is more than the 0.5% the design
+   estimated by treating ADX as two cascaded smoothings: the horizon is as approved and
+   the wording says "still noticeably affected", never "unaffected".* The horizon
+   counts updates from the closing sample, so a gap inside the seed is marked on the first
+   ready value (a type is ready no later than its horizon, whatever the position of the
+   gap in the seed). Several gaps are kept while each is marked, so =Missing= is the
+   sum over the marked ones and a gap that has left is not in it; =Since= is the distance
+   to the latest gap, marked or not. A gap noted before the first sample, or with a count
+   that is not positive, is ignored; notes before one update are one gap; a sample
+   that an update rejects does not close it. The mark of a gap does not show before the
+   update that closes it (the current value was computed before). A type made of others
+   (Wilder ATR, ADX) notes a gap once. *Nothing calls =NoteGap= in a backtest until the
+   replay delivers gaps, the next step of #843*; today an indicator inside a strategy
+   reports no gap.
 
 *Reports (design; details may change when built).* A run's summary gains an optional =missing= object, absent
 when the run has no gap: the trades whose holding or exit lies across a gap (the exit
@@ -560,7 +582,7 @@ reported, not judged.
 | Step                                                         | State                      |
 |--------------------------------------------------------------+----------------------------|
 | =marketdata.Gap=, =Series.Gaps=, validation, =GapsIn=, filled by the load, run warnings over warm-up, boundary and range, with unexplained gaps | built (#843, first step) |
-| Indicator gap tracking (=NoteGap=, =Gaps()=)                 | not built (#843)           |
+| Indicator gap tracking (=NoteGap=, =Gaps()=); no caller yet  | built (#843, second step)  |
 | The replay reveals gaps to strategies (=gapAware=)           | not built (#843)           |
 | Trade exposure and summary =missing=                         | not built (#843)           |
 | Do not enter across missing observations                     | not built (#849)           |

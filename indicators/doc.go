@@ -29,6 +29,26 @@
 // log prices (NewLogEfficiency) or raw ones (NewPriceEfficiency); it has no value
 // when the closes in its window are all the same.
 //
+// # Known gaps
+//
+// Each type can be told that observations are missing between two samples:
+// NoteGap(missing) before the Update that follows them, and Gaps reports whether the
+// current value is marked by a gap (GapSpan). It is a mark beside the value, never a
+// change to it: Update, Ready and Value give the same results whether or not a gap is
+// noted, the indicator is never reset and no sample is made up. A finite window is
+// marked exactly while the gap lies inside what the value is computed from, counted in
+// Updates from the gap's closing sample: Period-1 for SMA, RollingStdDev and ZScore,
+// Period for ATR and Efficiency. A recursive type never forgets a gap entirely, so it
+// is marked for a fixed horizon: 3*Period for EMA, 5*Period for WilderATR and RSI,
+// 7*Period for ADX. Past it the value is mostly clean, never unaffected: a fraction of a
+// percent of the history before the gap is left, and for the ratios RSI and ADX a
+// change of regime can magnify it (see each type). Gaps.Since gives the exact distance
+// for a threshold of a caller's own.
+//
+// Nothing calls NoteGap in a backtest yet: the replay does not deliver gaps to a
+// strategy until a later step of #843, so a built-in strategy's indicators report no
+// gaps today.
+//
 // The package knows nothing of strategies, brokers, accounts or services, and a
 // test keeps it so. It is not a framework: there is no registry or factory, and a
 // new indicator is a new type here when a strategy needs it.
