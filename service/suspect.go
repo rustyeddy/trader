@@ -1,0 +1,116 @@
+package service
+
+import (
+	"fmt"
+
+	mdservice "github.com/rustyeddy/trader/marketdata/service"
+)
+
+// The suspect-observation vocabulary of marketdata/service, so that the transport
+// formats it without importing a domain service (ADR-091). The rule, its labels and
+// its limits are defined there and in ADR-090 section 12.
+type (
+	SuspectReason        = mdservice.SuspectReason
+	SuspectContext       = mdservice.SuspectContext
+	SuspectBar           = mdservice.SuspectBar
+	SuspectReport        = mdservice.SuspectReport
+	SuspectReasonCounts  = mdservice.SuspectReasonCounts
+	SuspectContextCounts = mdservice.SuspectContextCounts
+)
+
+// The reasons and contexts of a suspect bar.
+const (
+	SuspectFewQuotes      = mdservice.SuspectFewQuotes
+	SuspectFlatBidAsk     = mdservice.SuspectFlatBidAsk
+	SuspectRepeatedBidAsk = mdservice.SuspectRepeatedBidAsk
+
+	SuspectRegular   = mdservice.SuspectRegular
+	SuspectWeekOpen  = mdservice.SuspectWeekOpen
+	SuspectWeekClose = mdservice.SuspectWeekClose
+	SuspectYearEnd   = mdservice.SuspectYearEnd
+)
+
+// AuditSuspectLimit is how many suspect bars an instrument's audit report lists, in
+// the order marketdata/service.Suspects gives (regular first, then week edges, then
+// year-end). The counts are exact whatever it is, and Omitted says how many were
+// left out. It is fixed: a bound on the report, not an option.
+const AuditSuspectLimit = 100
+
+// AuditSuspect is the suspect observations of one instrument's audit: the report of
+// marketdata/service.Suspects for the bars the audit loaded, and how much of the
+// range those bars cover. It is a heuristic for review, not proof of a bad price,
+// and nothing in it changes a bar, the audit's verdict or its exit code.
+type AuditSuspect struct {
+	SuspectReport
+	// PartialMonths counts the months of the range that were not loaded in full: a
+	// month with no canonical file (allowed by AllowMissing) or with bad records
+	// (allowed by AllowBad, only its good bars were judged). Above zero the
+	// report does not cover the whole range.
+	PartialMonths int `json:"partial_months"`
+}
+
+// AuditSuspectSummary counts the suspect observations over every instrument of an
+// audit that judged them.
+type AuditSuspectSummary struct {
+	// Judged and NotJudged count the instruments that were, and were not, judged.
+	Judged    int `json:"instruments_judged"`
+	NotJudged int `json:"instruments_not_judged"`
+	// Checked, Flagged and Unjudged add up the instruments' counts (see
+	// SuspectReport); PartialMonths adds up AuditSuspect.PartialMonths.
+	Checked       int                  `json:"checked"`
+	Flagged       int                  `json:"flagged"`
+	Unjudged      int                  `json:"unjudged"`
+	PartialMonths int                  `json:"partial_months"`
+	ByReason      SuspectReasonCounts  `json:"by_reason"`
+	ByContext     SuspectContextCounts `json:"by_context"`
+}
+
+// suspectSkipped says why an audit of source does not judge suspect observations,
+// or is "" when it does: they are judged for OANDA quote series only, where
+// Bar.Volume is OANDA's activity count. A trade-price series has no bid, ask or
+// quote count.
+func suspectSkipped(source string) string {
+	if source == SourceOANDA {
+		return ""
+	}
+	return "suspect observations are judged for OANDA quote series only; the " + source + " series has trade prices, not quotes"
+}
+
+// auditSuspects judges one OANDA instrument's loaded bars and records the result in
+// ia and sum. It never fails the audit: an instrument whose series was not loaded,
+// or whose check failed (for example a trade partition stored under an OANDA
+// instrument), is shown as not judged with the reason, and its other findings stay.
+func auditSuspects(interval string, r SeriesResult, ia *InstrumentAudit, sum *AuditSuspectSummary) {
+	notJudged := func(reason string) {
+		ia.SuspectNotJudged = reason
+		sum.NotJudged++
+	}
+	if r.Err != nil {
+		notJudged("the series was not loaded")
+		return
+	}
+	rep, err := mdservice.Suspects(interval, r.Series.Bars, AuditSuspectLimit)
+	if err != nil {
+		notJudged(fmt.Sprintf("the check failed: %v", err))
+		return
+	}
+	as := &AuditSuspect{SuspectReport: rep}
+	for _, m := range r.Months {
+		if m.State != MonthLoaded {
+			as.PartialMonths++
+		}
+	}
+	ia.Suspect = as
+	sum.Judged++
+	sum.Checked += rep.Checked
+	sum.Flagged += rep.Flagged
+	sum.Unjudged += rep.Unjudged
+	sum.PartialMonths += as.PartialMonths
+	sum.ByReason.FewQuotes += rep.ByReason.FewQuotes
+	sum.ByReason.FlatBidAsk += rep.ByReason.FlatBidAsk
+	sum.ByReason.RepeatedBidAsk += rep.ByReason.RepeatedBidAsk
+	sum.ByContext.Regular += rep.ByContext.Regular
+	sum.ByContext.WeekOpen += rep.ByContext.WeekOpen
+	sum.ByContext.WeekClose += rep.ByContext.WeekClose
+	sum.ByContext.YearEnd += rep.ByContext.YearEnd
+}
