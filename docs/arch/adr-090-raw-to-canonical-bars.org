@@ -437,10 +437,13 @@ state).
 
 ** 11. Known missing observations in a run (#843)
 
-Approved by the owner on 2026-12-23 (design of #843, with the owner's decisions on
-entries, exits and timing). It builds on sections 7 and 10 and changes none of their
-rules: what fails a load is as before. *Only the first step is built* (see "Built and
-not built"); the rest is the approved design.
+The owner decided the entry, exit and timing rules on 2026-12-23 and approved the design
+of #843 with five recommendations: cancel resting entries too; allow and flag a signal on
+the first bar after a gap; apply the same rules to unexplained gaps a run allows; the
+public =marketdata.Gap= and the optional =gapAware= strategy method; and per-type
+indicator horizons. How gaps are cut, joined and listed below is implementation detail.
+This section builds on sections 7 and 10 and changes none of their rules: what fails a
+load is as before. *Only the first step is built* (see "Built and not built").
 
 *The gap, beside the bars.* =marketdata.Gap= (=Instrument=, =Kind=, =Start=, =End=,
 =Bars=; =[Start, End)=, UTC) and =marketdata.GapKind= are public models; the
@@ -493,7 +496,8 @@ service's =Gap= and =GapKind= are aliases. A =Series= has =Gaps=, next to =Bars=
   cut at =From= or =To=, are replaced by that lookup. So a hole across the start of the
   range is one gap from where it began when the warm-up has a bar, and is cut at =From=
   when it has none, since there is no history before it; a hole after the last warm-up
-  bar of an instrument with no range bar runs through =To=. An instrument with no selected
+  bar of an instrument with no range bar is looked up through =To=, so it ends at its listed
+  end or at =To=, whichever is earlier. An instrument with no selected
   bar on either side adds nothing to the replay and has no gaps. Every gap in the list is
   a run warning (=RunWarning=, kind =known_hole= or =unexplained=), logged once from the
   joined list. Before the join is complete (no bar, a warm-up error) the range's own
@@ -507,7 +511,7 @@ arrives. Gaps before the first bar and after the last are never revealed to a st
 or an indicator; they are for reports. =Start=, =End= and =Bars= follow from the calendar
 and the bars' times; =Kind= is a classification made afterwards from the reviewed list.
 
-*Owner decisions (2026-12-23).*
+*Rules (decided or approved by the owner, 2026-12-23).*
 
 1. *Entries.* A trade is not entered across missing observations. At the frame that
    reveals a gap of an instrument, every pending open of that instrument (market, limit
@@ -535,7 +539,7 @@ and the bars' times; =Kind= is a classification made afterwards from the reviewe
    pre-gap value (a decay computed, not measured on data; the ADX figure approximates
    two cascaded smoothings). After that it is mostly clean, never unaffected.
 
-*Reports (approved design).* A run's summary gains an optional =missing= object, absent
+*Reports (design; details may change when built).* A run's summary gains an optional =missing= object, absent
 when the run has no gap: the trades whose holding or exit lies across a gap (the exit
 price and time are the first observation after it), open positions, entries cancelled
 by the rule, and the observed profit split between affected and unaffected trades. The

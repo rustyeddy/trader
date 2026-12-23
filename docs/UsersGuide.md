@@ -1295,7 +1295,8 @@ missing). Three files are enough to read a run:
   `bars`. The history is the month before the range (the warm-up), the stretch
   between the warm-up and the range, and the range, between bars or at either end of
   the range, so a hole in the warm-up is listed, and a hole that straddles the start
-  of the range is one warning from where it began. A run that allows missing data
+  of the range is one warning from where it began (from the start of the range when
+  the warm-up has no bar the run uses). A run that allows missing data
   (`--allow-missing`) also lists the gaps nothing explains, with `kind`
   `unexplained`; the warm-up always allows them. A year-end closure and a weekend are
   never warnings. A known hole is not counted as a missing bar after the last one, so

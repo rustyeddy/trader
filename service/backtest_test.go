@@ -1939,7 +1939,7 @@ func TestRunGaps_Table(t *testing.T) {
 			}
 			r, w := load(tc.from, tc.to), load(tc.from.AddDate(0, -1, 0), tc.from)
 
-			got, err := joinGaps(SourceOANDA, "h1", tc.from, tc.to, r, &w)
+			got, err := runGaps(SourceOANDA, "h1", tc.from, tc.to, r, &w)
 
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
@@ -1948,11 +1948,6 @@ func TestRunGaps_Table(t *testing.T) {
 			assert.NoError(t, s.Validate(), "the joined series is valid, so no known hole lies over a stored bar")
 		})
 	}
-}
-
-// joinGaps is runGaps as the table calls it.
-func joinGaps(source, interval string, from, to time.Time, r SeriesResult, warm *SeriesResult) ([]marketdata.Gap, error) {
-	return runGaps(source, interval, from, to, r, warm)
 }
 
 // A spread shift is logged once, under its own message, not as a missing observation.
