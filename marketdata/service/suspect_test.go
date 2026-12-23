@@ -97,7 +97,7 @@ func TestSuspects_FewQuotesIsThreeOrFewer(t *testing.T) {
 			assert.Equal(t, tc.quotes, find(t, r, t0).Quotes)
 		}
 	}
-	assert.EqualValues(t, 3, SuspectMaxQuotes)
+	assert.EqualValues(t, 3, suspectMaxQuotes)
 	r, _ := Suspects("h1", nil, 1)
 	assert.EqualValues(t, 3, r.MaxQuotes)
 }
@@ -110,7 +110,7 @@ func TestSuspects_FlatNeedsBothSidesFlat(t *testing.T) {
 	askFlat.Ask = spreadOf(flatOf(1))
 	both := quoted(t0, 500, flatOf(1))
 	one := quoted(t0, 500, moving(1))
-	one.Ask = marketdata.OHLC{} // no ask: not judged, see ErrSuspectNotJudged
+	one.Ask = marketdata.OHLC{} // no ask: flat cannot be judged
 
 	for name, tc := range map[string]struct {
 		bar  marketdata.Bar
@@ -126,8 +126,10 @@ func TestSuspects_FlatNeedsBothSidesFlat(t *testing.T) {
 		require.NoError(t, err, name)
 		assert.Equal(t, tc.want, reasonsOf(r, t0), name)
 	}
-	_, err := Suspects("h1", []marketdata.Bar{one}, 10)
-	require.ErrorIs(t, err, ErrSuspectNotJudged)
+	r, err := Suspects("h1", []marketdata.Bar{one}, 10)
+	require.NoError(t, err)
+	assert.Zero(t, r.Flagged, "a one-sided bar is never flat")
+	assert.Equal(t, 1, r.Unjudged)
 
 	// Each of the four prices of either side that breaks the flatness breaks it.
 	flat := flatOf(1)
@@ -249,9 +251,9 @@ func TestSuspects_RepeatedD1(t *testing.T) {
 		prev, cur marketdata.Bar
 		want      bool
 	}{
-		"Sunday to Monday across the spring DST change": {d(2024, 3, 10, 21), d(2024, 3, 11, 21), true},
-		"Monday to Tuesday in winter":                   {d(2024, 1, 15, 22), d(2024, 1, 16, 22), true},
-		"Thursday to Sunday, the closure between":       {d(2024, 1, 11, 22), d(2024, 1, 14, 22), false},
+		"Sunday to Monday, both after the spring DST change": {d(2024, 3, 10, 21), d(2024, 3, 11, 21), true},
+		"Monday to Tuesday in winter":                        {d(2024, 1, 15, 22), d(2024, 1, 16, 22), true},
+		"Thursday to Sunday, the closure between":            {d(2024, 1, 11, 22), d(2024, 1, 14, 22), false},
 		"a day missing": {d(2024, 1, 15, 22), d(2024, 1, 17, 22), false},
 	} {
 		r, err := Suspects("d1", []marketdata.Bar{tc.prev, tc.cur}, 10)
@@ -405,7 +407,7 @@ func TestSuspects_JSONIsStable(t *testing.T) {
 	require.NoError(t, err)
 	b, err := json.Marshal(r)
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"few_quotes_max":3,"checked":1,"flagged":1,
+	assert.JSONEq(t, `{"few_quotes_max":3,"checked":1,"flagged":1,"unjudged":0,
 		"by_reason":{"few_quotes":1,"flat_bid_ask":0,"repeated_bid_ask":0},
 		"by_context":{"regular":1,"week_open":0,"week_close":0,"year_end":0},
 		"observations":[{"time":"2024-01-03T03:00:00Z","quotes":1,"reasons":["few_quotes"],"context":"regular"}],
@@ -424,22 +426,23 @@ func TestSuspects_RefusesWhatItCannotJudge(t *testing.T) {
 		bars     []marketdata.Bar
 		is       error
 	}{
-		"unsorted":               {"h1", []marketdata.Bar{plain(at, 1), plain(at.Add(-time.Hour), 2)}, ErrInvalidRequest},
-		"duplicate time":         {"h1", []marketdata.Bar{plain(at, 1), plain(at, 2)}, ErrInvalidRequest},
-		"unsupported interval":   {"m1", nil, ErrInvalidRequest},
-		"empty interval":         {"", nil, ErrInvalidRequest},
-		"trade-price bar":        {"d1", []marketdata.Bar{{Time: utc(2024, 1, 9, 22), AvailableAt: utc(2024, 1, 10, 22), Volume: 1000, Trade: moving(1)}}, ErrSuspectNotJudged},
-		"bid only":               {"h1", []marketdata.Bar{func() marketdata.Bar { b := plain(at, 1); b.Ask = marketdata.OHLC{}; return b }()}, ErrSuspectNotJudged},
-		"a bad bar after a good": {"h1", []marketdata.Bar{good, {Time: at, AvailableAt: at.Add(time.Hour), Volume: 9, Trade: moving(1)}}, ErrSuspectNotJudged},
+		"unsorted":                           {"h1", []marketdata.Bar{plain(at, 1), plain(at.Add(-time.Hour), 2)}, ErrInvalidRequest},
+		"duplicate time":                     {"h1", []marketdata.Bar{plain(at, 1), plain(at, 2)}, ErrInvalidRequest},
+		"unsupported interval":               {"m1", nil, ErrInvalidRequest},
+		"empty interval":                     {"", nil, ErrInvalidRequest},
+		"trade-price bar":                    {"d1", []marketdata.Bar{{Time: utc(2024, 1, 9, 22), AvailableAt: utc(2024, 1, 10, 22), Volume: 1000, Trade: moving(1)}}, ErrInvalidRequest},
+		"a trade bar after a good":           {"h1", []marketdata.Bar{good, {Time: at, AvailableAt: at.Add(time.Hour), Volume: 9, Trade: moving(1)}}, ErrInvalidRequest},
+		"a quote bar that has a trade price": {"h1", []marketdata.Bar{func() marketdata.Bar { b := plain(at, 1); b.Trade = moving(1); return b }()}, ErrInvalidRequest},
 	} {
 		_, err := Suspects(tc.interval, tc.bars, 5)
 		require.ErrorIs(t, err, tc.is, name)
 	}
-	// A weekly-close bar without prices is skipped, not an error: it is not judged at all.
+	// A weekly-close bar without prices is skipped: it is not judged at all.
 	closed := marketdata.Bar{Time: utc(2024, 1, 13, 12), AvailableAt: utc(2024, 1, 13, 13), Volume: 1}
 	r, err := Suspects("h1", []marketdata.Bar{closed}, 5)
 	require.NoError(t, err)
 	assert.Zero(t, r.Checked)
+	assert.Zero(t, r.Unjudged)
 	empty, err := Suspects("h1", nil, 5)
 	require.NoError(t, err)
 	assert.Zero(t, empty.Checked)
@@ -452,4 +455,55 @@ func TestSuspects_LeavesTheBarsUnchanged(t *testing.T) {
 	_, err := Suspects("h1", bars, 10)
 	require.NoError(t, err)
 	assert.Equal(t, want, bars)
+}
+
+func oneSided(b marketdata.Bar, bidOnly bool) marketdata.Bar {
+	if bidOnly {
+		b.Ask, b.Mid = marketdata.OHLC{}, marketdata.OHLC{}
+	} else {
+		b.Bid, b.Mid = marketdata.OHLC{}, marketdata.OHLC{}
+	}
+	return b
+}
+
+// One bar with a missing side does not cost the report: few quotes is judged from the
+// quote count alone, flat and repeated need both sides, the bar breaks a repeat
+// comparison, and the report counts it as unjudged so it never reads as complete.
+func TestSuspects_AOneSidedBarKeepsTheReportAndIsCounted(t *testing.T) {
+	t0 := utc(2024, 1, 9, 10)
+	same := flatOf(4)
+	bars := []marketdata.Bar{
+		quoted(t0, 1, same), // few, flat
+		oneSided(quoted(t0.Add(1*time.Hour), 2, same), true),         // bid only, 2 quotes: few, unjudged
+		quoted(t0.Add(2*time.Hour), 1, same),                         // same prices as the first; the bar before has no ask: not repeated
+		oneSided(quoted(t0.Add(3*time.Hour), 500, moving(1)), false), // ask only, many quotes: nothing to say, unjudged
+		quoted(t0.Add(4*time.Hour), 500, moving(2)),
+		quoted(t0.Add(5*time.Hour), 500, moving(2)), // repeated, after a judged bar
+	}
+	r, err := Suspects("h1", bars, 10)
+	require.NoError(t, err)
+	assert.Equal(t, 6, r.Checked)
+	assert.Equal(t, 2, r.Unjudged)
+	assert.Equal(t, 4, r.Flagged)
+	assert.Equal(t, []SuspectReason{SuspectFewQuotes, SuspectFlatBidAsk}, reasonsOf(r, bars[0].Time))
+	assert.Equal(t, []SuspectReason{SuspectFewQuotes}, reasonsOf(r, bars[1].Time))
+	assert.Equal(t, []SuspectReason{SuspectFewQuotes, SuspectFlatBidAsk}, reasonsOf(r, bars[2].Time))
+	assert.Nil(t, reasonsOf(r, bars[3].Time))
+	assert.Equal(t, []SuspectReason{SuspectRepeatedBidAsk}, reasonsOf(r, bars[5].Time))
+
+	// A one-sided bar in the weekly close is not judged and not counted.
+	r, err = Suspects("h1", []marketdata.Bar{oneSided(edge(utc(2024, 1, 13, 12)), true)}, 10)
+	require.NoError(t, err)
+	assert.Zero(t, r.Unjudged)
+}
+
+// The week edges are ranked together, in time order, after the regular bars.
+func TestSuspects_WeekCloseListsBeforeTheNextWeekOpen(t *testing.T) {
+	fri, sun := edge(utc(2024, 1, 12, 21)), edge(utc(2024, 1, 14, 22))
+	r, err := Suspects("h1", []marketdata.Bar{fri, sun}, 1)
+	require.NoError(t, err)
+	require.Len(t, r.Bars, 1)
+	assert.Equal(t, fri.Time, r.Bars[0].Time)
+	assert.Equal(t, SuspectWeekClose, r.Bars[0].Context)
+	assert.Equal(t, 1, r.Omitted)
 }
