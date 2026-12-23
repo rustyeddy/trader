@@ -93,6 +93,13 @@ type LoadRequest struct {
 	// is still reported as Stale in the months and its bars are a gap in the series.
 	// For a reader that must serve what it can and say what it could not.
 	SkipStale bool
+	// AsRecorded keeps every observation of a quote series. The default, false, is
+	// the regular session: a bar that opens in the weekly close, Friday 17:00
+	// (inclusive) to Sunday 17:00 (exclusive) New York (canonical.ClosureAt), is
+	// left out of the series. It is a diagnostic selection, and changes no file.
+	// It does nothing to a trade-price series, whose build already refuses a bar
+	// outside a session. Holiday hours are not excluded.
+	AsRecorded bool
 }
 
 // MonthStatus is what one UTC month of the range came to.
@@ -144,6 +151,20 @@ func (g Gap) String() string {
 	return fmt.Sprintf("%s %s %s, %d bars", g.Kind, g.Start.UTC().Format("2006-01-02T15:04Z"), g.End.UTC().Format("2006-01-02T15:04Z"), g.Bars)
 }
 
+// PartitionInput identifies one canonical month of quote data that a load read,
+// from the month's own metadata: the raw bytes it was built from and the rules it
+// was built under, which together decide its rows. It is not a digest of the
+// canonical file.
+type PartitionInput struct {
+	Year  int        `json:"year"`
+	Month time.Month `json:"month"`
+	// RawFingerprint identifies the bytes of the month's raw partition.
+	RawFingerprint     string `json:"raw_fingerprint"`
+	BuilderVersion     string `json:"builder_version"`
+	ValidatorVersion   string `json:"validator_version"`
+	AvailabilityPolicy string `json:"availability_policy"`
+}
+
 // LoadResult is the loaded series, the status of every month the range touches, in
 // order, and the interior gaps of the series: holiday closures and unexplained
 // ones, never the weekly close. When Load fails with ErrIncomplete the Series is
@@ -161,6 +182,15 @@ type LoadResult struct {
 	// the months that could be used (Loaded, and Bad when allowed), and are set on
 	// an ErrIncomplete failure too, when those bars are not returned.
 	FirstBar, LastBar time.Time
+	// Excluded is when each bar read in [From, To) that the regular-session
+	// selection left out opens, in order; empty when LoadRequest.AsRecorded and
+	// for a trade-price series. Like FirstBar it covers the months that could be
+	// used, and is set on an ErrIncomplete failure too.
+	Excluded []time.Time
+	// Inputs are the months the bars and Excluded were read from, in order, for
+	// quote data; empty for a trade-price series, which Data identifies. A month
+	// that was not used (missing, stale, or bad and not allowed) is not listed.
+	Inputs []PartitionInput
 }
 
 // IncompleteError is the ErrIncomplete error: the months or the gaps that stopped
@@ -193,7 +223,11 @@ func (e *IncompleteError) Error() string {
 func (e *IncompleteError) Is(target error) bool { return target == ErrIncomplete }
 
 // Load reads the canonical files for the months the range touches and returns the
-// bars as one Series, in time order, cut to [From, To) by opening time. Each
+// bars as one Series, in time order, cut to [From, To) by opening time, and, unless
+// LoadRequest.AsRecorded, to the regular session: the bars it leaves out are
+// listed in Excluded, and FirstBar and LastBar are of the bars that remain. The
+// gaps are judged between the first and last bar observed, excluded ones
+// included, so a missing bar beside the weekly close is still found. Each
 // month is classified (Loaded, Bad, Missing, Stale). The default is strict: a
 // Stale month always fails the load, and a Missing or Bad month fails it unless
 // the request allows it (SkipStale lets the load carry on past a Stale month, whose
@@ -283,21 +317,34 @@ func loadFrom(ctx context.Context, req LoadRequest, series canonical.Series) (Lo
 		if !usable {
 			continue
 		}
+		if f.Meta.Trade == nil {
+			result.Inputs = append(result.Inputs, PartitionInput{Year: ms.Year(), Month: ms.Month(), RawFingerprint: f.Meta.RawFingerprint,
+				BuilderVersion: f.Meta.BuilderVersion, ValidatorVersion: f.Meta.ValidatorVersion, AvailabilityPolicy: f.Meta.AvailabilityPolicy})
+		}
 		for _, b := range f.Bars {
 			if !b.Time.Before(from) && b.Time.Before(to) {
 				bars = append(bars, b)
 			}
 		}
 	}
-	if len(bars) > 0 {
-		result.FirstBar, result.LastBar = bars[0].Time, bars[len(bars)-1].Time
+	// The selection decides what is returned. The gaps are judged on what was
+	// observed (below): an excluded bar still bounds a missing one.
+	selected := bars
+	if !req.AsRecorded && result.Data == nil {
+		var err error
+		if selected, result.Excluded, err = regularSession(interval, bars); err != nil {
+			return LoadResult{}, err
+		}
+	}
+	if len(selected) > 0 {
+		result.FirstBar, result.LastBar = selected[0].Time, selected[len(selected)-1].Time
 	}
 	if len(stopped) > 0 {
 		return result, &IncompleteError{Instrument: req.Instrument, Months: stopped}
 	}
 	gaps, err := interiorGaps(req.Source, req.Instrument, interval, result.Data != nil, bars)
 	if err != nil {
-		return LoadResult{Months: result.Months, Data: result.Data, FirstBar: result.FirstBar, LastBar: result.LastBar}, err
+		return LoadResult{Months: result.Months, Data: result.Data, FirstBar: result.FirstBar, LastBar: result.LastBar, Excluded: result.Excluded, Inputs: result.Inputs}, err
 	}
 	var unexplained []Gap
 	for _, g := range gaps {
@@ -317,8 +364,27 @@ func loadFrom(ctx context.Context, req LoadRequest, series canonical.Series) (Lo
 	if len(unexplained) > 0 {
 		return result, &IncompleteError{Instrument: req.Instrument, Gaps: unexplained}
 	}
-	result.Series.Bars = bars
+	result.Series.Bars = selected
 	return result, nil
+}
+
+// regularSession returns the quote bars that do not open in the weekly close, in
+// their order, and when the ones it left out open. bars is not changed.
+func regularSession(interval canonical.Interval, bars []marketdata.Bar) ([]marketdata.Bar, []time.Time, error) {
+	kept := make([]marketdata.Bar, 0, len(bars))
+	var excluded []time.Time
+	for _, b := range bars {
+		c, err := canonical.ClosureAt(interval, b.Time)
+		if err != nil {
+			return nil, nil, err
+		}
+		if c == canonical.Weekend {
+			excluded = append(excluded, b.Time)
+			continue
+		}
+		kept = append(kept, b)
+	}
+	return kept, excluded, nil
 }
 
 // FirstExpectedSession returns when the first US equity session whose daily bar

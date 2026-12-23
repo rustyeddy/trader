@@ -46,6 +46,10 @@ type BacktestRequest struct {
 	// (trader.RunEvidence): a Stooq run. Without it such a request is refused
 	// before a run exists, with trader.ErrResearchOnly.
 	ResearchOnly bool
+	// AsRecorded is a diagnostic: the run and its warm-up take every observation
+	// of the quote bars. By default both take the regular session only, so a bar
+	// that opens in the weekly close cannot warm up, signal or fill.
+	AsRecorded bool
 
 	// Remote, when not nil, is a strategy client connected to Trader that asked for
 	// this run and trades it instead of the built-in EMAX (see
@@ -80,9 +84,61 @@ type BacktestRun struct {
 	// Data is what the run's bars were, run.json's data (RunData): absent for
 	// quote data (OANDA) and for a run whose bars did not load.
 	Data []RunData
+	// Session is run.json's session: the selection, and what it left out.
+	Session RunSession
 	// Warnings are run.json's warnings (RunWarning): the known provider holes in
 	// the range that the run was replayed across, and the spread shifts in it.
 	Warnings []RunWarning
+}
+
+// RunSession is the session selection of a run: run.json's session.
+type RunSession struct {
+	// Selection is SessionRegular or SessionAsRecorded.
+	Selection string `json:"selection"`
+	// Instruments counts, per loaded instrument, the bars the selection left out;
+	// absent when the bars were never loaded.
+	Instruments []RunExcluded `json:"instruments,omitempty"`
+}
+
+// RunExcluded is what the regular-session selection left out of one instrument.
+// A count that was not measured is absent, never zero.
+type RunExcluded struct {
+	Instrument string `json:"instrument"`
+	// ExcludedBars are of the run's range, absent when it did not load.
+	// WarmupExcludedBars are of the month before it (warmupBars), absent when the
+	// warm-up was never read or could not be.
+	ExcludedBars       *int `json:"excluded_bars,omitempty"`
+	WarmupExcludedBars *int `json:"warmup_excluded_bars,omitempty"`
+	// Inputs and WarmupInputs identify the canonical months of quote data the
+	// range and the warm-up were read from; absent with their counts and for
+	// trade data (RunData).
+	Inputs       []PartitionInput `json:"inputs,omitempty"`
+	WarmupInputs []PartitionInput `json:"warmup_inputs,omitempty"`
+}
+
+// runSession is the RunSession of the loaded series; warm is each instrument's
+// warm-up load, nil before the warm-up loaded.
+func runSession(asRecorded bool, loaded []SeriesResult, warm map[string]SeriesResult) RunSession {
+	s := RunSession{Selection: SessionSelection(asRecorded)}
+	for _, r := range loaded {
+		e := RunExcluded{Instrument: r.Instrument}
+		if measured(r) {
+			e.ExcludedBars, e.Inputs = &r.Excluded, r.Inputs
+		}
+		if w, ok := warm[r.Instrument]; ok && measured(w) {
+			e.WarmupExcludedBars, e.WarmupInputs = &w.Excluded, w.Inputs
+		}
+		s.Instruments = append(s.Instruments, e)
+	}
+	return s
+}
+
+// measured reports whether a load succeeded and read at least one month, so what
+// it says was left out was looked for.
+func measured(r SeriesResult) bool {
+	return r.Err == nil && slices.ContainsFunc(r.Months, func(m MonthStatus) bool {
+		return m.State == MonthLoaded || m.State == MonthBad
+	})
 }
 
 // RunWarning is something a run's reader should know that did not stop it: a run
@@ -177,7 +233,11 @@ func runWarnings(source, interval string, from, to time.Time, loaded []SeriesRes
 			return nil, err
 		}
 		add(r.Instrument, head)
-		add(r.Instrument, r.Gaps)
+		// A gap may lie before the first bar of the selection, bounded by a bar it
+		// excluded; head and tail already cover those.
+		add(r.Instrument, slices.DeleteFunc(slices.Clone(r.Gaps), func(g Gap) bool {
+			return g.Start.Before(r.FirstBar) || g.Start.After(r.LastBar)
+		}))
 		add(r.Instrument, tail)
 	}
 	return ws, nil
@@ -258,6 +318,8 @@ func RunBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest) (*B
 	if evidence != nil { // a nil *Evidence in the interface would be written as null
 		rec.Evidence = evidence
 	}
+	session := runSession(req.AsRecorded, nil, nil) // there from the start
+	rec.Session = session
 	rec.Strategy.Name, rec.Strategy.Transport = trader.StrategyEMAX, "in-process"
 	if req.Remote != nil {
 		rec.Strategy.Name, rec.Strategy.Transport, rec.Strategy.Addr = trader.StrategyRemote, "tcp", req.RemoteAddr
@@ -267,12 +329,13 @@ func RunBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest) (*B
 		return nil, fmt.Errorf("backtest: %w", err)
 	}
 
-	done := &BacktestRun{RunID: runID}
+	done := &BacktestRun{RunID: runID, Session: session}
 	if req.OnStart != nil {
 		err = req.OnStart(runID.String())
 	}
 	if err == nil {
-		done.Result, done.Data, done.Warnings, err = runBacktest(ctx, log, req, source, run.Journal(), run.AccountJournal())
+		done.Result, done.Data, done.Warnings, err = runBacktest(ctx, log, req, source, run.Journal(), run.AccountJournal(), &done.Session)
+		run.SetSession(done.Session)
 		if len(done.Data) > 0 {
 			run.SetData(done.Data)
 		}
@@ -363,13 +426,15 @@ var betweenLoads func()
 // runBacktest loads and replays, writing the engine's journal to journal. It
 // returns what the loaded bars were (runData) and their known provider holes
 // (runWarnings, each also logged as a warning) whenever they loaded, also when the
-// replay then fails.
-func runBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest, source string, journal, account io.Writer) (*trader.Result, []RunData, []RunWarning, error) {
+// replay then fails. It sets session to what the selection left out, as far as the
+// bars loaded.
+func runBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest, source string, journal, account io.Writer, session *RunSession) (*trader.Result, []RunData, []RunWarning, error) {
 	what := fmt.Sprintf("%s %s %s [%s, %s)", source, strings.Join(req.Instruments, ","), req.Interval,
 		req.From.UTC().Format(time.RFC3339), req.To.UTC().Format(time.RFC3339))
 
 	results, err := LoadSeries(ctx, log, LoadRequest{Source: source, Instruments: req.Instruments, Interval: req.Interval,
-		From: req.From, To: req.To, AllowBad: req.AllowBad, AllowMissing: req.AllowMissing})
+		From: req.From, To: req.To, AllowBad: req.AllowBad, AllowMissing: req.AllowMissing, AsRecorded: req.AsRecorded})
+	*session = runSession(req.AsRecorded, results, nil)
 	if err != nil {
 		var causes []error
 		for _, r := range results {
@@ -403,10 +468,11 @@ func runBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest, sou
 	if betweenLoads != nil {
 		betweenLoads()
 	}
-	warm, err := warmupBars(ctx, log, req, source, results)
+	warm, warmLoads, err := warmupBars(ctx, log, req, source, results)
 	if err != nil {
 		return nil, data, warnings, fmt.Errorf("backtest %s: %w", what, err)
 	}
+	*session = runSession(req.AsRecorded, results, warmLoads)
 	withWarmup(data, warm)
 	series := make([]marketdata.Series, 0, len(results))
 	for _, r := range results {
@@ -472,35 +538,39 @@ const warmupLookback = 1 // months
 // only when its data are the range's (sameData: the same description, snapshot
 // fingerprint included); otherwise the run fails with ErrDataChanged, since its
 // warm-up would be of data run.json does not name and could not be replayed.
-// Only that and cancellation are errors.
-func warmupBars(ctx context.Context, log *slog.Logger, req BacktestRequest, source string, loaded []SeriesResult) (map[string][]marketdata.Bar, error) {
+// Only that and cancellation are errors. The warm-up takes the run's session
+// selection; the second map is each instrument's warm-up load, for those that
+// loaded.
+func warmupBars(ctx context.Context, log *slog.Logger, req BacktestRequest, source string, loaded []SeriesResult) (map[string][]marketdata.Bar, map[string]SeriesResult, error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
 	results, err := LoadSeries(ctx, log, LoadRequest{Source: source, Instruments: req.Instruments, Interval: req.Interval,
-		From: req.From.AddDate(0, -warmupLookback, 0), To: req.From, AllowBad: req.AllowBad, AllowMissing: true})
+		From: req.From.AddDate(0, -warmupLookback, 0), To: req.From, AllowBad: req.AllowBad, AllowMissing: true,
+		AsRecorded: req.AsRecorded})
 	if cerr := ctx.Err(); cerr != nil {
-		return nil, cerr
+		return nil, nil, cerr
 	}
 	if err != nil && !errors.Is(err, ErrNotLoadable) {
-		return nil, err
+		return nil, nil, err
 	}
 	ranged := make(map[string]*DataInfo, len(loaded))
 	for _, r := range loaded {
 		ranged[r.Instrument] = r.Data
 	}
 	warm := make(map[string][]marketdata.Bar, len(results))
+	loads := make(map[string]SeriesResult, len(results))
 	for _, r := range results {
 		if r.Err != nil {
 			log.Warn("no warm-up: the months before the range cannot be loaded", "symbol", r.Instrument, "error", r.Err)
 			continue
 		}
 		if len(r.Series.Bars) > 0 && !sameData(seriesData(r.Data), seriesData(ranged[r.Instrument])) {
-			return nil, fmt.Errorf("%w: %s warm-up is %s, the range %s", ErrDataChanged, r.Instrument,
+			return nil, nil, fmt.Errorf("%w: %s warm-up is %s, the range %s", ErrDataChanged, r.Instrument,
 				describeData(seriesData(r.Data)), describeData(seriesData(ranged[r.Instrument])))
 		}
-		warm[r.Instrument] = r.Series.Bars
+		warm[r.Instrument], loads[r.Instrument] = r.Series.Bars, r
 		log.Info("warm-up bars", "symbol", r.Instrument, "bars", len(r.Series.Bars))
 	}
-	return warm, nil
+	return warm, loads, nil
 }

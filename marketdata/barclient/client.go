@@ -38,6 +38,10 @@ type Request struct {
 	// unless every page's coverage reports complete. Otherwise an incomplete range
 	// is returned with Result.Complete false.
 	Strict bool
+	// AsRecorded asks for every observation (session=as_recorded), a diagnostic.
+	// The default is the server's: the regular session, without the quote bars of
+	// the weekly close.
+	AsRecorded bool
 }
 
 // Client reads bars from a Trader server. The zero HTTP uses a client with a
@@ -87,6 +91,9 @@ func (c Client) Bars(ctx context.Context, req Request) (Result, error) {
 	}
 	if req.Strict {
 		q.Set("partial", "false")
+	}
+	if req.AsRecorded {
+		q.Set("session", sessionAsRecorded)
 	}
 
 	var out Result
@@ -162,6 +169,8 @@ func checkPage(req Request, p Result) error {
 		// none was. decodePage has already checked every bar against the envelope's
 		// range and as_of, so with these equal the bars are checked against the request.
 		return fmt.Errorf("%w: as_of", ErrMismatch)
+	case req.AsRecorded != (p.Session == sessionAsRecorded):
+		return fmt.Errorf("%w: session", ErrMismatch)
 	}
 	return nil
 }
@@ -172,7 +181,7 @@ func (r *Result) join(p Result) error {
 		return ErrVersionChanged
 	}
 	if r.Source != p.Source || r.Instrument != p.Instrument || r.Interval != p.Interval ||
-		!r.From.Equal(p.From) || !r.To.Equal(p.To) || !r.AsOf.Equal(p.AsOf) {
+		!r.From.Equal(p.From) || !r.To.Equal(p.To) || !r.AsOf.Equal(p.AsOf) || r.Session != p.Session {
 		return fmt.Errorf("%w: pages describe different series", ErrMismatch)
 	}
 	if !sameJSON(r.Pages[0].Data, p.Pages[0].Data) {

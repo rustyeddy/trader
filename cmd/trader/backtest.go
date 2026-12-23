@@ -19,6 +19,7 @@ type backtestFlags struct {
 	source       string
 	resultsRoot  string
 	researchOnly bool
+	asRecorded   bool
 }
 
 func newBacktestCmd(a *app) *cobra.Command {
@@ -31,6 +32,11 @@ range, all at one interval and from one source, on one shared account: EMAX on e
 instrument, with the fixed settings of the EMAX scenarios. Every bar available at
 the same instant reaches the strategy together; an instrument with no bar at that
 instant is absent, never carried forward.
+
+The run and its warm-up take the regular session: a quote bar that opens from
+Friday 17:00 to Sunday 17:00 New York is left out, so it cannot warm up, signal or
+fill. --as-recorded takes every observation instead, as a diagnostic. run.json
+records the selection and how many bars it left out ("session").
 
 Months are loaded as trader data status describes them: by default the run fails
 if any month is stale, missing or bad. --allow-bad and --allow-missing accept
@@ -82,6 +88,7 @@ selectable: --source stooq is unchanged.
 	fl.StringVar(&f.from, "from", "", "first instant, UTC: YYYY-MM-DD or RFC 3339 (required)")
 	fl.StringVar(&f.to, "to", "", "end of the range, exclusive, UTC: YYYY-MM-DD or RFC 3339 (required)")
 	fl.StringVar(&f.resultsRoot, "results-root", "", "results root (default: "+envResultsRoot+", then results.root in the config file, then "+service.DefaultResultsRoot+")")
+	fl.BoolVar(&f.asRecorded, "as-recorded", false, "diagnostic: keep the quote bars of the weekly close (default: the regular session only)")
 	fl.BoolVar(&f.allowBad, "allow-bad", false, "accept months that have bad records (their good bars load)")
 	fl.BoolVar(&f.allowMissing, "allow-missing", false, "accept months with no canonical file (a gap in the series)")
 	return cmd
@@ -100,6 +107,7 @@ func (a *app) runBacktest(cmd *cobra.Command, f backtestFlags) error {
 	res, err := service.RunBacktest(ctx, logging.WithComponent(slog.Default(), logging.ComponentMarketData), service.BacktestRequest{
 		Source: opts.source, Instruments: opts.symbols, Interval: opts.interval, From: opts.from, To: opts.to,
 		AllowBad: f.allowBad, AllowMissing: f.allowMissing, ResearchOnly: f.researchOnly,
+		AsRecorded:  f.asRecorded,
 		ResultsRoot: orDefault(resolveRoot(f.resultsRoot, a.getenv(envResultsRoot), opts.resultsRoot), service.DefaultResultsRoot),
 	})
 	if err != nil {

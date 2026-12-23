@@ -347,3 +347,153 @@ func TestReadBars_CoverageFromOfAFirstPageIsTheRequestFromEvenIfItsFirstBarOpens
 	assert.True(t, got.Bars[0].Time.After(req.From))
 	assert.Equal(t, req.From, got.Coverage.From)
 }
+
+// weekendData writes and builds hourly EURUSD quotes for every hour from Friday
+// 2024-01-05 12:00 to Monday 2024-01-08 12:00 UTC, the weekly close included
+// (Friday 22:00 to Sunday 22:00 UTC, 48 bars of it).
+func weekendData(t *testing.T) (from, to time.Time) {
+	t.Helper()
+	from, to = utc(2024, 1, 5, 12), utc(2024, 1, 8, 12)
+	var recs []oanda.Record
+	for at := from; at.Before(to); at = at.Add(time.Hour) {
+		recs = append(recs, quote(at, "1.10000", 2))
+	}
+	putRaw(t, "EURUSD", 2024, time.January, recs...)
+	buildCanonical(t, janToMar("EURUSD"))
+	return from, to
+}
+
+func TestReadBars_PagesOfTheRegularSessionNeitherSkipNorRepeatAcrossTheExcludedSpan(t *testing.T) {
+	storetest.Root(t)
+	from, to := weekendData(t)
+	req := barsReq(from, to)
+	whole, err := ReadBars(context.Background(), nil, req)
+	require.NoError(t, err)
+	require.Len(t, whole.Bars, 24)
+	assert.Equal(t, SessionRegular, whole.Session)
+	assert.Equal(t, 48, whole.Coverage.Summary.ExcludedBars)
+	assert.True(t, whole.Coverage.Complete)
+
+	for _, limit := range []int{1, 7, 10, 11} { // 10 ends a page on Friday's last bar
+		req.Limit = limit
+		var got []time.Time
+		for i, p := range pages(t, req) {
+			got = append(got, opens(p.Bars)...)
+			assert.Equal(t, SessionRegular, p.Session)
+			// The weekly close opens at Friday 22:00: a page whose window starts
+			// before it has all of it ahead, one after the reopening none.
+			want := 0
+			if p.Coverage.From.Before(utc(2024, 1, 5, 22)) {
+				want = 48
+			}
+			assert.Equal(t, want, p.Coverage.Summary.ExcludedBars, "limit %d page %d from %s", limit, i, p.Coverage.From)
+		}
+		assert.Equal(t, opens(whole.Bars), got, "limit %d", limit)
+	}
+}
+
+func TestReadBars_AsRecordedServesEveryObservation(t *testing.T) {
+	storetest.Root(t)
+	from, to := weekendData(t)
+	req := barsReq(from, to)
+	req.AsRecorded, req.Limit = true, 10
+
+	var got []time.Time
+	for _, p := range pages(t, req) {
+		got = append(got, opens(p.Bars)...)
+		assert.Equal(t, SessionAsRecorded, p.Session)
+		assert.Zero(t, p.Coverage.Summary.ExcludedBars)
+	}
+
+	require.Len(t, got, 72)
+	assert.Equal(t, from, got[0])
+	assert.Equal(t, to.Add(-time.Hour), got[71])
+}
+
+func TestReadBars_AContinuationCountsTheExclusionsStillAhead(t *testing.T) {
+	storetest.Root(t)
+	var recs []oanda.Record
+	// Two weekly closes: three Saturday bars in the first, two in the second.
+	for _, at := range []time.Time{utc(2024, 1, 5, 20), utc(2024, 1, 6, 1), utc(2024, 1, 6, 2), utc(2024, 1, 6, 3),
+		utc(2024, 1, 7, 22), utc(2024, 1, 7, 23), utc(2024, 1, 13, 1), utc(2024, 1, 13, 2), utc(2024, 1, 14, 22)} {
+		recs = append(recs, quote(at, "1.10000", 2))
+	}
+	putRaw(t, "EURUSD", 2024, time.January, recs...)
+	buildCanonical(t, janToMar("EURUSD"))
+	req := barsReq(utc(2024, 1, 5, 20), utc(2024, 1, 15, 0))
+	req.Limit = 1
+
+	var counts []int
+	for _, p := range pages(t, req) {
+		counts = append(counts, p.Coverage.Summary.ExcludedBars)
+	}
+
+	// Pages: Friday 20:00, Sunday 22:00, Sunday 23:00, the next Sunday 22:00.
+	assert.Equal(t, []int{5, 2, 2, 0}, counts)
+}
+
+func TestReadBars_CoverageIdentifiesTheMonthsFromThePageOn(t *testing.T) {
+	storetest.Root(t)
+	putRaw(t, "EURUSD", 2024, time.January, quote(utc(2024, 1, 31, 23), "1.10000", 2))
+	putRaw(t, "EURUSD", 2024, time.February, quote(utc(2024, 2, 1, 0), "1.10000", 2), quote(utc(2024, 2, 1, 1), "1.10000", 2))
+	buildCanonical(t, janToMar("EURUSD"))
+	req := barsReq(utc(2024, 1, 31, 23), utc(2024, 2, 1, 2))
+	req.Limit = 1
+
+	var months [][]time.Month
+	for _, p := range pages(t, req) {
+		var got []time.Month
+		for _, in := range p.Coverage.Inputs {
+			assert.NotEmpty(t, in.RawFingerprint)
+			got = append(got, in.Month)
+		}
+		months = append(months, got)
+	}
+
+	assert.Equal(t, [][]time.Month{{time.January, time.February}, {time.February}, {time.February}}, months)
+}
+
+// A Saturday observation bounds the missing bars before it, but nothing selected
+// follows them: they are in the missing tail, and not a gap as well.
+func TestReadBars_BarsMissingBeforeAnExcludedObservationAreReportedOnce(t *testing.T) {
+	fri19, fri20 := utc(2024, 1, 5, 19), utc(2024, 1, 5, 20)
+	sat, nextSat := utc(2024, 1, 6, 1), utc(2024, 1, 13, 1)
+	for name, tc := range map[string]struct {
+		recorded []time.Time
+		limit    int
+		tail     int // bars missing after the last selected one
+	}{
+		"Friday 21:00 is missing":         {[]time.Time{fri19, fri20, sat}, 0, 1},
+		"in pages":                        {[]time.Time{fri19, fri20, sat}, 1, 1},
+		"only excluded bars are recorded": {[]time.Time{sat, nextSat}, 0, 120},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storetest.Root(t)
+			var recs []oanda.Record
+			for _, at := range tc.recorded {
+				recs = append(recs, quote(at, "1.10000", 2))
+			}
+			putRaw(t, "EURUSD", 2024, time.January, recs...)
+			buildCanonical(t, janToMar("EURUSD"))
+			req := barsReq(tc.recorded[0], tc.recorded[len(tc.recorded)-1].Add(time.Hour))
+			req.Limit = tc.limit
+
+			all := pages(t, req)
+			for _, p := range all {
+				assert.Empty(t, p.Coverage.Gaps)
+				assert.Zero(t, p.Coverage.Summary.GapsUnexplained)
+				assert.Equal(t, tc.tail, p.Coverage.Summary.TailMissingBars)
+				assert.False(t, p.Coverage.Complete)
+			}
+			require.NotNil(t, all[len(all)-1].Coverage.MissingTail)
+			assert.Equal(t, tc.tail, all[len(all)-1].Coverage.MissingTail.Bars)
+
+			// As recorded, the Saturday bar is served, so the same bars are a gap.
+			req.AsRecorded = true
+			all = pages(t, req)
+			assert.Equal(t, 1, all[0].Coverage.Summary.GapsUnexplained)
+			assert.Zero(t, all[0].Coverage.Summary.TailMissingBars)
+			assert.Nil(t, all[len(all)-1].Coverage.MissingTail)
+		})
+	}
+}

@@ -47,6 +47,9 @@
 //	{"run":{"source":"composite","research_only":true,"instruments":["SPY"],
 //	        "interval":"d1","from":"2011-03-01T00:00:00Z","to":"2026-09-01T00:00:00Z"}}
 //
+// A run's bars, and its warm-up, are of the regular session: a quote bar that
+// opens in the weekly close, Friday 17:00 to Sunday 17:00 New York, is never sent.
+//
 // A run loads its bars strictly, and a request has no way to allow missing data:
 // a range that spans a session the data lacks is refused before a run is made.
 // The composed SPY series keeps Stooq's missing 2011-02-17 session as a gap, so

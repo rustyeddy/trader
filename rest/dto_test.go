@@ -54,8 +54,8 @@ func TestCoverageOf_ReportsWhereTheCoverageStartsAndOmitsAnUnknownStart(t *testi
 	from := time.Date(2024, 1, 9, 5, 0, 0, 0, time.FixedZone("x", 3600))
 	raw, err := json.Marshal(coverageOf(service.BarsCoverage{From: from, Complete: true}))
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"from":"2024-01-09T04:00:00Z","complete":true,"summary":{"months":0,"loaded":0,"bad":0,"missing":0,"stale":0,"gaps_unexplained":0,"gaps_known_hole":0,"gaps_known_closure":0},"months":[],"gaps":[]}`, string(raw),
-		"UTC, and the only new field is from")
+	assert.JSONEq(t, `{"from":"2024-01-09T04:00:00Z","complete":true,"summary":{"months":0,"loaded":0,"bad":0,"missing":0,"stale":0,"gaps_unexplained":0,"gaps_known_hole":0,"gaps_known_closure":0,"excluded_bars":0},"months":[],"gaps":[]}`, string(raw),
+		"UTC; a zero excluded count is still written")
 
 	raw, err = json.Marshal(coverageOf(service.BarsCoverage{Complete: true}))
 	require.NoError(t, err)

@@ -74,6 +74,9 @@ type Record struct {
 	// adjustment and calendar of a trade-price series, ADR-095), once they are
 	// loaded (SetData). Absent for quote data and for a run that loaded nothing.
 	Data any `json:"data,omitempty"`
+	// Session says which bars of the sources the run took (service.RunSession):
+	// the selection, there from Start, and what it left out (SetSession).
+	Session any `json:"session,omitempty"`
 	// Warnings are what a reader of the run should know that did not stop it, such
 	// as known provider holes in the range (SetWarnings). Absent when there are none.
 	Warnings any `json:"warnings,omitempty"`
@@ -159,6 +162,10 @@ func Start(root string, rec Record) (*Run, error) {
 // SetData records what the run's bars were (Record.Data). It is written to
 // run.json with the outcome, by Finish.
 func (r *Run) SetData(data any) { r.rec.Data = data }
+
+// SetSession records the run's session selection (Record.Session). It is written
+// to run.json with the outcome, by Finish.
+func (r *Run) SetSession(session any) { r.rec.Session = session }
 
 // SetWarnings records the run's warnings (Record.Warnings). They are written to
 // run.json with the outcome, by Finish.

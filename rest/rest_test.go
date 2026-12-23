@@ -2,6 +2,9 @@ package rest
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -850,14 +853,15 @@ func TestEndToEnd_ASavedPageShowsWhetherItIsTheWholeRange(t *testing.T) {
 
 // The wire format of a real handler response, frozen from the response before
 // coverage.from existed (generated on main at d827f48, independently of this
-// change). The only difference is coverage.from.
+// change). The only differences are coverage.from and, since #842, session,
+// coverage.summary.excluded_bars and coverage.inputs.
 const goldenBarsResponse = `{"source":"oanda","instrument":"EURUSD","interval":"h1","from":"2024-01-09T00:00:00Z","to":"2024-01-09T03:00:00Z","as_of":"2024-01-09T04:00:00Z","bars":[` +
 	`{"time":"2024-01-09T00:00:00Z","available_at":"2024-01-09T01:00:00Z","volume":100,"bid":{"open":"1.10000","high":"1.10100","low":"1.09900","close":"1.10050"},"ask":{"open":"1.10010","high":"1.10110","low":"1.09910","close":"1.10060"},"mid":{"open":"1.10005","high":"1.10105","low":"1.09905","close":"1.10055"}},` +
 	`{"time":"2024-01-09T01:00:00Z","available_at":"2024-01-09T02:00:00Z","volume":100,"bid":{"open":"1.10000","high":"1.10100","low":"1.09900","close":"1.10050"},"ask":{"open":"1.10010","high":"1.10110","low":"1.09910","close":"1.10060"},"mid":{"open":"1.10005","high":"1.10105","low":"1.09905","close":"1.10055"}},` +
 	`{"time":"2024-01-09T02:00:00Z","available_at":"2024-01-09T03:00:00Z","volume":100,"bid":{"open":"1.10000","high":"1.10100","low":"1.09900","close":"1.10050"},"ask":{"open":"1.10010","high":"1.10110","low":"1.09910","close":"1.10060"},"mid":{"open":"1.10005","high":"1.10105","low":"1.09905","close":"1.10055"}}],` +
-	`"coverage":{"from":"2024-01-09T00:00:00Z","complete":true,"summary":{"months":1,"loaded":1,"bad":0,"missing":0,"stale":0,"gaps_unexplained":0,"gaps_known_hole":0,"gaps_known_closure":0},"months":[],"gaps":[]}}`
+	`"coverage":{"from":"2024-01-09T00:00:00Z","complete":true,"summary":{"months":1,"loaded":1,"bad":0,"missing":0,"stale":0,"gaps_unexplained":0,"gaps_known_hole":0,"gaps_known_closure":0,"excluded_bars":0},"months":[],"gaps":[]},"session":"regular"}`
 
-func TestEndToEnd_TheWireFormatIsTheOldOnePlusCoverageFrom(t *testing.T) {
+func TestEndToEnd_TheWireFormatIsTheOldOnePlusTheNewFields(t *testing.T) {
 	storetest.Root(t)
 	var recs []oanda.Record
 	for h := range 3 {
@@ -868,7 +872,21 @@ func TestEndToEnd_TheWireFormatIsTheOldOnePlusCoverageFrom(t *testing.T) {
 	rec := get(t, realHandler(), BarsPath+"?instrument=EURUSD&interval=h1&from=2024-01-09T00:00:00Z&to=2024-01-09T03:00:00Z&as_of=2024-01-09T04:00:00Z")
 
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.JSONEq(t, goldenBarsResponse, rec.Body.String())
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	coverage := body["coverage"].(map[string]any)
+	inputs := coverage["inputs"].([]any)
+	require.Len(t, inputs, 1)
+	in := inputs[0].(map[string]any)
+	assert.EqualValues(t, 2024, in["year"])
+	assert.EqualValues(t, 1, in["month"])
+	for _, k := range []string{"raw_fingerprint", "builder_version", "validator_version", "availability_policy"} {
+		assert.NotEmpty(t, in[k], k)
+	}
+	delete(coverage, "inputs") // its fingerprint is the fixture's, checked above
+	rest, err := json.Marshal(body)
+	require.NoError(t, err)
+	assert.JSONEq(t, goldenBarsResponse, string(rest))
 }
 
 // The error bodies that carry coverage carry the same marker, so a refused strict
@@ -928,4 +946,109 @@ func TestBars_AFractionalSecondStartSurvivesTheWireAndDecode(t *testing.T) {
 	require.Equal(t, http.StatusOK, last.Code, last.Body.String())
 	_, err = barclient.Decode(last.Body.Bytes())
 	assert.ErrorIs(t, err, barclient.ErrNotWholeRange)
+}
+
+func TestBars_TheSessionParameterReachesTheServiceAndItsAnswerIsWritten(t *testing.T) {
+	f := &fake{page: samplePage()}
+	f.page.Session = service.SessionRegular
+	f.page.Coverage.Summary.ExcludedBars = 3
+	cfg := Config{ReadBars: f.read}
+	const base = BarsPath + "?instrument=EURUSD&interval=h1&from=2024-01-09&to=2024-01-10"
+
+	for _, s := range []string{"", "&session=regular", "&session=AS_RECORDED"} {
+		rec := serve(t, cfg, base+s)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Equal(t, s == "&session=AS_RECORDED", f.got[len(f.got)-1].AsRecorded, "%q", s)
+		got := decode[barsJSON](t, rec)
+		assert.Equal(t, "regular", got.Session, "what the service read")
+		assert.Equal(t, 3, got.Coverage.Summary.ExcludedBars)
+	}
+
+	rec := serve(t, cfg, base+"&session=weekend")
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Contains(t, rec.Body.String(), "as_recorded")
+}
+
+func TestBars_ACursorBelongsToItsSessionSelection(t *testing.T) {
+	f := &fake{page: samplePage()}
+	f.page.NextAfter = utc(2024, 1, 9, 1)
+	cfg := Config{ReadBars: f.read}
+	const base = BarsPath + "?instrument=EURUSD&interval=h1&from=2024-01-09&to=2024-01-10"
+	regular := decode[barsJSON](t, serve(t, cfg, base)).NextCursor
+	recorded := decode[barsJSON](t, serve(t, cfg, base+"&session=as_recorded")).NextCursor
+
+	assert.Equal(t, http.StatusOK, serve(t, cfg, base+"&session=regular&cursor="+regular).Code, "the default, spelled out")
+	assert.Equal(t, http.StatusOK, serve(t, cfg, base+"&session=as_recorded&cursor="+recorded).Code)
+	assert.Equal(t, http.StatusBadRequest, serve(t, cfg, base+"&cursor="+recorded).Code)
+	assert.Equal(t, http.StatusBadRequest, serve(t, cfg, base+"&session=as_recorded&cursor="+regular).Code)
+}
+
+func TestBars_ACursorFromBeforeTheSessionSelectionMustBeRestarted(t *testing.T) {
+	f := &fake{page: samplePage()}
+	// What the API issued before #842: version 1, over the query without a session.
+	key := "|EURUSD|h1|2024-01-09T00:00:00Z|2024-01-10T00:00:00Z|0001-01-01T00:00:00Z|false"
+	sum := sha256.Sum256([]byte(key))
+	old := base64.RawURLEncoding.EncodeToString([]byte(`{"v":1,"q":"` + hex.EncodeToString(sum[:])[:16] + `","a":"2024-01-09T01:00:00Z"}`))
+
+	rec := serve(t, Config{ReadBars: f.read}, BarsPath+"?instrument=EURUSD&interval=h1&from=2024-01-09&to=2024-01-10&cursor="+old)
+
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "invalid_cursor")
+	assert.Contains(t, rec.Body.String(), "restart the query without a cursor")
+	assert.Empty(t, f.got, "nothing is read")
+}
+
+func TestDecodeCursor_AnUnknownVersionIsNotOurs(t *testing.T) {
+	for _, v := range []string{"0", "3"} {
+		token := base64.RawURLEncoding.EncodeToString([]byte(`{"v":` + v + `,"q":"q","a":"2024-01-09T01:00:00Z"}`))
+		_, err := decodeCursor(token, "q")
+		assert.ErrorContains(t, err, "not a cursor this API issued", "version %s", v)
+	}
+}
+
+// The real handler and SDK over an offline fixture: every hour from Friday
+// 2024-01-05 12:00 to Monday 12:00 UTC, the weekly close (48 bars, Friday 22:00
+// to Sunday 22:00) included.
+func TestEndToEnd_TheSessionSelectionAndAsOfThroughTheSDK(t *testing.T) {
+	storetest.Root(t)
+	from, to := utc(2024, 1, 5, 12), utc(2024, 1, 8, 12)
+	var recs []oanda.Record
+	for at := from; at.Before(to); at = at.Add(time.Hour) {
+		recs = append(recs, rawRec(at))
+	}
+	writeRaw(t, recs...)
+	srv := httptest.NewServer(realHandler())
+	defer srv.Close()
+	reopening := utc(2024, 1, 7, 22) // the first eligible bar after the close
+	available := reopening.Add(time.Hour)
+
+	for _, tc := range []struct {
+		name       string
+		asOf       time.Time
+		asRecorded bool
+		bars       int
+		last       time.Time
+	}{
+		{"regular, just before the reopening bar is available", available.Add(-time.Nanosecond), false, 10, utc(2024, 1, 5, 21)},
+		{"regular, as it becomes available", available, false, 11, reopening},
+		{"as recorded, just before", available.Add(-time.Nanosecond), true, 58, reopening.Add(-time.Hour)},
+		{"as recorded, as it becomes available", available, true, 59, reopening},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := barclient.Client{BaseURL: srv.URL}.Bars(context.Background(), barclient.Request{
+				Instrument: "EURUSD", Interval: "h1", From: from, To: to, AsOf: tc.asOf, AsRecorded: tc.asRecorded})
+
+			require.NoError(t, err)
+			require.Len(t, res.Bars, tc.bars)
+			assert.True(t, res.Bars[tc.bars-1].Time.Equal(tc.last), "last bar %s", res.Bars[tc.bars-1].Time)
+			assert.True(t, res.Bars[0].Time.Equal(from))
+			assert.Equal(t, service.SessionSelection(tc.asRecorded), res.Session)
+			want := 48
+			if tc.asRecorded {
+				want = 0
+			}
+			assert.Equal(t, want, res.ExcludedBars)
+			assert.Contains(t, string(res.Coverage), `"raw_fingerprint":"sha256:`)
+		})
+	}
 }

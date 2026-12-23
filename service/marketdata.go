@@ -287,6 +287,8 @@ type (
 	MonthState = mdservice.MonthState
 	// MonthStatus is the state of one UTC month of a load.
 	MonthStatus = mdservice.MonthStatus
+	// PartitionInput identifies one canonical month of quote data a load read.
+	PartitionInput = mdservice.PartitionInput
 	// Gap is a run of missing bars inside a loaded series.
 	Gap = mdservice.Gap
 	// GapKind says whether the market calendar explains a gap.
@@ -325,6 +327,22 @@ const (
 	SourceComposite = mdservice.SourceComposite
 )
 
+// The session selections of a read, as a response or a run record names them: the
+// regular session, which is the default, or every observation as recorded, a
+// diagnostic (marketdata/service.LoadRequest.AsRecorded).
+const (
+	SessionRegular    = "regular"
+	SessionAsRecorded = "as_recorded"
+)
+
+// SessionSelection is the name of the selection asRecorded asks for.
+func SessionSelection(asRecorded bool) string {
+	if asRecorded {
+		return SessionAsRecorded
+	}
+	return SessionRegular
+}
+
 // LoadRequest is what one load asks for: every instrument's canonical bars at one
 // interval whose opening time is in [From, To). The values come from the
 // transport. By default a month that is missing or has bad records fails the
@@ -339,6 +357,9 @@ type LoadRequest struct {
 	From, To     time.Time
 	AllowBad     bool
 	AllowMissing bool
+	// AsRecorded keeps the quote bars that open in the weekly close, which the
+	// default, the regular session, leaves out (marketdata/service.LoadRequest).
+	AsRecorded bool
 }
 
 // SeriesResult is what one instrument's load came to.
@@ -361,6 +382,10 @@ type SeriesResult struct {
 	// snapshot it was built from, its adjustment and its calendar. Nil for quote
 	// data and when no file was read.
 	Data *DataInfo
+	// Excluded counts the bars the regular-session selection left out.
+	Excluded int
+	// Inputs identify the canonical months of quote data that were read.
+	Inputs []PartitionInput
 	// Err is why the instrument could not be loaded: an incomplete range, a gap
 	// the calendar does not explain, or a failure to read.
 	Err error
@@ -434,7 +459,7 @@ func tradeSource(source string) bool {
 }
 
 // LoadSeries loads the canonical series for req, one instrument at a time, from
-// the source's canonical files. A Stooq series is judged on the US equity session
+// the source's canonical files, in the regular session unless req.AsRecorded. A Stooq series is judged on the US equity session
 // calendar, so weekends and exchange holidays are not gaps (see
 // marketdata/service.Load). An instrument that cannot be loaded as asked is
 // reported in its result and the rest carry on; at the end ErrNotLoadable is
@@ -462,13 +487,13 @@ func LoadSeries(ctx context.Context, log *slog.Logger, req LoadRequest) ([]Serie
 		}
 		got, err := mdservice.Load(ctx, mdservice.LoadRequest{
 			Source: source, Instrument: symbol, Interval: req.Interval, From: req.From, To: req.To,
-			AllowBad: req.AllowBad, AllowMissing: req.AllowMissing,
+			AllowBad: req.AllowBad, AllowMissing: req.AllowMissing, AsRecorded: req.AsRecorded,
 		})
 		if cerr := ctx.Err(); cerr != nil {
 			return results, cerr
 		}
 		res := SeriesResult{Instrument: symbol, Series: got.Series, Months: got.Months, Gaps: got.Gaps, Data: got.Data,
-			FirstBar: got.FirstBar, LastBar: got.LastBar, Err: err}
+			FirstBar: got.FirstBar, LastBar: got.LastBar, Excluded: len(got.Excluded), Inputs: got.Inputs, Err: err}
 		if err != nil {
 			failed++
 			log.Warn("series not loaded", "symbol", symbol, "error", err)

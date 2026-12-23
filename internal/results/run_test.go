@@ -269,3 +269,16 @@ func TestRun_KeepsTheEvidenceAndWritesTheDataWithTheOutcome(t *testing.T) {
 	assert.NotContains(t, m, "evidence")
 	assert.NotContains(t, m, "data")
 }
+
+func TestRun_SetSessionReplacesTheRecordedSelectionAtFinish(t *testing.T) {
+	rec := newRecord(t)
+	rec.Session = map[string]any{"selection": "regular"}
+	run, err := Start(t.TempDir(), rec)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"selection": "regular"}, readRecord(t, run.Dir())["session"], "there from the start")
+
+	run.SetSession(map[string]any{"selection": "regular", "excluded": 3})
+	require.NoError(t, run.Finish(nil, nil))
+
+	assert.Equal(t, map[string]any{"selection": "regular", "excluded": float64(3)}, readRecord(t, run.Dir())["session"])
+}

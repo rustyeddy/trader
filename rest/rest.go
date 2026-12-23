@@ -128,6 +128,7 @@ func (h *handler) authenticated(next http.Handler) http.Handler {
 var params = map[string]bool{
 	"source": true, "instrument": true, "interval": true, "from": true, "to": true,
 	"as_of": true, "limit": true, "cursor": true, "partial": true,
+	"session": true,
 }
 
 func (h *handler) bars(w http.ResponseWriter, r *http.Request) {
@@ -182,7 +183,7 @@ func (h *handler) bars(w http.ResponseWriter, r *http.Request) {
 	}
 
 	out := barsJSON{Source: page.Source, Instrument: page.Instrument, Interval: page.Interval,
-		From: page.From.UTC(), To: page.To.UTC(), Bars: make([]barJSON, 0, len(page.Bars)), Coverage: coverageOf(page.Coverage), Data: dataOf(page.Data)}
+		From: page.From.UTC(), To: page.To.UTC(), Session: page.Session, Bars: make([]barJSON, 0, len(page.Bars)), Coverage: coverageOf(page.Coverage), Data: dataOf(page.Data)}
 	if !page.AsOf.IsZero() {
 		asOf := page.AsOf.UTC()
 		out.AsOf = &asOf
@@ -258,6 +259,13 @@ func parseBarsRequest(r *http.Request) (service.BarsRequest, query, *paramError)
 		}
 	}
 	req.Strict = !partial
+	switch s := strings.ToLower(get("session")); s {
+	case "", service.SessionRegular:
+	case service.SessionAsRecorded:
+		req.AsRecorded = true
+	default:
+		return req, q, &paramError{"invalid_parameter", fmt.Sprintf("session must be %q or %q", service.SessionRegular, service.SessionAsRecorded)}
+	}
 	q.cursor = get("cursor")
 	q.fingerprint = fingerprint(req)
 	return req, q, nil
@@ -283,11 +291,17 @@ func parseTime(name, s string, required bool) (time.Time, error) {
 
 // fingerprint identifies the query a cursor belongs to.
 func fingerprint(req service.BarsRequest) string {
-	key := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%t", req.Source, req.Instrument, req.Interval,
-		req.From.UTC().Format(time.RFC3339Nano), req.To.UTC().Format(time.RFC3339Nano), req.AsOf.UTC().Format(time.RFC3339Nano), req.Strict)
+	key := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%t|%s", req.Source, req.Instrument, req.Interval,
+		req.From.UTC().Format(time.RFC3339Nano), req.To.UTC().Format(time.RFC3339Nano), req.AsOf.UTC().Format(time.RFC3339Nano), req.Strict,
+		service.SessionSelection(req.AsRecorded))
 	sum := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:])[:16]
 }
+
+// cursorVersion is bumped when what a position continues changes. Version 1 is
+// from before the session selection, when every read was as recorded: resumed
+// under today's default it would silently change selection, so it is refused.
+const cursorVersion = 2
 
 type cursorJSON struct {
 	V int    `json:"v"`
@@ -298,7 +312,7 @@ type cursorJSON struct {
 // encodeCursor makes the opaque token that continues a query after the bar opening at
 // after. Clients treat it as a string; its shape is not part of the contract.
 func encodeCursor(after time.Time, fingerprint string) string {
-	b, _ := json.Marshal(cursorJSON{V: 1, Q: fingerprint, A: after.UTC().Format(time.RFC3339Nano)})
+	b, _ := json.Marshal(cursorJSON{V: cursorVersion, Q: fingerprint, A: after.UTC().Format(time.RFC3339Nano)})
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
@@ -308,15 +322,18 @@ func decodeCursor(token, fingerprint string) (time.Time, error) {
 		return time.Time{}, errors.New("cursor is not a cursor this API issued")
 	}
 	var c cursorJSON
-	if err := json.Unmarshal(raw, &c); err != nil || c.V != 1 {
+	if err := json.Unmarshal(raw, &c); err != nil || c.V < 1 || c.V > cursorVersion {
 		return time.Time{}, errors.New("cursor is not a cursor this API issued")
+	}
+	if c.V < cursorVersion {
+		return time.Time{}, errors.New("cursor is from an earlier version of this API: restart the query without a cursor")
 	}
 	after, err := time.Parse(time.RFC3339Nano, c.A)
 	if err != nil {
 		return time.Time{}, errors.New("cursor is not a cursor this API issued")
 	}
 	if c.Q != fingerprint {
-		return time.Time{}, errors.New("cursor belongs to a different query: keep instrument, interval, from, to, as_of and partial the same")
+		return time.Time{}, errors.New("cursor belongs to a different query: keep instrument, interval, from, to, as_of, partial and session the same")
 	}
 	return after, nil
 }

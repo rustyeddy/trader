@@ -1340,3 +1340,218 @@ func TestRunBacktest_ARangeAfterTheSpreadShiftOrWithoutOneHasNoWarning(t *testin
 		assert.Empty(t, res.Warnings, name)
 	}
 }
+
+// sessionMonth writes January 2024 quotes for every hour from Friday the 5th to
+// Monday the 8th. Each regular bar opens at the close before it, so market orders
+// fill; with weekend, the weekly close also holds bars, at a price far away.
+func sessionMonth(t *testing.T, weekend bool) {
+	t.Helper()
+	var rows []oanda.Record
+	var prev *oanda.Record
+	n := 0
+	for at := utc(2024, 1, 5, 0); at.Before(utc(2024, 1, 9, 0)); at = at.Add(time.Hour) {
+		if !at.Before(utc(2024, 1, 5, 22)) && at.Before(utc(2024, 1, 7, 22)) {
+			if weekend {
+				rows = append(rows, quote(at, fmt.Sprintf("1.%02d000", 30+at.Hour()%7), 2))
+			}
+			continue
+		}
+		v := 110000 + wave[n%len(wave)]
+		n++
+		r := quote(at, fmt.Sprintf("%d.%05d", v/100000, v%100000), 2)
+		if prev != nil {
+			r.BidOpen, r.AskOpen = prev.BidClose, prev.AskClose
+			r.BidHigh, r.AskHigh = num.Max(r.BidHigh, prev.BidHigh), num.Max(r.AskHigh, prev.AskHigh)
+			r.BidLow, r.AskLow = num.Min(r.BidLow, prev.BidLow), num.Min(r.AskLow, prev.AskLow)
+		}
+		rows = append(rows, r)
+		prev = &rows[len(rows)-1]
+	}
+	putRaw(t, "EURUSD", 2024, time.January, rows...)
+	buildCanonical(t, janToMar("EURUSD"))
+}
+
+func TestRunBacktest_ExcludedBarsAffectNeitherWarmupNorSignalsNorFills(t *testing.T) {
+	type outcome struct {
+		summary, events, account string
+		session                  any
+		run                      RunSession
+	}
+	backtest := func(t *testing.T, weekend, asRecorded bool, from time.Time) outcome {
+		t.Helper()
+		storetest.Root(t)
+		sessionMonth(t, weekend)
+		req := backtestReq(t, "EURUSD")
+		req.From, req.AsRecorded = from, asRecorded
+		res, err := RunBacktest(context.Background(), nil, req)
+		require.NoError(t, err)
+		var out bytes.Buffer
+		require.NoError(t, res.Write(&out))
+		events, err := os.ReadFile(filepath.Join(res.Dir, results.EventsFile))
+		require.NoError(t, err)
+		account, err := os.ReadFile(filepath.Join(res.Dir, results.AccountFile))
+		require.NoError(t, err)
+		return outcome{summary: out.String(), events: string(events), account: string(account),
+			session: readRunDir(t, res.Dir).rec["session"], run: res.Session}
+	}
+	for _, tc := range []struct {
+		name             string
+		from             time.Time
+		excluded, warmup int
+	}{
+		{"the weekly close is in the range", utc(2024, 1, 5, 0), 48, 0},
+		{"the weekly close is in the warm-up", utc(2024, 1, 8, 0), 0, 48},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			without := backtest(t, false, false, tc.from)
+			with := backtest(t, true, false, tc.from)
+			recorded := backtest(t, true, true, tc.from)
+
+			require.NotEmpty(t, without.events, "the run trades")
+			assert.Equal(t, without.summary, with.summary)
+			assert.Equal(t, without.events, with.events)
+			assert.Equal(t, without.account, with.account)
+			assert.NotEqual(t, with.events, recorded.events, "as recorded, the weekend bars are traded on")
+
+			want := RunExcluded{Instrument: "EURUSD", ExcludedBars: &tc.excluded, WarmupExcludedBars: &tc.warmup}
+			recordedWant := RunExcluded{Instrument: "EURUSD", ExcludedBars: new(int), WarmupExcludedBars: new(int)}
+			wantJSON := map[string]any{"instrument": "EURUSD", "excluded_bars": float64(tc.excluded), "warmup_excluded_bars": float64(tc.warmup)}
+			// run.json identifies the months the range and the warm-up were read from.
+			row := with.session.(map[string]any)["instruments"].([]any)[0].(map[string]any)
+			for _, key := range []string{"inputs", "warmup_inputs"} {
+				inputs, _ := row[key].([]any)
+				require.Len(t, inputs, 1, key)
+				assert.NotEmpty(t, inputs[0].(map[string]any)["raw_fingerprint"], key)
+				delete(row, key)
+			}
+			for _, got := range []*RunExcluded{&with.run.Instruments[0], &recorded.run.Instruments[0]} {
+				require.Len(t, got.Inputs, 1)
+				require.Len(t, got.WarmupInputs, 1)
+				got.Inputs, got.WarmupInputs = nil, nil
+			}
+			assert.Equal(t, RunSession{Selection: SessionRegular, Instruments: []RunExcluded{want}}, with.run)
+			assert.Equal(t, map[string]any{"selection": "regular", "instruments": []any{wantJSON}}, with.session)
+			assert.Equal(t, RunSession{Selection: SessionAsRecorded, Instruments: []RunExcluded{recordedWant}}, recorded.run)
+		})
+	}
+}
+
+func TestRunBacktest_ARunThatLoadsNothingStillRecordsItsSelection(t *testing.T) {
+	storetest.Root(t)
+	req := backtestReq(t, "EURUSD")
+	req.AsRecorded = true
+
+	res, err := RunBacktest(context.Background(), nil, req)
+
+	require.ErrorIs(t, err, ErrNotLoadable)
+	assert.Equal(t, SessionAsRecorded, readRunDir(t, res.Dir).rec["session"].(map[string]any)["selection"])
+}
+
+func TestStatusAndAudit_ReadTheFilesAsRecorded(t *testing.T) {
+	storetest.Root(t)
+	sessionMonth(t, true)
+	req := LoadRequest{Source: SourceOANDA, Instruments: []string{"EURUSD"}, Interval: "h1", From: utc(2024, 1, 5, 0), To: utc(2024, 1, 9, 0)}
+
+	regular, err := LoadSeries(context.Background(), nil, req)
+	require.NoError(t, err)
+	status, err := Status(context.Background(), nil, req)
+	require.NoError(t, err)
+	audit, err := Audit(context.Background(), nil, AuditRequest{Source: req.Source, Instruments: req.Instruments,
+		Interval: req.Interval, From: req.From, To: req.To})
+	require.NoError(t, err)
+
+	assert.Len(t, regular[0].Series.Bars, 48)
+	assert.Equal(t, 48, regular[0].Excluded)
+	assert.Equal(t, 96, status.Instruments[0].Bars)
+	assert.Equal(t, 96, audit.Instruments[0].Bars)
+}
+
+func TestSessionSelection(t *testing.T) {
+	assert.Equal(t, "regular", SessionSelection(false))
+	assert.Equal(t, "as_recorded", SessionSelection(true))
+}
+
+func TestRunWarnings_AHoleBeforeTheFirstSelectedBarIsWarnedOnce(t *testing.T) {
+	// A hole on the reviewed list; its gap is bounded by a bar the session
+	// selection excluded, so it lies before the first bar of the series.
+	from, to := utc(2024, 1, 1, 0), utc(2024, 2, 1, 0)
+	first := utc(2024, 1, 8, 0)
+	gap := Gap{Kind: GapKnownHole, Start: utc(2024, 1, 7, 22), End: utc(2024, 1, 7, 23), Bars: 1}
+
+	ws, err := runWarnings(SourceOANDA, "h1", from, to, []SeriesResult{{Instrument: "EURUSD", FirstBar: first, LastBar: first, Gaps: []Gap{gap}}})
+
+	require.NoError(t, err)
+	assert.Empty(t, ws, "only the head of the range lists what is before the first bar")
+}
+
+func TestRunBacktest_CountsNotMeasuredAreAbsentAndAMeasuredZeroStays(t *testing.T) {
+	session := func(t *testing.T, req BacktestRequest) map[string]any {
+		t.Helper()
+		res, _ := RunBacktest(context.Background(), nil, req)
+		require.NotNil(t, res)
+		rows := readRunDir(t, res.Dir).rec["session"].(map[string]any)["instruments"].([]any)
+		require.Len(t, rows, 1)
+		row := rows[0].(map[string]any)
+		_, measured := row["excluded_bars"]
+		_, identified := row["inputs"]
+		assert.Equal(t, measured, identified, "the range's inputs come with its count")
+		delete(row, "inputs")
+		return row // any warmup_inputs left would fail the comparisons below
+	}
+	t.Run("the range does not load", func(t *testing.T) {
+		storetest.Root(t)
+
+		got := session(t, backtestReq(t, "EURUSD"))
+
+		assert.Equal(t, map[string]any{"instrument": "EURUSD"}, got)
+	})
+	t.Run("the range loads months but an unexplained gap fails it", func(t *testing.T) {
+		storetest.Root(t)
+		var rows []oanda.Record
+		for _, h := range []int{0, 1, 2, 3, 8, 9} { // 04:00 to 07:00 are missing
+			rows = append(rows, quote(utc(2024, time.January, 9, h), "1.10000", 2))
+		}
+		putRaw(t, "EURUSD", 2024, time.January, rows...)
+		buildCanonical(t, janToMar("EURUSD"))
+
+		got := session(t, backtestReq(t, "EURUSD"))
+
+		assert.Equal(t, map[string]any{"instrument": "EURUSD"}, got, "bars that were not served were not counted")
+	})
+	t.Run("the run stops before the warm-up", func(t *testing.T) {
+		storetest.Root(t)
+		month(t, "EURUSD", time.January, 110000, wave...)
+		buildCanonical(t, janToMar("EURUSD"))
+		req := backtestReq(t, "EURUSD")
+		req.From, req.To = utc(2024, 1, 6, 0), utc(2024, 1, 7, 0) // a Saturday with no bar
+
+		got := session(t, req)
+
+		assert.Equal(t, map[string]any{"instrument": "EURUSD", "excluded_bars": float64(0)}, got)
+	})
+	t.Run("a completed run with no warm-up month at all", func(t *testing.T) {
+		storetest.Root(t)
+		month(t, "EURUSD", time.February, 110000, wave...)
+		buildCanonical(t, janToMar("EURUSD"))
+		req := backtestReq(t, "EURUSD")
+		req.From, req.To = utc(2024, 2, 1, 0), utc(2024, 3, 1, 0)
+
+		got := session(t, req)
+
+		assert.Equal(t, map[string]any{"instrument": "EURUSD", "excluded_bars": float64(0)}, got)
+	})
+	t.Run("a completed run with an unusable warm-up", func(t *testing.T) {
+		storetest.Root(t)
+		bad := quote(utc(2024, 1, 2, 0), "1.10000", 2)
+		bad.Complete = false // a bad record: January is not used as a warm-up
+		putRaw(t, "EURUSD", 2024, time.January, bad)
+		month(t, "EURUSD", time.February, 110000, wave...)
+		buildCanonical(t, janToMar("EURUSD"))
+		req := backtestReq(t, "EURUSD")
+		req.From, req.To = utc(2024, 2, 1, 0), utc(2024, 3, 1, 0)
+
+		got := session(t, req)
+
+		assert.Equal(t, map[string]any{"instrument": "EURUSD", "excluded_bars": float64(0)}, got)
+	})
+}
