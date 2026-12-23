@@ -712,8 +712,10 @@ the choice and what it left out:
 ```
 
 `selection` is `regular` or `as_recorded`; `excluded_bars` counts the range and
-`warmup_excluded_bars` the month before it. `instruments` is absent when the bars never
-loaded. A strategy client's run always takes the regular session.
+`warmup_excluded_bars` the month before it. A count is absent, not zero, when it was not
+measured: the range did not load, or the warm-up was never read (the run stopped first) or
+could not be (missing, stale or bad months). `instruments` is absent when no load was
+attempted. A strategy client's run always takes the regular session.
 
 ## trader backtest
 

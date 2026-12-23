@@ -101,23 +101,39 @@ type RunSession struct {
 }
 
 // RunExcluded is what the regular-session selection left out of one instrument.
+// A count that was not measured is absent, never zero.
 type RunExcluded struct {
 	Instrument string `json:"instrument"`
-	// ExcludedBars are of the run's range and WarmupExcludedBars of the month
-	// before it (warmupBars).
-	ExcludedBars       int `json:"excluded_bars"`
-	WarmupExcludedBars int `json:"warmup_excluded_bars"`
+	// ExcludedBars are of the run's range, absent when it did not load.
+	// WarmupExcludedBars are of the month before it (warmupBars), absent when the
+	// warm-up was never read or could not be.
+	ExcludedBars       *int `json:"excluded_bars,omitempty"`
+	WarmupExcludedBars *int `json:"warmup_excluded_bars,omitempty"`
 }
 
 // runSession is the RunSession of the loaded series; warm is each instrument's
-// excluded warm-up bars, nil before the warm-up loaded.
-func runSession(asRecorded bool, loaded []SeriesResult, warm map[string]int) RunSession {
+// warm-up load, nil before the warm-up loaded.
+func runSession(asRecorded bool, loaded []SeriesResult, warm map[string]SeriesResult) RunSession {
 	s := RunSession{Selection: SessionSelection(asRecorded)}
 	for _, r := range loaded {
-		s.Instruments = append(s.Instruments, RunExcluded{Instrument: r.Instrument, ExcludedBars: r.Excluded,
-			WarmupExcludedBars: warm[r.Instrument]})
+		e := RunExcluded{Instrument: r.Instrument}
+		if measured(r) {
+			e.ExcludedBars = &r.Excluded
+		}
+		if w, ok := warm[r.Instrument]; ok && measured(w) {
+			e.WarmupExcludedBars = &w.Excluded
+		}
+		s.Instruments = append(s.Instruments, e)
 	}
 	return s
+}
+
+// measured reports whether a load succeeded and read at least one month, so what
+// it says was left out was looked for.
+func measured(r SeriesResult) bool {
+	return r.Err == nil && slices.ContainsFunc(r.Months, func(m MonthStatus) bool {
+		return m.State == MonthLoaded || m.State == MonthBad
+	})
 }
 
 // RunWarning is something a run's reader should know that did not stop it: a run
@@ -447,11 +463,11 @@ func runBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest, sou
 	if betweenLoads != nil {
 		betweenLoads()
 	}
-	warm, excluded, err := warmupBars(ctx, log, req, source, results)
+	warm, warmLoads, err := warmupBars(ctx, log, req, source, results)
 	if err != nil {
 		return nil, data, warnings, fmt.Errorf("backtest %s: %w", what, err)
 	}
-	*session = runSession(req.AsRecorded, results, excluded)
+	*session = runSession(req.AsRecorded, results, warmLoads)
 	withWarmup(data, warm)
 	series := make([]marketdata.Series, 0, len(results))
 	for _, r := range results {
@@ -518,8 +534,9 @@ const warmupLookback = 1 // months
 // fingerprint included); otherwise the run fails with ErrDataChanged, since its
 // warm-up would be of data run.json does not name and could not be replayed.
 // Only that and cancellation are errors. The warm-up takes the run's session
-// selection; the second map counts, per instrument, the bars it left out.
-func warmupBars(ctx context.Context, log *slog.Logger, req BacktestRequest, source string, loaded []SeriesResult) (map[string][]marketdata.Bar, map[string]int, error) {
+// selection; the second map is each instrument's warm-up load, for those that
+// loaded.
+func warmupBars(ctx context.Context, log *slog.Logger, req BacktestRequest, source string, loaded []SeriesResult) (map[string][]marketdata.Bar, map[string]SeriesResult, error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
@@ -537,7 +554,7 @@ func warmupBars(ctx context.Context, log *slog.Logger, req BacktestRequest, sour
 		ranged[r.Instrument] = r.Data
 	}
 	warm := make(map[string][]marketdata.Bar, len(results))
-	excluded := make(map[string]int, len(results))
+	loads := make(map[string]SeriesResult, len(results))
 	for _, r := range results {
 		if r.Err != nil {
 			log.Warn("no warm-up: the months before the range cannot be loaded", "symbol", r.Instrument, "error", r.Err)
@@ -547,8 +564,8 @@ func warmupBars(ctx context.Context, log *slog.Logger, req BacktestRequest, sour
 			return nil, nil, fmt.Errorf("%w: %s warm-up is %s, the range %s", ErrDataChanged, r.Instrument,
 				describeData(seriesData(r.Data)), describeData(seriesData(ranged[r.Instrument])))
 		}
-		warm[r.Instrument], excluded[r.Instrument] = r.Series.Bars, r.Excluded
+		warm[r.Instrument], loads[r.Instrument] = r.Series.Bars, r
 		log.Info("warm-up bars", "symbol", r.Instrument, "bars", len(r.Series.Bars))
 	}
-	return warm, excluded, nil
+	return warm, loads, nil
 }

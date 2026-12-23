@@ -1413,11 +1413,12 @@ func TestRunBacktest_ExcludedBarsAffectNeitherWarmupNorSignalsNorFills(t *testin
 			assert.Equal(t, without.account, with.account)
 			assert.NotEqual(t, with.events, recorded.events, "as recorded, the weekend bars are traded on")
 
-			assert.Equal(t, RunSession{Selection: SessionRegular, Instruments: []RunExcluded{
-				{Instrument: "EURUSD", ExcludedBars: tc.excluded, WarmupExcludedBars: tc.warmup}}}, with.run)
-			assert.Equal(t, map[string]any{"selection": "regular", "instruments": []any{map[string]any{
-				"instrument": "EURUSD", "excluded_bars": float64(tc.excluded), "warmup_excluded_bars": float64(tc.warmup)}}}, with.session)
-			assert.Equal(t, RunSession{Selection: SessionAsRecorded, Instruments: []RunExcluded{{Instrument: "EURUSD"}}}, recorded.run)
+			want := RunExcluded{Instrument: "EURUSD", ExcludedBars: &tc.excluded, WarmupExcludedBars: &tc.warmup}
+			recordedWant := RunExcluded{Instrument: "EURUSD", ExcludedBars: new(int), WarmupExcludedBars: new(int)}
+			wantJSON := map[string]any{"instrument": "EURUSD", "excluded_bars": float64(tc.excluded), "warmup_excluded_bars": float64(tc.warmup)}
+			assert.Equal(t, RunSession{Selection: SessionRegular, Instruments: []RunExcluded{want}}, with.run)
+			assert.Equal(t, map[string]any{"selection": "regular", "instruments": []any{wantJSON}}, with.session)
+			assert.Equal(t, RunSession{Selection: SessionAsRecorded, Instruments: []RunExcluded{recordedWant}}, recorded.run)
 		})
 	}
 }
@@ -1468,4 +1469,58 @@ func TestRunWarnings_AHoleBeforeTheFirstSelectedBarIsWarnedOnce(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Empty(t, ws, "only the head of the range lists what is before the first bar")
+}
+
+func TestRunBacktest_CountsNotMeasuredAreAbsentAndAMeasuredZeroStays(t *testing.T) {
+	session := func(t *testing.T, req BacktestRequest) map[string]any {
+		t.Helper()
+		res, _ := RunBacktest(context.Background(), nil, req)
+		require.NotNil(t, res)
+		rows := readRunDir(t, res.Dir).rec["session"].(map[string]any)["instruments"].([]any)
+		require.Len(t, rows, 1)
+		return rows[0].(map[string]any)
+	}
+	t.Run("the range does not load", func(t *testing.T) {
+		storetest.Root(t)
+
+		got := session(t, backtestReq(t, "EURUSD"))
+
+		assert.Equal(t, map[string]any{"instrument": "EURUSD"}, got)
+	})
+	t.Run("the run stops before the warm-up", func(t *testing.T) {
+		storetest.Root(t)
+		month(t, "EURUSD", time.January, 110000, wave...)
+		buildCanonical(t, janToMar("EURUSD"))
+		req := backtestReq(t, "EURUSD")
+		req.From, req.To = utc(2024, 1, 6, 0), utc(2024, 1, 7, 0) // a Saturday with no bar
+
+		got := session(t, req)
+
+		assert.Equal(t, map[string]any{"instrument": "EURUSD", "excluded_bars": float64(0)}, got)
+	})
+	t.Run("a completed run with no warm-up month at all", func(t *testing.T) {
+		storetest.Root(t)
+		month(t, "EURUSD", time.February, 110000, wave...)
+		buildCanonical(t, janToMar("EURUSD"))
+		req := backtestReq(t, "EURUSD")
+		req.From, req.To = utc(2024, 2, 1, 0), utc(2024, 3, 1, 0)
+
+		got := session(t, req)
+
+		assert.Equal(t, map[string]any{"instrument": "EURUSD", "excluded_bars": float64(0)}, got)
+	})
+	t.Run("a completed run with an unusable warm-up", func(t *testing.T) {
+		storetest.Root(t)
+		bad := quote(utc(2024, 1, 2, 0), "1.10000", 2)
+		bad.Complete = false // a bad record: January is not used as a warm-up
+		putRaw(t, "EURUSD", 2024, time.January, bad)
+		month(t, "EURUSD", time.February, 110000, wave...)
+		buildCanonical(t, janToMar("EURUSD"))
+		req := backtestReq(t, "EURUSD")
+		req.From, req.To = utc(2024, 2, 1, 0), utc(2024, 3, 1, 0)
+
+		got := session(t, req)
+
+		assert.Equal(t, map[string]any{"instrument": "EURUSD", "excluded_bars": float64(0)}, got)
+	})
 }
