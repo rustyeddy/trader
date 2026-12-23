@@ -1568,71 +1568,105 @@ separate decision.
 ## Suspect observations
 
 A *suspect observation* is an OANDA bar in the regular session whose prices rest on
-little evidence. It is a heuristic for review, not proof of a bad price: Trader
-keeps the bar as served, changes nothing, and a flag never changes a verdict, a
-coverage state or an exit code. The rule is one function
-(`marketdata/service.Suspects`, ADR-090 section 12), judged on the bars the audit
-already loaded, and `trader data audit` shows the result. There is no option: a bar
-is flagged for any of three reasons, and the limit of few quotes is fixed at 3.
+little evidence. It is a heuristic for review, not proof of a bad price: Trader keeps
+the bar as served, changes nothing, and a flag never changes a verdict, a coverage
+state or an exit code. The rule is one function (`marketdata/service.Suspects`,
+ADR-090 section 12), run on the bars the audit already loaded, and `trader data
+audit` shows the result. There is no option: the limit of few quotes is fixed at 3.
 
-| Reason | In the output | What it means |
+A bar is flagged for any of three reasons, and for every one that applies:
+
+| Reason | In the text | What it means |
 |---|---|---|
-| `few_quotes` | `few quotes` | the bar has at most 3 quotes (OANDA's own activity count, `Bar.Volume`) |
-| `flat_bid_ask` | `flat bid and ask` | both the bid and the ask have open, high, low and close equal |
-| `repeated_bid_ask` | `same bid and ask as the previous bar` | the bid and ask OHLC equal the previous regular-session bar's |
+| `few_quotes` | `few quotes` | at most 3 quotes (OANDA's activity count, `Bar.Volume`) |
+| `flat_bid_ask` | `flat bid and ask` | bid and ask each have open, high, low and close equal |
+| `repeated_bid_ask` | `same bid and ask as the previous bar` | see below |
 
-Each flagged bar also has a context, because quiet markets make the same bars: `regular`
-(the ordinary hours, listed first), `week_open` and `week_close` (the first and last
-hours of the trading week, `[week open]`, `[week close]`) and `year_end` (the
-Christmas and New Year window, `[year-end window]`). Only `regular` flags are
-unexpected in a liquid pair; the others are listed last because the market is often
-thin there. Bars of the weekly close are not judged.
+A repeat needs the bar exactly one interval earlier, with a bid and an ask in both
+bars, and the same bid and ask open, high, low and close. It is never compared across
+a missing bar or the weekly close, so the first bar after a gap is not a repeat.
+
+Each flag also has a context, because quiet markets make the same bars. `regular` is
+every other hour and is listed first. `week_open` and `week_close` are the scheduled
+h1 hours (Sunday 17:00 and Friday 16:00 New York time; d1 has no week edges, so d1
+shows none), and `year_end` is the Christmas and New Year window. These last three
+are listed after the regular ones. A first stored bar of the week that opens at a
+different hour, such as 23:00 UTC after a hole, is `regular`.
 
 ```
-$ trader data audit --instrument GBPUSD --interval h1 --from 2005-01-01 --to 2026-12-24 --allow-missing
-...
-  suspect observations: 15 of 136785 bars flagged (regular 2, week edge 0, year end 13); few quotes 14, flat bid and ask 10, repeated bid and ask 1
+$ trader data audit --instrument GBPUSD --interval h1 --from 2005-01-01 \
+      --to 2026-12-24 --allow-missing
+GBPUSD
+  ...
+  coverage state: incomplete, 10 unexplained bars, 13 known hole bars
+  coverage: first bar 2005-01-02T19:00:00Z, last bar 2026-12-23T09:00:00Z
+  missing tail: 10 expected bars, last bar 2026-12-23T09:00:00Z
+  warning: spread narrowed from 2026-12-06T23:00:00Z: median 0.000145 to 1.54e-05 ...
+  suspect observations: 15 of 136785 checked bars flagged (regular 2, week edge 0, year end 13); few quotes 14, flat bid and ask 10, repeated bid and ask 1
     2019-10-20T23:00:00Z  1 quote  few quotes, flat bid and ask
     2019-10-21T00:00:00Z  2 quotes  few quotes, flat bid and ask, same bid and ask as the previous bar
     2005-12-26T14:00:00Z  2 quotes  few quotes  [year-end window]
     ...
-    and 5 more not shown (--format json lists the first 100)
+    and 5 more not shown (--format json lists up to 100)
   OK: 139199 bars
-total: ...
-suspect observations: 15 of 136785 bars flagged in 1 instrument (regular 2, week edge 0, year end 13)
+total: months 264 (loaded 264, ...)
+suspect observations: 15 of 136785 checked bars flagged in 1 instrument (regular 2, week edge 0, year end 13)
 note: suspect observations are heuristics for review, not proof of a bad price; they change no bar, verdict or exit code
 audit: OK
 ```
 
-For one instrument the text lists at most 10 bars, regular first. For several it gives
-one line per instrument with the counts and no bars, and a total line (over all 26
-pairs at h1, 2005 to 2026-12-23: `suspect observations: 560 of 3556052 bars flagged in 26
-instruments (regular 175, week edge 86, year end 299)`; at d1, 20 of 148387). A
-clean instrument with every month loaded has no line of its own. In `--format json` an
-instrument's `suspect_observations` has `few_quotes_max`, `checked`, `flagged`,
-`unjudged`, `by_reason`, `by_context`, `observations` (up to 100, each with `time`,
-`quotes`, `reasons` and `context`), `omitted` (flagged bars not listed) and
-`partial_months`; the summary's `suspect_observations` adds the instruments up and
-counts `instruments_judged` and `instruments_not_judged`. The counts are always exact.
+`--allow-missing` is why this passes although the coverage state is `incomplete`: the
+ten bars after the last one are not yet there. The suspect counts say nothing of that.
 
-What is not judged is said, never shown as zero:
+For one instrument the text lists at most 10 bars, regular ones first. For several it
+gives one line per instrument that has something to show, with counts and no bars, and
+a total. Over all 26 pairs from 2005 to 2026-12-23 the h1 total is:
 
-- A series of trade prices (`--source stooq` or `alpaca`) has no quotes: the report says
+```
+suspect observations: 560 of 3556052 checked bars flagged in 26 instruments (regular 175, week edge 86, year end 299); audit one instrument to list its bars
+```
+
+and at d1 `20 of 148387 checked bars` (regular 2, week edge 0, year end 18). A
+clean instrument has no line of its own; the total counts it.
+
+In `--format json` an instrument's `suspect_observations` has `few_quotes_max`,
+`checked`, `flagged`, `unjudged`, `by_reason`, `by_context`, `observations` (up to
+100, each with `time`, `quotes`, `reasons` and `context`), `omitted` (flagged bars not
+listed) and `partial_months`. The summary's `suspect_observations` adds the
+instruments up, with `instruments_judged` (the check ran on the loaded bars, which
+may be none) and `instruments_not_judged`. The counts are always exact.
+
+**What the counts cover.** `checked` is the number of regular-session bars that were
+loaded in the range and judged, not the number the range should have: a range of a
+weekend, or a loaded month with no bar in the range, has none, and the text then says
+`no regular-session bars checked` instead of `0 of 0`, so that it never reads as clean.
+`partial_months` counts only the canonical months you allowed to be bad
+(`--allow-bad`, only their good bars were judged) or missing (`--allow-missing`). Zero
+does not say that the range is covered: gaps inside the series, a missing tail, known
+holes and time before the first data are not in it. Read the coverage state and the
+gaps for those. `unjudged` counts bars with a bid or an ask missing, whose prices could
+not be judged; the text says so even when nothing is flagged.
+
+**What is not judged** is said, never shown as zero:
+
+- A trade-price source (`--source stooq`, `alpaca` or `composite`) has no quotes:
   `note: suspect observations not judged: ...` (JSON `suspect_skipped`, and no
   `suspect_observations`).
-- An instrument whose series did not load (a stale month, or a bad or missing one you
-  did not allow) is `suspect observations: not judged: the series was not loaded`, and
-  so is one whose check failed (for example a trade-price file stored under an OANDA
-  instrument). Its other findings and the other instruments are kept.
-- With `--allow-bad` or `--allow-missing`, the bars that did load are judged and the
-  line says `N months not loaded in full, so not all judged` (`partial_months`): a clean
-  result then covers only part of the range.
-- `unjudged` counts bars with no bid or no ask, whose prices cannot be judged; the line
-  says `N bars with no bid or ask, their prices not judged`, even when nothing is flagged.
+- `not judged: the series was not loaded`: a stale month, or a bad or missing one
+  you did not allow, so there are no bars. Its other findings are kept.
+- `not judged: the loaded data has trade prices`: an OANDA instrument whose files are
+  trade-price files, for example a Stooq partition stored under an OANDA name.
+- `not judged: the check failed: ...`: the check refused its input (a bar in the
+  judged hours with a trade price, unsorted bars); a different case from the two
+  above.
 
-What to do with a flag: look at the bar and its neighbours in the canonical or raw file. A `regular` bar with one quote and a flat price in a major pair is worth a
-look; the same in the week-open hour or between Christmas and New Year usually is a
-quiet market. `repeated_bid_ask` is the weakest reason. What a flag cannot tell: that
-the price is wrong (nothing here compares with another feed), that a bar with more than
-3 quotes and ordinary prices is right, or why the market was quiet. The counts above are measured on the archive, and the rule does not run in a backtest, in REST or
-in the manifest.
+Each of these leaves the other instruments judged, and none changes the verdict.
+
+**What to do with a flag.** Look at the bar and its neighbours in the canonical or raw
+file. What was measured on the archive (ADR-090 section 12): few-quote `regular` bars
+concentrate at the 17:00 New York rollover; some year-end and week-open flags had
+active ticks in an outside reference, so a flag there is not always a quiet market;
+`repeated_bid_ask` is the weakest reason. What a flag cannot tell: that the price is
+wrong (nothing is compared with another feed), that a bar with more than 3 quotes is
+right, or why the market was quiet. The rule does not run in a backtest, in REST or in
+the manifest.

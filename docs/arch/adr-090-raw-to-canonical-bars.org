@@ -374,8 +374,9 @@ those make a file unreadable as canonical-v2). =--allow-bad= and =--allow-missin
 mean what they do for =status=; =--sample= limits only the raw cross-check. The
 report is machine-readable (=--format json=, one object, also when the audit fails)
 or text, and the command exits non-zero when the data is not sound. For an OANDA
-series it also lists suspect observations (section 12), a heuristic that never changes the
-verdict or the exit code. A month that
+series it also reports suspect observations (section 12), a heuristic that never changes the
+verdict or the exit code: the text lists bars for one instrument and summarizes for several;
+the JSON lists up to 100 per instrument. A month that
 has a canonical file and no raw partition is /unverifiable/ and fails the audit
 (owner review of #673): the audit does not certify what it cannot check, even though
 =verify= reports a missing raw only as information; a month with neither file is the
@@ -875,16 +876,23 @@ outside feed can show a disagreement, not which side is right, and none is requi
 | Run warning in a backtest, REST, manifest, stored flags     | not proposed                |
 | External comparison                                         | left out                    |
 
-*In the audit.* =service.Audit= runs =Suspects= on the bars it loaded (no second load) for an OANDA
-quote series that is not the manifest's observed-only audit; a trade-price source says
-"not judged". A series that did not load, or whose check fails, is "not judged" with the
-reason, and its other findings and the other instruments are kept; months not loaded in full
-(=--allow-bad=, =--allow-missing=) are counted next to the report, as are bars with no bid or
-ask. The text lists at most 10 bars for one instrument and counts for several; JSON lists
-at most 100 per instrument with =omitted=, counts exact, additive fields only
-(=suspect_observations=, =suspect_not_judged=, =suspect_skipped=). Measured on 2026-12-23 (=/srv/data=,
-2005 to 2026-12-23): h1 560 of 3,556,052 and d1 20 of 148,387, as in the scan above; the audit
-takes about the same time as before (h1 about 20 s, d1 about 2 s, 26 pairs).
+*In the audit.* =service.Audit= runs =Suspects= on the bars it loaded (no second load) for an
+OANDA quote series, and not in the manifest's observed-only audit. A trade-price source
+(stooq, alpaca, composite) is "not judged" for the report; an instrument whose series did
+not load, whose loaded data has trade prices (=SeriesResult.Data= is set, whatever its bars or
+range), or whose check fails is "not judged" with that reason, and its other findings and
+the other instruments are kept. The guard against a trade price in a judged bar stays in
+=Suspects=. =instruments_judged= means that the check ran on the loaded bars, which may be
+none; with none checked the text says "no regular-session bars checked", never "0 of 0", and
+its counts are of the checked bars, not of the requested range. =partial_months= counts the
+canonical months allowed to be bad or missing (=--allow-bad=, =--allow-missing=), nothing
+else: zero does not say that gaps, a missing tail, known holes or time before the first data
+are absent, which the coverage state says. Bars with a bid or ask missing are counted as
+=unjudged=. The text lists at most 10 bars for one instrument and counts for several; the JSON
+lists up to 100 per instrument with =omitted=, counts exact, additive fields only
+(=suspect_observations=, =suspect_not_judged=, =suspect_skipped=). Measured on 2026-12-23
+(=/srv/data=, 2005 to 2026-12-23): h1 560 of 3,556,052 and d1 20 of 148,387, as in the scan
+above; the audit takes about as long as before (h1 about 20 s, d1 about 2 s, 26 pairs).
 
 * Deferred
 
