@@ -94,6 +94,10 @@ type BarsCoverage struct {
 	// equals the page's From, so a saved page can show whether it is the whole
 	// range or the tail of a longer read.
 	From time.Time
+	// Qualification is the coverage state of the same window (#840). Complete is
+	// kept as it was and is a different claim: it is true with known holes, and it
+	// does not judge the bars expected before the first observed one.
+	Qualification marketdata.Qualification
 	// Complete is true when no month is bad, missing or stale, no gap is
 	// unexplained and no expected bar is missing after the last observed one, over the range from the start of the page (the gap just before
 	// the page's first bar included) to the end of the range: the first page
@@ -248,11 +252,14 @@ func ReadBars(ctx context.Context, log *slog.Logger, req BarsRequest) (BarsPage,
 	case !req.After.IsZero():
 		lo = req.After.UTC().Add(time.Nanosecond)
 	}
+	qualification := mdservice.Qualify(mdservice.QualifyRequest{Source: source, Instrument: req.Instrument, Interval: req.Interval,
+		From: start, To: to, AsOf: tailReq.AsOf}, got)
 	// A gap after the last selected bar is bounded only by a bar the session
 	// selection excluded. Nothing selected follows it, so it is the tail's to
 	// report (above), and listing it here would report the same bars twice.
 	got.Gaps = slices.DeleteFunc(got.Gaps, func(g Gap) bool { return g.Start.After(got.LastBar) })
 	page.Coverage = coverageOf(got, lo, end)
+	page.Coverage.Qualification = qualification
 	if tail != nil {
 		page.Coverage.Complete = false
 		page.Coverage.Summary.TailMissingBars = tail.Bars

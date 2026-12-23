@@ -200,6 +200,81 @@ selection existed is also a `400 invalid_cursor`: restart the query without a cu
 With `partial=false` an incomplete range is refused (`422 incomplete`, below) instead of
 served, with the same `coverage` in the error.
 
+## Coverage state
+
+`coverage.qualification` says how qualified the data of a selection is. `trader data audit`
+(per instrument), the [corpus manifest](#corpus-manifest) (per dataset), this endpoint and
+`barclient` report the same object, computed by one rule:
+
+```json
+"qualification": {"state": "incomplete", "invalid_months": 0, "unexplained_bars": 3,
+                  "unknown_months": 0, "known_hole_bars": 22}
+```
+
+| `state` | Meaning |
+|---|---|
+| `invalid` | data fails validity requirements: a month with bad records or an unreadable file, months that are not one series, or (audit and manifest) a month that disagrees with its raw |
+| `incomplete` | expected bars are missing and nothing explains them |
+| `unknown` | the evidence is insufficient: no data held for the selection, a month whose file is from another build, a date the calendar does not cover, or (audit and manifest) a month with no raw to check it against |
+| `qualified` | the only expected bars missing are on the reviewed list of known provider holes |
+| `complete` | every expected bar of the selection is present |
+
+**Precedence** is the order of the table: when several apply, the first one is the state.
+The counts keep the rest, so the example above is `incomplete` although it also has known
+holes. A proven defect is stated even when part of the selection cannot be judged, and
+what cannot be judged prevents `qualified` and `complete`.
+
+- **Selection.** The bars opening in `[from, to)` that the market calendar expects and
+  that are available now. On this endpoint the state describes the same window as
+  `complete`: the first page the whole range, a later page what remains. As for
+  `complete`, `as_of` limits what is expected before the first and after the last observed
+  bar; gaps between observed bars are counted whatever `as_of`.
+- **Not missing.** Weekends, year-end holiday closures and exchange holidays are scheduled
+  closures; bars the [regular session](#regular-session) leaves out are a policy exclusion.
+  Neither changes the state. They stay visible as `closure` gaps and
+  `summary.excluded_bars`.
+- **Counts.** `invalid_months` and `unknown_months` count UTC months. `unexplained_bars`
+  and `known_hole_bars` count bars before the first observed bar, between bars and after
+  the last. No bar is judged missing inside a month of another build.
+- **Month granularity.** A month with bad records makes any selection that touches it
+  `invalid`, even one that does not include the bad record's time.
+- **Evidence.** This endpoint and `barclient` judge the canonical files. `trader data
+  audit` and the manifest also cross-check OANDA months against raw, so they can report
+  `invalid` or `unknown` where this endpoint reports otherwise. `audit --sample N` checks
+  only N months against raw.
+- **Freshness and warnings are separate.** How recent a series is (`freshness`) and quality
+  warnings such as `spread_shifts` never change the state.
+- **Manifest.** A dataset's state covers the data held, from its first observed bar to its
+  last; how far it reaches is `freshness`. A dataset with no readable data is `unknown`.
+- `--allow-bad` and `--allow-missing` decide whether an audit passes, not what the state is.
+
+Examples, for `EURUSD` `h1` over one Tuesday:
+
+| What is held | `state` | `complete` |
+|---|---|---|
+| every hour | `complete` | `true` |
+| every hour but 10:00 | `incomplete` | `false` |
+| every hour from 02:00 on, asked from 00:00 | `incomplete` | `true` |
+| nothing for the month | `unknown` | (`404 no_data`) |
+| a forming candle at 10:00, kept as a bad record | `invalid` | `false` |
+
+### Migrating from `complete`
+
+`coverage.complete` and `partial=false` are unchanged, and so is `audit`'s `ok`. The new
+object is added beside them; `manifest_version` stays `1`. `complete: true` is not the
+same claim as `state: "complete"`:
+
+- known provider holes are `complete: true` and `qualified`;
+- bars missing before the first observed bar do not affect `complete`, and are
+  `incomplete`.
+
+A consumer that needs every expected bar should test `state == "complete"`. One that
+accepted `complete: true` and wants the same tolerance for known holes should accept
+`complete` and `qualified`, and decide what to do with data that now reads as
+`incomplete` because its range starts before the data does. Treat a response with no
+`qualification` (an older server, or a saved export) as `unknown`; do not derive it from
+`complete`.
+
 ## Look-ahead
 
 `from` and `to` select by **opening** time, so the last bar of a range can open before
@@ -223,6 +298,8 @@ the same data root and time. It reads only, and fetches nothing from a provider.
     {
       "source": "alpaca", "feed": "sip", "instrument": "SPY", "interval": "d1",
       "state": "behind",
+      "qualification": {"state": "complete", "invalid_months": 0, "unexplained_bars": 0,
+                        "unknown_months": 0, "known_hole_bars": 0},
       "data": {"price_basis": "trade", "currency": "USD", "volume_unit": "shares",
                "adjustment": "total-return", "adjustment_evidence": "documented",
                "availability_policy": "us-equity-overnight-v1", "calendar": "us-equity-calendar-v3",
@@ -260,6 +337,8 @@ the same data root and time. It reads only, and fetches nothing from a provider.
   series (`closure`, `known_hole`, `unexplained`; weekends are not gaps), as `trader
   data status` and `audit` report them over the dataset's canonical months. Absent for a
   dataset with only raw files.
+- **`qualification`** is the [coverage state](#coverage-state) of the data held. It is on
+  every dataset; one with only raw files is `unknown`.
 - **`freshness`** is the last bar against the latest bar the market's calendar and the
   dataset's availability policy expect to be available at `as_of`: `current`,
   `behind` or `unknown` (no bar, or the latest expected bar cannot be told). A weekend,
@@ -455,6 +534,11 @@ res, err := c.Bars(ctx, barclient.Request{Instrument: "EURUSD", Interval: "h1", 
   incomplete, and also for a 422 `incomplete` refusal, however large its coverage block:
   the client reads only the leading `error.code` and never decodes the rest.
   `Result.Coverage` and `Result.Data` are set only for a one-page result.
+- `Result.Qualification` is the [coverage state](#coverage-state) of the range: the first
+  page's, unless a later page's state takes precedence. `Page.Qualification` has each
+  page's. A server or saved export that reports none gives `unknown`; a state the client
+  does not know is `ErrMismatch`. `Strict` still tests `complete`: to require every
+  expected bar, check `Result.Qualification.State == marketdata.CoverageComplete`.
 - A 404 `no_data` is `ErrNoData`, distinct from `ErrIncomplete` and from any other 404
   (such as an unknown endpoint), which carry only the status and code.
 - `Result.Version` and `Result.Fingerprint` are the server's `data.version` and

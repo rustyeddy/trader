@@ -854,7 +854,8 @@ func TestEndToEnd_ASavedPageShowsWhetherItIsTheWholeRange(t *testing.T) {
 // The wire format of a real handler response, frozen from the response before
 // coverage.from existed (generated on main at d827f48, independently of this
 // change). The only differences are coverage.from and, since #842, session,
-// coverage.summary.excluded_bars and coverage.inputs.
+// coverage.summary.excluded_bars and coverage.inputs, and since #840,
+// coverage.qualification.
 const goldenBarsResponse = `{"source":"oanda","instrument":"EURUSD","interval":"h1","from":"2024-01-09T00:00:00Z","to":"2024-01-09T03:00:00Z","as_of":"2024-01-09T04:00:00Z","bars":[` +
 	`{"time":"2024-01-09T00:00:00Z","available_at":"2024-01-09T01:00:00Z","volume":100,"bid":{"open":"1.10000","high":"1.10100","low":"1.09900","close":"1.10050"},"ask":{"open":"1.10010","high":"1.10110","low":"1.09910","close":"1.10060"},"mid":{"open":"1.10005","high":"1.10105","low":"1.09905","close":"1.10055"}},` +
 	`{"time":"2024-01-09T01:00:00Z","available_at":"2024-01-09T02:00:00Z","volume":100,"bid":{"open":"1.10000","high":"1.10100","low":"1.09900","close":"1.10050"},"ask":{"open":"1.10010","high":"1.10110","low":"1.09910","close":"1.10060"},"mid":{"open":"1.10005","high":"1.10105","low":"1.09905","close":"1.10055"}},` +
@@ -884,6 +885,9 @@ func TestEndToEnd_TheWireFormatIsTheOldOnePlusTheNewFields(t *testing.T) {
 		assert.NotEmpty(t, in[k], k)
 	}
 	delete(coverage, "inputs") // its fingerprint is the fixture's, checked above
+	assert.Equal(t, map[string]any{"state": "complete", "invalid_months": 0.0, "unexplained_bars": 0.0,
+		"unknown_months": 0.0, "known_hole_bars": 0.0}, coverage["qualification"]) // added by #840
+	delete(coverage, "qualification")
 	rest, err := json.Marshal(body)
 	require.NoError(t, err)
 	assert.JSONEq(t, goldenBarsResponse, string(rest))
@@ -1051,4 +1055,33 @@ func TestEndToEnd_TheSessionSelectionAndAsOfThroughTheSDK(t *testing.T) {
 			assert.Contains(t, string(res.Coverage), `"raw_fingerprint":"sha256:`)
 		})
 	}
+}
+
+// The REST response and the SDK carry the coverage state the service computed,
+// beside the unchanged complete, and it is the audit's and the manifest's for the
+// same selection (#840).
+func TestEndToEnd_TheCoverageStateAgreesThroughRESTAndTheSDK(t *testing.T) {
+	storetest.Root(t)
+	writeRaw(t, rawRec(utc(2024, 1, 9, 0)), rawRec(utc(2024, 1, 9, 2)))
+	srv := httptest.NewServer(realHandler())
+	defer srv.Close()
+	client := barclient.Client{BaseURL: srv.URL}
+	want := marketdata.Qualification{State: marketdata.CoverageIncomplete, UnexplainedBars: 1}
+
+	got, err := client.Bars(context.Background(), barclient.Request{Instrument: "EURUSD", Interval: "h1", From: utc(2024, 1, 9, 0), To: utc(2024, 1, 9, 3)})
+	require.NoError(t, err)
+	audit, err := service.Audit(context.Background(), nil, service.AuditRequest{Instruments: []string{"EURUSD"}, Interval: "h1",
+		From: utc(2024, 1, 9, 0), To: utc(2024, 1, 9, 3)})
+	require.ErrorIs(t, err, service.ErrAuditFailed)
+	rec := get(t, NewHandler(Config{Manifest: func(ctx context.Context) (service.Manifest, error) {
+		return service.BuildManifest(ctx, nil, utc(2024, 1, 10, 12))
+	}}), ManifestPath)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	manifest := decode[service.Manifest](t, rec)
+
+	assert.Equal(t, want, got.Qualification, "SDK")
+	assert.Equal(t, want, audit.Instruments[0].Qualification, "audit")
+	require.Len(t, manifest.Datasets, 1)
+	assert.Equal(t, want, manifest.Datasets[0].Qualification, "manifest")
+	assert.False(t, got.Complete)
 }

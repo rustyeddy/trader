@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/rustyeddy/trader/marketdata"
 	mdservice "github.com/rustyeddy/trader/marketdata/service"
 )
 
@@ -62,6 +63,10 @@ type ManifestDataset struct {
 	// series its composition. Absent for quote data (OANDA), whose files record
 	// none of these, and for a dataset with no canonical bar.
 	Data *SeriesData `json:"data,omitempty"`
+	// Qualification is the coverage state of the data held, from its first observed
+	// bar to its last (#840); how far it reaches is Freshness. It is unknown for a
+	// dataset that holds no readable data or could not be audited.
+	Qualification marketdata.Qualification `json:"qualification"`
 	// Coverage is what the canonical bars cover; absent when there are none.
 	Coverage  *ManifestCoverage `json:"coverage,omitempty"`
 	Freshness Freshness         `json:"freshness"`
@@ -227,6 +232,7 @@ func buildManifest(ctx context.Context, log *slog.Logger, now time.Time, audit a
 					d.Validation = &ManifestValidation{}
 				}
 				d.Validation.OK = false
+				d.Qualification = unknownCoverage()
 				d.Validation.LoadError = fmt.Sprintf("the last refresh reached %s but the data read ends earlier, %d times; read the manifest again",
 					d.Enrollment.LastRefresh.LastBar.UTC().Format(time.RFC3339), manifestAttempts)
 				break
@@ -283,7 +289,7 @@ func withEnrollment(rows []ManifestDataset, enrolled Enrolled) []ManifestDataset
 			reason = "requested by " + e.RequestedBy + "; being acquired, no data held yet"
 		}
 		d := ManifestDataset{Source: e.Source, Instrument: e.Instrument, Interval: e.Interval,
-			State: SeriesUnknown, Reason: reason, Freshness: Freshness{State: FreshUnknown}}
+			State: SeriesUnknown, Reason: reason, Freshness: Freshness{State: FreshUnknown}, Qualification: unknownCoverage()}
 		attach(&d, enrolled.Series)
 		rows = append(rows, d)
 		added = true
@@ -328,7 +334,7 @@ func manifestEnrollment(e Enrollment) ManifestEnrollment {
 func manifestDataset(ctx context.Context, log *slog.Logger, s mdservice.SeriesInventory, now time.Time, audit auditFunc) (ManifestDataset, error) {
 	for attempt := 1; ; attempt++ {
 		d := ManifestDataset{Source: s.Source, Instrument: s.Instrument, Interval: s.Interval, State: s.State,
-			Reason: s.Reason, Freshness: freshness(s)}
+			Reason: s.Reason, Freshness: freshness(s), Qualification: unknownCoverage()}
 		if s.Months == 0 || s.FirstBar.IsZero() {
 			return d, nil
 		}
@@ -346,6 +352,7 @@ func manifestDataset(ctx context.Context, log *slog.Logger, s mdservice.SeriesIn
 			"interval", s.Interval, "attempt", attempt)
 		if attempt == manifestAttempts {
 			d.Validation.OK = false
+			d.Qualification = unknownCoverage()
 			d.Validation.LoadError = fmt.Sprintf("the series was republished while it was read, %d times; read the manifest again", attempt)
 			return d, nil
 		}
@@ -391,7 +398,7 @@ func auditDataset(ctx context.Context, log *slog.Logger, s mdservice.SeriesInven
 		return nil
 	}
 	ia, sum := report.Instruments[0], report.Summary
-	d.Data = ia.Data
+	d.Data, d.Qualification = ia.Data, ia.Qualification
 	if ia.Data != nil {
 		d.Feed = ia.Data.Feed
 	}
@@ -421,6 +428,11 @@ func auditDataset(ctx context.Context, log *slog.Logger, s mdservice.SeriesInven
 	}
 	d.Validation = v
 	return nil
+}
+
+// unknownCoverage is the qualification of a dataset that was not judged.
+func unknownCoverage() marketdata.Qualification {
+	return marketdata.Qualification{State: marketdata.CoverageUnknown}
 }
 
 // timeOrNil is t in UTC, or nil when it is zero.

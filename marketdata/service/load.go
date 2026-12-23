@@ -113,6 +113,9 @@ type MonthStatus struct {
 	Good, Bad int
 	// Reason says why a month is stale or bad.
 	Reason string
+	// Unreadable is true for a Stale month whose file cannot be read as canonical:
+	// it fails validity, not only the build in force.
+	Unreadable bool
 	// BadReasons counts the file's bad records by reason (incomplete, duplicate,
 	// non-session and the rest); nil when it has none.
 	BadReasons map[string]int
@@ -557,7 +560,7 @@ func loadMonth(ctx context.Context, req LoadRequest, series canonical.Series, ms
 		if SupportsSeries(req.Source, req.Instrument, req.Interval) {
 			schema = canonical.SchemaTrade
 		}
-		st.State, st.Reason = Stale, "not readable as "+schema+": "+firstLine(err)
+		st.State, st.Reason, st.Unreadable = Stale, "not readable as "+schema+": "+firstLine(err), true
 		return st, canonical.File{}, nil
 	case err != nil:
 		return st, canonical.File{}, err

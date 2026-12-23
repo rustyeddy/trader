@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/rustyeddy/trader/internal/clock"
+	"github.com/rustyeddy/trader/marketdata"
 	mdservice "github.com/rustyeddy/trader/marketdata/service"
 )
 
@@ -96,7 +97,10 @@ type AuditPartition struct {
 // reports it, and the raw cross-check.
 type InstrumentAudit struct {
 	SeriesStatus
-	Raw []AuditPartition `json:"raw"`
+	// Qualification is the coverage state of the selection (#840), whatever
+	// AllowBad and AllowMissing accept. It does not change OK.
+	Qualification marketdata.Qualification `json:"qualification"`
+	Raw           []AuditPartition         `json:"raw"`
 	// MissingTail is the bars expected after the last observed one; absent when
 	// there are none. It fails the audit unless AllowMissing.
 	MissingTail *MissingTail `json:"missing_tail,omitempty"`
@@ -227,6 +231,9 @@ func Audit(ctx context.Context, log *slog.Logger, req AuditRequest) (AuditReport
 				return AuditReport{}, err
 			}
 		}
+		if ia.Qualification, err = qualifyAudit(ctx, req, source, r, ia.Raw); err != nil {
+			return AuditReport{}, err
+		}
 		if !ia.OK {
 			report.OK = false
 			report.Summary.InstrumentsFailing++
@@ -237,6 +244,44 @@ func Audit(ctx context.Context, log *slog.Logger, req AuditRequest) (AuditReport
 		return report, fmt.Errorf("%w: %d of %d instruments", ErrAuditFailed, report.Summary.InstrumentsFailing, len(report.Instruments))
 	}
 	return report, nil
+}
+
+// qualifyAudit is the coverage state of one instrument's audit: that of the
+// canonical data (mdservice.Qualify), with what the raw cross-check found. A
+// loaded month that disagrees with its raw is invalid, and one with no raw to
+// check it against is unknown. Only cancellation is an error.
+func qualifyAudit(ctx context.Context, req AuditRequest, source string, r SeriesResult, raw []AuditPartition) (marketdata.Qualification, error) {
+	got := mdservice.LoadResult{Months: r.Months, Gaps: r.Gaps, Data: r.Data, FirstBar: r.FirstBar, LastBar: r.LastBar}
+	if r.Err != nil { // the gaps may not have been judged: read all that can be
+		var err error
+		got, err = mdservice.Load(ctx, mdservice.LoadRequest{Source: source, Instrument: r.Instrument, Interval: req.Interval,
+			From: req.From, To: req.To, AllowBad: true, AllowMissing: true, SkipStale: true, AsRecorded: true})
+		if cerr := ctx.Err(); cerr != nil {
+			return marketdata.Qualification{}, cerr
+		}
+		switch {
+		case errors.Is(err, mdservice.ErrMixedSeries):
+			return marketdata.Qualification{State: marketdata.CoverageInvalid}, nil
+		case err != nil:
+			return marketdata.Qualification{State: marketdata.CoverageUnknown}, nil
+		}
+	}
+	q := mdservice.Qualify(mdservice.QualifyRequest{Source: source, Instrument: r.Instrument, Interval: req.Interval,
+		From: req.From.UTC(), To: req.To.UTC(), AsOf: clock.Clock(), ObservedOnly: req.observedOnly}, got)
+	loaded := map[[2]int]bool{} // a bad or stale month is counted already
+	for _, m := range got.Months {
+		loaded[[2]int{m.Year, int(m.Month)}] = m.State == MonthLoaded
+	}
+	for _, p := range raw {
+		switch {
+		case !loaded[[2]int{p.Year, p.Month}]:
+		case p.State == VerifyBad:
+			q.InvalidMonths++
+		case p.State == AuditUnverifiable:
+			q.UnknownMonths++
+		}
+	}
+	return q.Classify(), nil
 }
 
 // auditTail is the missing tail of one instrument's load. A stale month, or a bad

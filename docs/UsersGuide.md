@@ -684,6 +684,13 @@ Real EURUSD h1 2013-2025 audits as: 156 months loaded, 23 known closures, 10
 unexplained gaps (one or two hours each), all 156 months verified against raw; it
 passes with `--allow-missing`.
 
+For each instrument the report gives a **coverage state**: `complete`, `qualified` (only
+known provider holes are missing), `incomplete`, `invalid` or `unknown`, with the counts
+behind it, such as `coverage state: incomplete, 3 unexplained bars`. The manifest shows the
+same state for each dataset. `--allow-bad` and `--allow-missing` change whether the audit
+passes, not the state. Definitions, precedence and how it differs from `complete` are in
+[the REST API guide](rest-api.md#coverage-state).
+
 ### Checking a live account
 
 `make smoke` runs the opt-in live check: it downloads a small bounded range into a

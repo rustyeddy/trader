@@ -17,6 +17,7 @@ import (
 
 	"github.com/rustyeddy/trader/internal/store"
 	"github.com/rustyeddy/trader/internal/store/storetest"
+	"github.com/rustyeddy/trader/marketdata"
 	mdservice "github.com/rustyeddy/trader/marketdata/service"
 	"github.com/rustyeddy/trader/num"
 	"github.com/rustyeddy/trader/provider/oanda"
@@ -732,4 +733,210 @@ func narrowing(at time.Time) int64 {
 		s /= 10
 	}
 	return s
+}
+
+// qualifications reads one selection through the bars, audit and manifest use
+// cases.
+func qualifications(t *testing.T, from, to time.Time) (bars BarsPage, audit InstrumentAudit) {
+	t.Helper()
+	req := barsReq(from, to)
+	bars, err := ReadBars(context.Background(), nil, req)
+	if err != nil && !errors.Is(err, ErrNoData) {
+		require.NoError(t, err)
+	}
+	areq := auditReq("EURUSD")
+	areq.From, areq.To = from, to
+	report, err := Audit(context.Background(), nil, areq)
+	if err != nil {
+		require.ErrorIs(t, err, ErrAuditFailed)
+	}
+	allowing := areq
+	allowing.AllowBad, allowing.AllowMissing = true, true
+	allowed, err := Audit(context.Background(), nil, allowing)
+	if err != nil {
+		require.ErrorIs(t, err, ErrAuditFailed)
+	}
+	assert.Equal(t, report.Instruments[0].Qualification, allowed.Instruments[0].Qualification,
+		"what a request accepts does not change the state")
+	return bars, report.Instruments[0]
+}
+
+// The bars, audit and manifest give the same coverage state for the same
+// selection and evidence, with the legacy complete unchanged beside it (#840).
+func TestCoverageState_AgreesAcrossBarsAuditAndManifest(t *testing.T) {
+	hour := func(h int) time.Time { return utc(2024, 1, 9, h) }
+	build := func(t *testing.T, records ...oanda.Record) {
+		t.Helper()
+		putRaw(t, "EURUSD", 2024, time.January, records...)
+		require.NoError(t, BuildCanonical(context.Background(), nil,
+			BuildRequest{Instruments: []string{"EURUSD"}, Interval: "h1", From: utc(2024, 1, 1, 0), To: utc(2024, 2, 1, 0)}, nil))
+	}
+	tests := []struct {
+		name     string
+		records  []oanda.Record
+		want     marketdata.Qualification
+		complete bool
+	}{
+		{"complete", []oanda.Record{rec(hour(0), true), rec(hour(1), true), rec(hour(2), true)},
+			marketdata.Qualification{State: marketdata.CoverageComplete}, true},
+		{"incomplete", []oanda.Record{rec(hour(0), true), rec(hour(2), true)},
+			marketdata.Qualification{State: marketdata.CoverageIncomplete, UnexplainedBars: 1}, false},
+		{"invalid beside unexplained", []oanda.Record{rec(hour(0), true), rec(hour(1), false), rec(hour(2), true)},
+			marketdata.Qualification{State: marketdata.CoverageInvalid, InvalidMonths: 1, UnexplainedBars: 1}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			storetest.Root(t)
+			build(t, tt.records...)
+
+			bars, audit := qualifications(t, hour(0), hour(3))
+			m := manifestAt(t, manifestNow)
+
+			assert.Equal(t, tt.want, bars.Coverage.Qualification, "bars")
+			assert.Equal(t, tt.want, audit.Qualification, "audit")
+			assert.Equal(t, tt.want, datasetOf(t, m, "oanda", "EURUSD", "h1").Qualification, "manifest")
+			assert.Equal(t, tt.complete, bars.Coverage.Complete)
+		})
+	}
+
+	t.Run("qualified", func(t *testing.T) {
+		storetest.Root(t)
+		// EURUSD h1 2007-01-08 23:00 to 2007-01-09 21:00 is a known provider hole.
+		putRaw(t, "EURUSD", 2007, time.January, rec(utc(2007, 1, 8, 22), true), rec(utc(2007, 1, 9, 21), true))
+		require.NoError(t, BuildCanonical(context.Background(), nil,
+			BuildRequest{Instruments: []string{"EURUSD"}, Interval: "h1", From: utc(2007, 1, 1, 0), To: utc(2007, 2, 1, 0)}, nil))
+		want := marketdata.Qualification{State: marketdata.CoverageQualified, KnownHoleBars: 22}
+
+		bars, audit := qualifications(t, utc(2007, 1, 8, 22), utc(2007, 1, 9, 22))
+		m := manifestAt(t, manifestNow)
+
+		assert.Equal(t, want, bars.Coverage.Qualification)
+		assert.Equal(t, want, audit.Qualification)
+		assert.Equal(t, want, datasetOf(t, m, "oanda", "EURUSD", "h1").Qualification)
+		assert.True(t, bars.Coverage.Complete, "complete keeps counting a known hole as complete")
+	})
+
+	t.Run("unknown with no data", func(t *testing.T) {
+		storetest.Root(t)
+		want := marketdata.Qualification{State: marketdata.CoverageUnknown, UnknownMonths: 1}
+
+		bars, audit := qualifications(t, hour(0), hour(3))
+
+		assert.Equal(t, want, bars.Coverage.Qualification)
+		assert.Equal(t, want, audit.Qualification)
+	})
+
+	t.Run("a missing month is incomplete", func(t *testing.T) {
+		storetest.Root(t)
+		buildHours(t, "EURUSD", utc(2024, 1, 31, 22), 2)
+
+		bars, audit := qualifications(t, utc(2024, 1, 31, 22), utc(2024, 2, 1, 2))
+
+		assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageIncomplete, UnexplainedBars: 2}, bars.Coverage.Qualification)
+		assert.Equal(t, bars.Coverage.Qualification, audit.Qualification)
+	})
+
+	t.Run("an unreadable month is invalid", func(t *testing.T) {
+		storetest.Root(t)
+		buildHours(t, "EURUSD", utc(2024, 1, 31, 22), 2)
+		require.NoError(t, store.Write(context.Background(), "oanda/canonical/EURUSD/2024/02/EURUSD-2024-02-h1.csv", []byte("# schema=canonical-v1\nold\n")))
+
+		bars, audit := qualifications(t, utc(2024, 1, 31, 22), utc(2024, 2, 1, 2))
+
+		assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageInvalid, InvalidMonths: 1}, bars.Coverage.Qualification)
+		assert.Equal(t, bars.Coverage.Qualification, audit.Qualification)
+	})
+}
+
+// A selection starting before the data is complete in the legacy sense and not in
+// the coverage state.
+func TestCoverageState_CountsTheBarsExpectedBeforeTheFirstOne(t *testing.T) {
+	storetest.Root(t)
+	buildHours(t, "EURUSD", utc(2024, 1, 9, 2), 3)
+
+	bars, audit := qualifications(t, utc(2024, 1, 9, 0), utc(2024, 1, 9, 5))
+
+	assert.True(t, bars.Coverage.Complete, "unchanged")
+	assert.True(t, audit.OK, "unchanged")
+	assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageIncomplete, UnexplainedBars: 2}, bars.Coverage.Qualification)
+	assert.Equal(t, bars.Coverage.Qualification, audit.Qualification)
+}
+
+// The bars the regular session leaves out are policy, not missing data.
+func TestCoverageState_ExcludedBarsAreNotMissing(t *testing.T) {
+	storetest.Root(t)
+	from, to := weekendData(t)
+
+	bars, err := ReadBars(context.Background(), nil, barsReq(from, to))
+	require.NoError(t, err)
+	recorded := barsReq(from, to)
+	recorded.AsRecorded = true
+	all, err := ReadBars(context.Background(), nil, recorded)
+	require.NoError(t, err)
+
+	assert.Positive(t, bars.Coverage.Summary.ExcludedBars)
+	assert.Equal(t, all.Coverage.Qualification, bars.Coverage.Qualification)
+	assert.Equal(t, marketdata.CoverageComplete, bars.Coverage.Qualification.State)
+}
+
+// The raw cross-check is evidence the audit and the manifest have: a loaded month
+// that disagrees is invalid, one with no raw is unknown.
+func TestCoverageState_TheRawCrossCheckIsEvidence(t *testing.T) {
+	from, to := utc(2024, 1, 9, 0), utc(2024, 1, 9, 3)
+	t.Run("disagreement", func(t *testing.T) {
+		storetest.Root(t)
+		buildHours(t, "EURUSD", from, 3)
+		require.NoError(t, oanda.WritePartition(context.Background(),
+			oanda.PartitionKey{Symbol: "EURUSD", Interval: oanda.RawH1, Year: 2024, Month: time.January},
+			[]oanda.Record{rec(utc(2024, 1, 9, 3), true)}, false)) // the raw changed after the build
+
+		_, audit := qualifications(t, from, to)
+
+		assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageInvalid, InvalidMonths: 1}, audit.Qualification)
+		assert.Equal(t, audit.Qualification, datasetOf(t, manifestAt(t, manifestNow), "oanda", "EURUSD", "h1").Qualification)
+	})
+	t.Run("no raw", func(t *testing.T) {
+		root := storetest.Root(t)
+		buildHours(t, "EURUSD", from, 3)
+		require.NoError(t, os.RemoveAll(filepath.Join(root, "oanda", "raw")))
+
+		_, audit := qualifications(t, from, to)
+
+		assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageUnknown, UnknownMonths: 1}, audit.Qualification)
+		assert.Equal(t, audit.Qualification, datasetOf(t, manifestAt(t, manifestNow), "oanda", "EURUSD", "h1").Qualification)
+	})
+}
+
+// Trade-price series are judged on the equity calendar by the same rule: a missing
+// session is incomplete and one on the known holes list is qualified (#840).
+func TestCoverageState_AgreesForATradeSeries(t *testing.T) {
+	for name, tt := range map[string]struct {
+		rows     []string
+		from, to time.Time
+		want     marketdata.Qualification
+	}{
+		"holiday and weekend": {[]string{stooqRow("20240328", "10"), stooqRow("20240401", "20")},
+			utc(2024, 3, 28, 0), utc(2024, 4, 2, 0), marketdata.Qualification{State: marketdata.CoverageComplete}},
+		"missing session": {[]string{stooqRow("20240326", "10"), stooqRow("20240328", "20")},
+			utc(2024, 3, 26, 0), utc(2024, 3, 29, 0), marketdata.Qualification{State: marketdata.CoverageIncomplete, UnexplainedBars: 1}},
+		"known hole": {[]string{stooqRow("20110216", "10"), stooqRow("20110218", "20")},
+			utc(2011, 2, 16, 0), utc(2011, 2, 19, 0), marketdata.Qualification{State: marketdata.CoverageQualified, KnownHoleBars: 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storetest.Root(t)
+			buildSPY(t, tt.rows...)
+			req := BarsRequest{Source: SourceStooq, Instrument: "SPY", Interval: "d1", From: tt.from, To: tt.to}
+
+			bars, err := ReadBars(context.Background(), nil, req)
+			require.NoError(t, err)
+			audit, err := Audit(context.Background(), nil, AuditRequest{Source: SourceStooq, Instruments: []string{"SPY"},
+				Interval: "d1", From: tt.from, To: tt.to, AllowMissing: true})
+			require.NoError(t, err)
+			m := manifestAt(t, utc(2024, 4, 10, 12))
+
+			assert.Equal(t, tt.want, bars.Coverage.Qualification, "bars")
+			assert.Equal(t, tt.want, audit.Instruments[0].Qualification, "audit")
+			assert.Equal(t, tt.want, datasetOf(t, m, "stooq", "SPY", "d1").Qualification, "manifest")
+		})
+	}
 }

@@ -80,6 +80,9 @@ type coverageJSON struct {
 	// that nothing explains, inside the series or after its last bar, over the range from this page on.
 	Complete bool        `json:"complete"`
 	Summary  summaryJSON `json:"summary"`
+	// Qualification is the coverage state of the same window; complete is kept as
+	// it was (docs/rest-api.md, Coverage state).
+	Qualification marketdata.Qualification `json:"qualification,omitzero"`
 	// Months are the months overlapping this page that are not fully loaded, and Gaps
 	// are the runs of missing bars that start in this page: the rows that are missing.
 	Months []monthJSON `json:"months"`
@@ -185,7 +188,7 @@ func barOf(b marketdata.Bar) barJSON {
 }
 
 func coverageOf(c service.BarsCoverage) coverageJSON {
-	out := coverageJSON{Complete: c.Complete, Months: []monthJSON{}, Gaps: []gapJSON{}, Inputs: c.Inputs,
+	out := coverageJSON{Complete: c.Complete, Qualification: c.Qualification, Months: []monthJSON{}, Gaps: []gapJSON{}, Inputs: c.Inputs,
 		Summary: summaryJSON{Months: c.Summary.Months, Loaded: c.Summary.Loaded, Bad: c.Summary.Bad, Missing: c.Summary.Missing,
 			Stale: c.Summary.Stale, GapsUnexplained: c.Summary.GapsUnexplained, GapsKnownHole: c.Summary.GapsKnownHole,
 			GapsKnownClosure: c.Summary.GapsKnownClosure, TailMissingBars: c.Summary.TailMissingBars,

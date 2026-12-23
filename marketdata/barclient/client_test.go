@@ -731,3 +731,33 @@ func TestSessionAndExcludedCountMustAgree(t *testing.T) {
 		})
 	}
 }
+
+// A read of several pages keeps the first page's state, which describes the whole
+// range, unless a later page's state supersedes it.
+func TestBars_TheCoverageStateOfSeveralPages(t *testing.T) {
+	page := func(state, cursor string) []byte {
+		next := ""
+		if cursor != "" {
+			next = `"next_cursor":"` + cursor + `",`
+		}
+		return []byte(`{"source":"oanda","instrument":"EURUSD","interval":"h1","from":"2024-01-09T00:00:00Z","to":"2024-01-09T05:00:00Z",` +
+			next + `"bars":[],"coverage":{"qualification":{"state":"` + state + `"}}}`)
+	}
+	for _, tt := range []struct {
+		first, second string
+		want          marketdata.CoverageState
+	}{
+		{"incomplete", "complete", marketdata.CoverageIncomplete},
+		{"complete", "invalid", marketdata.CoverageInvalid},
+	} {
+		srv := newPagedServer(t, page(tt.first, "a"), page(tt.second, ""))
+		client := barclient.Client{BaseURL: srv.URL}
+
+		got, err := client.Bars(context.Background(), barclient.Request{Instrument: "EURUSD", Interval: "h1",
+			From: time.Date(2024, 1, 9, 0, 0, 0, 0, time.UTC), To: time.Date(2024, 1, 9, 5, 0, 0, 0, time.UTC)})
+
+		require.NoError(t, err)
+		assert.Equal(t, tt.want, got.Qualification.State, "%s then %s", tt.first, tt.second)
+		assert.Equal(t, marketdata.CoverageState(tt.first), got.Pages[0].Qualification.State)
+	}
+}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"time"
+
+	"github.com/rustyeddy/trader/marketdata"
 )
 
 // SeriesData describes a trade-price series (a Stooq one) from its files, for a
@@ -33,6 +35,10 @@ type SeriesData struct {
 	// Absent for a series from one provider.
 	Composition Composition `json:"composition,omitzero"`
 }
+
+// Qualification is the coverage state of a selection and its evidence, as the
+// public model defines it (marketdata.Qualification).
+type Qualification = marketdata.Qualification
 
 // SeriesStatus is what one instrument's load came to, for a report.
 type SeriesStatus struct {

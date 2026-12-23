@@ -43,6 +43,9 @@ For each instrument it combines:
            shown also for a series that is not loadable, from its usable months
   gaps     bars missing inside the series against the market calendar of its
            source (see below)
+  state    how qualified the selection is: complete, qualified (known holes only),
+           incomplete (unexplained missing bars), invalid or unknown, with the
+           counts behind it; --allow-bad and --allow-missing do not change it
   tail     how many bars the calendar expects after the last observed one, before
            --to and available by now; shown only when there are any
   raw     oanda only: each canonical file against the raw partition it was built
@@ -165,6 +168,7 @@ func writeAuditText(say func(string, ...any), r service.AuditReport) {
 				}
 			}
 		}
+		say("  coverage state: %s\n", qualificationText(ia.Qualification))
 		say("  %s\n", coverageText(ia.SeriesStatus, time.RFC3339))
 		if t := ia.MissingTail; t != nil {
 			after := "no bar observed"
@@ -194,6 +198,24 @@ func writeAuditText(say func(string, ...any), r service.AuditReport) {
 		say("note: sampled: the raw cross-check covered %d of %d months\n", s.RawChecked, s.Months)
 	}
 	say("audit: %s\n", okText(r.OK))
+}
+
+// qualificationText is a coverage state with the evidence behind it: the counts
+// that are not zero.
+func qualificationText(q service.Qualification) string {
+	s := string(q.State)
+	for _, c := range []struct {
+		n    int
+		what string
+	}{
+		{q.InvalidMonths, "invalid months"}, {q.UnexplainedBars, "unexplained bars"},
+		{q.UnknownMonths, "unknown months"}, {q.KnownHoleBars, "known hole bars"},
+	} {
+		if c.n > 0 {
+			s += fmt.Sprintf(", %d %s", c.n, c.what)
+		}
+	}
+	return s
 }
 
 // checkFormat refuses an output format other than text and json.

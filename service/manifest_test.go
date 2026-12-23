@@ -15,6 +15,7 @@ import (
 
 	"github.com/rustyeddy/trader/internal/store"
 	"github.com/rustyeddy/trader/internal/store/storetest"
+	"github.com/rustyeddy/trader/marketdata"
 	mdservice "github.com/rustyeddy/trader/marketdata/service"
 	"github.com/rustyeddy/trader/provider/oanda"
 )
@@ -303,6 +304,7 @@ func TestBuildManifest_ASeriesThatKeepsMovingIsReportedNotRetriedForever(t *test
 	v := datasetOf(t, m, "oanda", "EURUSD", "h1").Validation
 	assert.False(t, v.OK)
 	assert.Contains(t, v.LoadError, "republished while it was read")
+	assert.Equal(t, marketdata.CoverageUnknown, datasetOf(t, m, "oanda", "EURUSD", "h1").Qualification.State)
 }
 
 func TestBuildManifest_ReportsEachDatasetsEnrollmentAndLastRefresh(t *testing.T) {
@@ -457,4 +459,5 @@ func TestBuildManifest_ARecordThatNeverMatchesTheDataFailsValidation(t *testing.
 
 	assert.False(t, d.Validation.OK, "fails closed rather than certify bars the data does not hold")
 	assert.Contains(t, d.Validation.LoadError, "the last refresh reached 2024-01-10T13:00:00Z but the data read ends earlier")
+	assert.Equal(t, marketdata.CoverageUnknown, d.Qualification.State)
 }

@@ -198,6 +198,9 @@ func (r *Result) join(p Result) error {
 	r.Bars = append(r.Bars, p.Bars...)
 	r.Pages = append(r.Pages, p.Pages...)
 	r.Complete = r.Complete && p.Complete
+	if p.Qualification.State.Supersedes(r.Qualification.State) {
+		r.Qualification = p.Qualification
+	}
 	return nil
 }
 
