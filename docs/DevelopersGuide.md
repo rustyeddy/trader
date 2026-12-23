@@ -323,6 +323,18 @@ account and broker (`replay.go`, `backtest.go`):
   does not implement it, a remote one included, is as before (the wire is #850), and the
   scanner, the ATR study and `backtest.run` take bare bars and are not told. Nothing it
   writes changes. Do not read `Series.Gaps` elsewhere in the engine.
+- Exposure. `trader.noteClosed` (`exposure.go`) keeps each traded frame's `frame.gaps`
+  with the closing bar's time and the frame's availability once the broker accepted the
+  frame, and `runSeriesFrom` stores `gapRevealer.unclosed` (the gaps after an instrument's
+  last traded bar) as `trader.tail`: the only readers of `Series.Gaps` stay in
+  `replay.go`. After the run `trader.missing` decides, for each trade and open
+  position, `entry` (gap known after the decision, closed on or before the entry bar),
+  `holding` (closed after the entry bar, up to the exit bar), `exit` (closed on the exit
+  bar) and `signal` (`order.gapSignal`, set by EMAX; `trade.openOrder` finds the order),
+  and `Summary.Missing` carries only the affected ones (ADR-090 section 11 has the
+  definitions and the cases beside the boundaries). It reads, it changes no fill or
+  money, and is nil, so absent from the summary and its text, when there is no gap. A
+  strategy other than `emaxEach` does not report a signal: `signal_known` is false.
 
 ## Tests
 

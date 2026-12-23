@@ -749,10 +749,39 @@ unexplained gap inside the series, fails the run, and nothing is replayed unless
 at the same instant reaches the strategy together; an instrument with no bar at that
 instant is absent, never carried forward. When a series has known holes or allowed
 unexplained gaps between its bars, EMAX is told of each one with the first bar after it,
-never earlier, and its EMAs report that they span it for their documented horizon. A hole
-before a series' first bar or after its last is reported but not told. EMAX's orders,
-fills, summary and files are the same as in a run before this change with the same bars.
-A strategy client is not told of gaps yet, and neither are the scanner and the ATR study.
+never earlier, and its EMAs report that they span it for their documented horizon. EMAX
+is told only of gaps between bars it is given, not of a hole before a series' first bar or
+after its last. EMAX's orders, fills, journals and the numbers of the summary are the
+same as in a run with the same bars before this change. A strategy client is not told of
+gaps yet, and neither are the scanner and the ATR study.
+
+*Reading what a run did not observe.* A run whose range has a gap adds a `missing`
+object to the summary (and to run.json's `result`) and three lines to the printed
+summary; a run without a gap has neither, and its summary is as it always was. For a
+series with a known hole inside the range:
+
+```
+  missing: 1 gaps, 2 bars; 0 gaps after the last bar; trades affected 1 of 1 (entry 0, holding 1, exit 0, signal 0); open affected 1; entries pending across a gap 0
+  realized: affected -$48.78, not affected $0.00 (observed; not checked against complete data)
+  unobserved: stops, targets, margin and equity inside missing bars were not observed; max drawdown covers observed frames only and can differ from the true one
+```
+
+`trades affected` are the trades with a flag: `entry` (decided before a gap became
+known and filled on or after the bar that closes it), `holding` (open across a gap),
+`exit` (closed on the bar that closes a gap: the recorded price and time are the first
+observation after it, and the stop or target may have been reached inside the gap) and
+`signal` (EMAX's EMAs spanned a gap when it decided). The `trades` and `open` lists in
+the JSON have one row for each affected trade or position, with the missing bars they
+span and the observed P&L, and `tail_gap` marks a position open when a gap follows the
+last bar. `realized: affected` and `not affected` split the observed realized P&L, which
+is not changed. Read them as where data was missing, not as which results are wrong or
+right: an affected trade may differ on complete data, and a trade not listed has no known
+gap of its instrument where the flags look, which is not a proof that it is right. A
+strategy client's signal is not known to the engine: the lines say so
+(`signal_known: false`) rather than reporting no signal exposure. `max_drawdown` is never
+edited; `drawdown_unobserved` says a position was open across a gap, so the figure covers
+observed frames only. Gaps closed in the warm-up are not counted here, since no trade is
+exposed to them; they are in the run's warnings.
 
 The strategy and account are fixed, the ones the EMAX scenarios use: EMAX (windows 2
 and 4, a 1% stop) on each instrument and a 10,000 USD account. The engine trades the

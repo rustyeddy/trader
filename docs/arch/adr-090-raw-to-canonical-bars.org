@@ -443,7 +443,7 @@ the first bar after a gap; apply the same rules to unexplained gaps a run allows
 public =marketdata.Gap= and the optional =gapAware= strategy method; and per-type
 indicator horizons. How gaps are cut, joined and listed below is implementation detail.
 This section builds on sections 7 and 10 and changes none of their rules: what fails a
-load is as before. *Only the first three steps are built* (see "Built and not built").
+load is as before. *Only the first four steps are built* (see "Built and not built").
 
 *The gap, beside the bars.* =marketdata.Gap= (=Instrument=, =Kind=, =Start=, =End=,
 =Bars=; =[Start, End)=, UTC) and =marketdata.GapKind= are public models; the
@@ -598,24 +598,96 @@ its signals, orders and every written file are unchanged. A strategy that does n
 implement =gapAware=, a remote one included, is told nothing and is exactly as before;
 the wire protocol is #850. The scanner (=runEMAScan=), the ATR study (=runATRStudy=) and
 the single-bar =backtest.run= take a bare bar sequence with no gaps and are not told of
-any. Marking an order whose signal came from a marked EMA is left to the exposure step:
-EMAX can read =Gaps().Spans= when it decides, but nothing would use it yet.
+any. EMAX marks an order whose signal came from a marked EMA; the exposure step reads it.
 
-*Reports (design; details may change when built).* A run's summary gains an optional =missing= object, absent
-when the run has no gap: the trades whose holding or exit lies across a gap (the exit
-price and time are the first observation after it), open positions, entries cancelled
-by the rule, and the observed profit split between affected and unaffected trades. The
-maximum drawdown keeps its meaning and is flagged as a lower bound when a position was
-open across a gap. Observed results are never edited. Formats change only by optional
-fields. The strategy protocol delivers gaps to a remote worker only when its run request
-opts in (#850).
+*Exposure and the summary (fourth step, built).* A run whose range has a gap gains
+an optional =missing= object in its summary (=trader.Summary.Missing=, =MissingObservations=;
+=exposure.go=), and three text lines. It is absent, and the summary, its text and run.json
+are byte for byte as before, when no gap closed on a traded bar and none follows an
+instrument's last traded bar. It is computed after the run, from the engine's own record:
+the trader keeps each frame's =frame.gaps= with the closing bar's opening time and the
+frame's availability (=trader.noteClosed=, after the broker accepted the frame), and
+=gapRevealer.unclosed= (=replay.go=, the one reader of =Series.Gaps=) gives the gaps after
+an instrument's last traded bar, which close on nothing. Head gaps arrive as the record of
+the first bar. Nothing is written to events.jsonl or account.jsonl, and no fill, size,
+price or money changes. The engine's only new data are =trade.openOrder= (an id, to find
+the open's decision time) and =order.gapSignal=.
+
+For a gap /g/ of the instrument, let /c/ be its closing bar's opening time and /a/ the
+availability of that bar's frame, which is when the gap becomes known (section 11, timing).
+A trade or position has the entry bar /e/ (when the open filled), the decision time /d/
+(availability of the frame the open was decided in) and, for a trade, the exit bar /x/.
+Only the instrument's own gaps count; a gap of another instrument exposes nothing.
+
+| Flag         | Gaps that set it                                    | Notes |
+|--------------+-----------------------------------------------------+-------|
+| =entry=      | /a > d/ and /c <= e/                                | decided before the gap was known, filled on or after the bar that closes it, an entry that fills at the open of the closing bar included; a gap known at the decision is not entry exposure; a resting order that fills later counts the same |
+| =holding=    | /e < c <= x/ (for an open position, /c > e/)        | the position was open across the gap; stops, targets, margin and equity were not observed inside it; a stopless position is exposed the same, with no stop to compare against |
+| =exit=       | /c = x/ and /c > e/ (trades only)                   | the exit is at the first observation after the gap; a close at the open of the closing bar and a stop or target inside that bar are both exit exposure, since the trigger may have been earlier; implies =holding= |
+| =signal=     | EMAX only: an EMA it used spanned a gap when it decided | the flag rides =order.gapSignal=, set by EMAX at the decision, to the trade; false is not claimed for a strategy that cannot say (=signal_known=) |
+| =tail_gap=   | an open position's instrument has a gap after its last traded bar | the final mark is the last observed close; position only |
+
+Beside the boundaries: a trade opened and closed on the closing bar has =entry= only (it
+was not open across the gap, so no =holding= or =exit=); a gap closed on the bar after the
+exit bar is not exposure; a gap closed on the bar before the exit bar is =holding=, not
+=exit=; several gaps on a trade each count once and their missing bars add up
+(=missing_bars=); a reversal is two trades, the close with =exit= if it fills on the
+closing bar and the next open, decided after the gap was known, with no =entry=. The engine
+has no partial close and no scale-in (an open on a position is refused, a close closes
+all), so they need no definition. Weekends and closures are not gaps and give no exposure.
+An unexplained gap a run allowed is a gap like any other. =pending_across_gaps= counts the
+entry orders still waiting at the end that were decided before a gap became known; orders
+cancelled or rejected while they rested are not counted.
+
+A trade or position is listed (=trades=, =open=) only when a flag is set, so the report is
+bounded by the gaps' reach and not by the number of trades; =trades_affected= counts
+them and the observed P&L is split in =realized_affected= and =realized_unaffected=, which
+add up to the summary's =realized=. Totals (=gaps=, =missing_bars=, =tail_gaps=) count the
+gaps closed by a traded bar (the first bar of an instrument included) and the gaps after
+the last traded bar; a gap closed in the warm-up is not counted, since no trade can be
+exposed to it, and is in the run's warnings as before. A run with only warm-up gaps has no
+=missing= object. =rule= and =entries_cancelled= are left out until the entry rule (#849)
+adds them; the shape is otherwise the design's. The text adds, after the open positions:
+
+#+begin_example
+  missing: 1 gaps, 2 bars; 0 gaps after the last bar; trades affected 1 of 1 (entry 0, holding 1, exit 0, signal 0); open affected 1; entries pending across a gap 0
+  realized: affected -$48.78, not affected $0.00 (observed; not checked against complete data)
+  unobserved: stops, targets, margin and equity inside missing bars were not observed; max drawdown covers observed frames only and can differ from the true one
+#+end_example
+
+and, for a strategy that cannot report its signal, =signal: not known for strategy
+remote=. The observed values (P&L, win rate, expectancy, the drawdowns) are never edited
+and nothing is subtracted from them.
+
+*Drawdown.* The design said "lower bound". That is not strictly true here: =max_drawdown=
+is measured on the account observations after each traded frame (a replay of
+account.jsonl), not between them, and while a position is open across a gap its mark is
+the last observed close, kept at the frames of other instruments. A sample taken with a
+stale mark is not an observation of the true equity, so the figure can be larger or smaller
+than the maximum on complete data. With one instrument, and no frames inside the gap, the
+samples are all true observations and it is a lower bound of the maximum, as without a gap
+(it is never intrabar). The summary therefore carries =drawdown_unobserved=, true when a
+position was open across a gap or into a tail gap, and the text says that the maximum
+"covers observed frames only and can differ from the true one". It does not claim a bound.
+
+*Formats and the wire.* All changes are additive and optional: =result.missing= in
+run.json (the same object, since run.json's result is the summary), omitted without a gap.
+No reader in the repository decodes the summary strictly: the strategy protocol's result
+message carries it as an opaque =json.RawMessage= (its envelope decodes strictly, the
+summary inside does not), and run.json is only written. A worker that decodes that summary
+into its own strict type would see a new field, in a run with gaps only; this is the same
+kind of addition as =max_drawdown= and =price_series= before it, and the protocol's own
+opt-in for gaps is #850. The scanner, the study and =backtest.run= produce no summary.
 
 *What cannot be claimed.* That a stop, a target or a margin limit was respected inside a
 gap; that an affected trade's result equals the result on complete data; that the
 maximum drawdown is the maximum; that a run with no listed gap has complete data (the
 coverage state of section 10 says that); that a value past an indicator's horizon is
-unaffected; that =Kind= was known at replay time. Gaps beside the first and last bar are
-reported, not judged.
+unaffected; that =Kind= was known at replay time; that a remote strategy's signal did or
+did not span a gap (the engine does not know what the worker computed); that a trade not
+listed as affected is right: not being listed says only that no gap of its instrument fell
+where the flags look. Gaps after the last bar are reported (=tail_gaps=) and mark an open
+position; none is judged.
 
 *Built and not built.*
 
@@ -624,7 +696,7 @@ reported, not judged.
 | =marketdata.Gap=, =Series.Gaps=, validation, =GapsIn=, filled by the load, run warnings over warm-up, boundary and range, with unexplained gaps | built (#843, first step) |
 | Indicator gap tracking (=NoteGap=, =Gaps()=)                 | built (#843, second step)  |
 | The replay reveals gaps to strategies (=gapAware=), EMAX notes them | built (#843, third step) |
-| Trade exposure and summary =missing=                         | not built (#843)           |
+| Trade exposure and summary =missing=                         | built (#843, fourth step)  |
 | Do not enter across missing observations                     | not built (#849)           |
 | Strategy protocol: opt-in gaps for remote workers            | not built (#850)           |
 
