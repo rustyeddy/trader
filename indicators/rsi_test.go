@@ -249,3 +249,52 @@ func TestRSI_WilderSmoothingDiffersFromSimpleMovingAverage(t *testing.T) {
 	assert.False(t, math.Abs(simpleMovingAverageRSI-rsi.Value()) < 0.5,
 		"RSI must not match a simple-moving-average recomputation (%v)", rsi.Value())
 }
+
+// A gap is marked for 5*Period Updates from its closing sample, and a finite window
+// proves it: changing only the bars from before the gap changes the value for that
+// long (#843).
+func TestRSI_AGapIsMarkedForFivePeriods(t *testing.T) {
+	checkReach(t, kindNamed(t, "RSI"), 1, 2, 3, 5, 14)
+}
+
+// The weight left of the price changes before a gap, at the first unmarked Update. Two
+// runs rise by different steps before the gap (and by the same step after it), so the
+// difference of their average gains is the difference of the steps times the weight
+// of the changes before the gap, exactly, because the smoothing is linear. The gap is
+// put at every position from the second sample, in the seed included.
+func TestRSI_TheHistoryBeforeAGapIsAFractionOfOnePercentAtTheHorizon(t *testing.T) {
+	const small, big = 0.001, 0.003
+	worstWeight := 0.0
+	for _, period := range []int{1, 2, 3, 5, 14, 30, 100} {
+		reach := 5 * period
+		for at := 1; at <= 2*period+3; at++ {
+			a, b := mustBuild(NewRSI(period)), mustBuild(NewRSI(period))
+			xa, xb := 1.5, 1.5
+			for i := range at + reach + 2 {
+				xa += small
+				if i < at {
+					xb += big
+				} else {
+					xb += small
+				}
+				require.NoError(t, a.Update(xa))
+				require.NoError(t, b.Update(xb))
+				if i-at == reach {
+					worstWeight = max(worstWeight, math.Abs(a.avgGain-b.avgGain)/(big-small))
+				}
+			}
+		}
+	}
+	assert.Less(t, worstWeight, 0.007, "documented: about half of one percent, at most 0.7%")
+	t.Logf("RSI: worst weight of the changes before a gap at 5*Period: %.4f%%", worstWeight*100)
+}
+
+// The state is linear, but the value is a ratio of two averages, and a change of
+// regime after the gap can magnify what is left of the history before it. This
+// measures that, in RSI points (0 to 100).
+func TestRSI_TheHistoryBeforeAGapAtTheHorizon(t *testing.T) {
+	points, ratio := worstRegimeEffect(t, kindNamed(t, "RSI"), []int{2, 3, 5, 14, 30}, 20)
+	assert.Less(t, points, 1.6, "documented: about 1.5 RSI points")
+	assert.Less(t, ratio, 0.05)
+	t.Logf("RSI: worst difference at 5*Period %.3f points; worst fraction of the difference before the gap %.3f%%", points, ratio*100)
+}

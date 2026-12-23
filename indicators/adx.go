@@ -35,6 +35,8 @@ type ADX struct {
 
 	started                      bool
 	prevHigh, prevLow, prevClose num.Price
+
+	gaps gapTrack // reach 7*Period: see NoteGap; the smoothings above keep none
 }
 
 // NewADX returns an ADX of the given period. period must be positive; NewADX
@@ -44,7 +46,7 @@ func NewADX(period int) (*ADX, error) {
 		return nil, ErrInvalidPeriod
 	}
 	w := wilder{period: period}
-	return &ADX{tr: w, plus: w, minus: w, adx: w}, nil
+	return &ADX{tr: w, plus: w, minus: w, adx: w, gaps: gapTrack{reach: satMul(period, 7)}}, nil
 }
 
 // Period returns the period this ADX was constructed with.
@@ -59,6 +61,7 @@ func (a *ADX) Update(high, low, close num.Price) error {
 	if !a.started {
 		a.started = true
 		a.prevHigh, a.prevLow, a.prevClose = high, low, close
+		a.gaps.advance()
 		return nil
 	}
 	up, down := above(high, a.prevHigh), above(a.prevLow, low)
@@ -77,6 +80,7 @@ func (a *ADX) Update(high, low, close num.Price) error {
 	if a.tr.ready() {
 		a.adx.add(directionalIndex(a.tr.value, a.plus.value, a.minus.value))
 	}
+	a.gaps.advance()
 	return nil
 }
 
@@ -111,4 +115,52 @@ func (a *ADX) Value() float64 {
 		return 0
 	}
 	return a.adx.value
+}
+
+// NoteGap tells an ADX that missing observations lie between the last Update and
+// the next, so the next accepted sample closes a gap. It changes no value, never
+// resets the indicator and invents no sample: Update, Ready and Value give the same
+// results whether or not a gap was noted.
+//
+// A gap stays marked for 7*Period Updates from its closing sample. ADX smooths true
+// range and directional movement, and then smooths the index made from them, so
+// what came before the gap fades more slowly than in a single smoothing: if the two
+// are taken as a cascade, about half of one percent of it is left at 7*Period. The
+// index is a ratio, though, and a change of regime after the gap can magnify what
+// is left. Measured over rising, falling, choppy and wide histories before a gap
+// and every regime after it, the history before a gap moved the value by at most
+// about 2.3 ADX points (of 0 to 100) at 7*Period, up to about 6% of the difference
+// it made before the gap: more than the cascade estimate, which is the
+// approximation the design made. A gap in either seed is marked on the first ready
+// value. The gap is noted once, here: the smoothings inside ADX keep no gaps of
+// their own. The mark means "still noticeably affected", and its absence means
+// "mostly clean", never "unaffected". Gaps.Since gives the exact distance for a
+// threshold of your own.
+//
+// A call before the first sample, and a missing that is not positive, note nothing.
+// Several calls before one Update are one gap, and their counts add. A sample that
+// Update rejects does not close the gap: it waits for the next accepted one. The
+// gap does not mark the current value, which was computed before it, but the value
+// from the next Update on. Nothing calls NoteGap in a backtest yet (#843).
+func (a *ADX) NoteGap(missing int) {
+	a.gaps.note(missing)
+}
+
+// Gaps says whether the current value is marked by the gaps noted with NoteGap; see
+// GapSpan. A gap stays marked for 7*Period Updates from its closing sample. ADX
+// smooths true range and directional movement, and then smooths the index made from
+// them, so what came before the gap fades more slowly than in a single smoothing:
+// if the two are taken as a cascade, about half of one percent of it is left at
+// 7*Period. The index is a ratio, though, and a change of regime after the gap can
+// magnify what is left. Measured over rising, falling, choppy and wide histories
+// before a gap and every regime after it, the history before a gap moved the value
+// by at most about 2.3 ADX points (of 0 to 100) at 7*Period, up to about 6% of the
+// difference it made before the gap: more than the cascade estimate, which is the
+// approximation the design made. A gap in either seed is marked on the first ready
+// value. The gap is noted once, here: the smoothings inside ADX keep no gaps of
+// their own. The mark means "still noticeably affected", and its absence means
+// "mostly clean", never "unaffected". Gaps.Since gives the exact distance for a
+// threshold of your own.
+func (a *ADX) Gaps() GapSpan {
+	return a.gaps.span()
 }

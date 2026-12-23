@@ -125,3 +125,10 @@ func TestAbove_IsTheDistanceAboveOrZero(t *testing.T) {
 	assert.True(t, above(px(5), px(9)).IsZero(), "below is no distance above")
 	assert.True(t, above(px(5), px(5)).IsZero())
 }
+
+// A gap is marked for Period Updates from its closing sample, and a finite window
+// proves it: changing only the bars from before the gap changes the value for that
+// long (#843).
+func TestATR_AGapIsMarkedForPeriodUpdates(t *testing.T) {
+	checkReach(t, kindNamed(t, "ATR"), 1, 2, 3, 5, 14)
+}

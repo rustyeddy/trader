@@ -26,6 +26,8 @@ type EMA struct {
 
 	value float64
 	ready bool
+
+	gaps gapTrack // reach 3*Period: see NoteGap
 }
 
 // NewEMA returns an EMA of the given period. period must be positive;
@@ -37,6 +39,7 @@ func NewEMA(period int) (*EMA, error) {
 	return &EMA{
 		period: period,
 		alpha:  2.0 / (float64(period) + 1),
+		gaps:   gapTrack{reach: satMul(period, 3)},
 	}, nil
 }
 
@@ -66,6 +69,7 @@ func (e *EMA) Update(sample float64) error {
 		return ErrNonFiniteSample
 	}
 
+	defer e.gaps.advance()
 	if !e.ready {
 		e.seedSum += sample
 		e.seedCount++
@@ -92,4 +96,41 @@ func (e *EMA) Ready() bool {
 // consult Ready, not infer readiness from Value.
 func (e *EMA) Value() float64 {
 	return e.value
+}
+
+// NoteGap tells an EMA that missing observations lie between the last Update and
+// the next, so the next accepted sample closes a gap. It changes no value, never
+// resets the indicator and invents no sample: Update, Ready and Value give the same
+// results whether or not a gap was noted.
+//
+// A gap stays marked for 3*Period Updates from its closing sample. A recursive
+// average never forgets a sample entirely: the weight of the values from before the
+// gap is (1-alpha)^n after n Updates from the closing sample, alpha = 2/(Period+1),
+// and 3*Period is where it is a quarter of one percent or less (a third of one
+// percent, measured, for a gap inside the seed, whose samples then decay for fewer
+// Updates). A gap in the seed is marked on the first ready value. The mark means
+// "still noticeably affected", and its absence means "mostly clean", never
+// "unaffected". Gaps.Since gives the exact distance for a threshold of your own.
+//
+// A call before the first sample, and a missing that is not positive, note nothing.
+// Several calls before one Update are one gap, and their counts add. A sample that
+// Update rejects does not close the gap: it waits for the next accepted one. The
+// gap does not mark the current value, which was computed before it, but the value
+// from the next Update on. Nothing calls NoteGap in a backtest yet (#843).
+func (e *EMA) NoteGap(missing int) {
+	e.gaps.note(missing)
+}
+
+// Gaps says whether the current value is marked by the gaps noted with NoteGap; see
+// GapSpan. A gap stays marked for 3*Period Updates from its closing sample. A
+// recursive average never forgets a sample entirely: the weight of the values from
+// before the gap is (1-alpha)^n after n Updates from the closing sample, alpha =
+// 2/(Period+1), and 3*Period is where it is a quarter of one percent or less (a
+// third of one percent, measured, for a gap inside the seed, whose samples then
+// decay for fewer Updates). A gap in the seed is marked on the first ready value.
+// The mark means "still noticeably affected", and its absence means "mostly clean",
+// never "unaffected". Gaps.Since gives the exact distance for a threshold of your
+// own.
+func (e *EMA) Gaps() GapSpan {
+	return e.gaps.span()
 }

@@ -50,6 +50,8 @@ type Efficiency struct {
 	x      []float64 // the last Period+1 transformed closes, as a ring
 	next   int       // the slot the next one goes in: the oldest, once full
 	filled bool
+
+	gaps gapTrack // reach Period: see NoteGap
 }
 
 // NewLogEfficiency returns an Efficiency of the given period on the natural log of
@@ -70,7 +72,7 @@ func newEfficiency(period int, log bool) (*Efficiency, error) {
 	if period <= 0 || period > maxEfficiencyPeriod {
 		return nil, ErrInvalidPeriod
 	}
-	return &Efficiency{log: log, x: make([]float64, period+1)}, nil
+	return &Efficiency{log: log, x: make([]float64, period+1), gaps: gapTrack{reach: period}}, nil
 }
 
 // Period returns the period this Efficiency was constructed with.
@@ -97,6 +99,7 @@ func (e *Efficiency) Update(close float64) error {
 	if e.next == len(e.x) {
 		e.next, e.filled = 0, true
 	}
+	e.gaps.advance()
 	return nil
 }
 
@@ -159,4 +162,31 @@ func (e *Efficiency) Value() (ratio float64, ok bool) {
 // at is the i-th oldest transformed close of a full window.
 func (e *Efficiency) at(i int) float64 {
 	return e.x[(e.next+i)%len(e.x)]
+}
+
+// NoteGap tells an Efficiency that missing observations lie between the last Update
+// and the next, so the next accepted sample closes a gap. It changes no value,
+// never resets the indicator and invents no sample: Update, Ready and Value give
+// the same results whether or not a gap was noted.
+//
+// A gap stays marked for Period Updates from its closing sample: the change from
+// the sample before the gap to the closing one is one of the Period changes the
+// path and the net change are made of, for as long as it is in the window.
+//
+// A call before the first sample, and a missing that is not positive, note nothing.
+// Several calls before one Update are one gap, and their counts add. A sample that
+// Update rejects does not close the gap: it waits for the next accepted one. The
+// gap does not mark the current value, which was computed before it, but the value
+// from the next Update on. Nothing calls NoteGap in a backtest yet (#843).
+func (e *Efficiency) NoteGap(missing int) {
+	e.gaps.note(missing)
+}
+
+// Gaps says whether the current value is marked by the gaps noted with NoteGap; see
+// GapSpan. A gap stays marked for Period Updates from its closing sample: the
+// change from the sample before the gap to the closing one is one of the Period
+// changes the path and the net change are made of, for as long as it is in the
+// window.
+func (e *Efficiency) Gaps() GapSpan {
+	return e.gaps.span()
 }

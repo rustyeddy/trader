@@ -66,6 +66,8 @@ type RSI struct {
 	avgGain float64
 	avgLoss float64
 	ready   bool
+
+	gaps gapTrack // reach 5*Period: see NoteGap
 }
 
 // NewRSI returns an RSI of the given period. period must be positive;
@@ -77,7 +79,7 @@ func NewRSI(period int) (*RSI, error) {
 	if period <= 0 {
 		return nil, ErrInvalidPeriod
 	}
-	return &RSI{period: period}, nil
+	return &RSI{period: period, gaps: gapTrack{reach: satMul(period, 5)}}, nil
 }
 
 // Period returns the period this RSI was constructed with.
@@ -104,6 +106,7 @@ func (r *RSI) Update(sample float64) error {
 		return ErrNonFiniteSample
 	}
 
+	defer r.gaps.advance()
 	if !r.haveClose {
 		r.prevClose = sample
 		r.haveClose = true
@@ -168,4 +171,46 @@ func (r *RSI) Value() float64 {
 		rs := r.avgGain / r.avgLoss
 		return 100 - 100/(1+rs)
 	}
+}
+
+// NoteGap tells an RSI that missing observations lie between the last Update and the
+// next, so the next accepted sample closes a gap. It changes no value, never resets
+// the indicator and invents no sample: Update, Ready and Value give the same
+// results whether or not a gap was noted.
+//
+// A gap stays marked for 5*Period Updates from its closing sample. The averages of
+// gains and losses never forget a price change entirely: the weight of the ones
+// from before the gap is (1-1/Period)^n after n Updates from the closing sample,
+// and 5*Period is where it is about two thirds of one percent or less, in the seed
+// too (measured). The value is the ratio of the two averages, so a change of regime
+// after the gap can magnify what is left: measured over rising, falling, choppy and
+// wide histories before a gap and every regime after it, the value moved by at most
+// 1.5 RSI points (of 0 to 100). A gap in the seed is marked on the first ready
+// value. The mark means "still noticeably affected", and its absence means "mostly
+// clean", never "unaffected". Gaps.Since gives the exact distance for a threshold
+// of your own.
+//
+// A call before the first sample, and a missing that is not positive, note nothing.
+// Several calls before one Update are one gap, and their counts add. A sample that
+// Update rejects does not close the gap: it waits for the next accepted one. The
+// gap does not mark the current value, which was computed before it, but the value
+// from the next Update on. Nothing calls NoteGap in a backtest yet (#843).
+func (r *RSI) NoteGap(missing int) {
+	r.gaps.note(missing)
+}
+
+// Gaps says whether the current value is marked by the gaps noted with NoteGap; see
+// GapSpan. A gap stays marked for 5*Period Updates from its closing sample. The
+// averages of gains and losses never forget a price change entirely: the weight of
+// the ones from before the gap is (1-1/Period)^n after n Updates from the closing
+// sample, and 5*Period is where it is about two thirds of one percent or less, in
+// the seed too (measured). The value is the ratio of the two averages, so a change
+// of regime after the gap can magnify what is left: measured over rising, falling,
+// choppy and wide histories before a gap and every regime after it, the value moved
+// by at most 1.5 RSI points (of 0 to 100). A gap in the seed is marked on the first
+// ready value. The mark means "still noticeably affected", and its absence means
+// "mostly clean", never "unaffected". Gaps.Since gives the exact distance for a
+// threshold of your own.
+func (r *RSI) Gaps() GapSpan {
+	return r.gaps.span()
 }

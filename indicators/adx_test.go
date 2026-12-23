@@ -129,3 +129,22 @@ func TestADX_MatchesAnIndependentReference(t *testing.T) {
 		}
 	}
 }
+
+// A gap is marked for 7*Period Updates from its closing sample, and a finite window
+// proves it: changing only the bars from before the gap changes the value for that
+// long (#843).
+func TestADX_AGapIsMarkedForSevenPeriods(t *testing.T) {
+	checkReach(t, kindNamed(t, "ADX"), 1, 2, 3, 5, 14)
+}
+
+// The design approximated ADX's residual at 7*Period as two cascaded smoothings.
+// This measures it: the value difference at the first unmarked Update after a gap,
+// between two histories that differ before the gap (rising, falling, choppy, wider),
+// for every pair of those and every regime after the gap, with the gap in the seed
+// and after it. The figures are in ADX points, 0 to 100.
+func TestADX_TheHistoryBeforeAGapAtTheHorizon(t *testing.T) {
+	points, ratio := worstRegimeEffect(t, kindNamed(t, "ADX"), []int{2, 3, 5, 14, 30}, 20)
+	assert.Less(t, points, 2.5, "documented: about 2.3 ADX points")
+	assert.Less(t, ratio, 0.07, "documented: under 7% of the difference before the gap")
+	t.Logf("ADX: worst difference at 7*Period %.3f points; worst fraction of the difference before the gap %.3f%%", points, ratio*100)
+}

@@ -104,3 +104,10 @@ func TestSMA_DeterministicReplay(t *testing.T) {
 
 	assert.Equal(t, run(), run())
 }
+
+// A gap is marked for Period-1 Updates from its closing sample, and a finite window
+// proves it: changing only the bars from before the gap changes the value for that
+// long (#843).
+func TestSMA_AGapIsMarkedForPeriodMinusOneUpdates(t *testing.T) {
+	checkReach(t, kindNamed(t, "SMA"), 1, 2, 3, 5, 14)
+}

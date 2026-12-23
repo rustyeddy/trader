@@ -44,10 +44,12 @@ type window struct {
 	m2   float64 // sum of squared deviations from mean, Welford-style
 
 	last float64 // the most recently supplied sample
+
+	gaps gapTrack // reach Period-1: see SMA.NoteGap
 }
 
 func newWindow(period int) *window {
-	return &window{period: period, buf: make([]float64, period)}
+	return &window{period: period, buf: make([]float64, period), gaps: gapTrack{reach: period - 1}}
 }
 
 // update advances w by one new sample: if the window is already full,
@@ -67,6 +69,7 @@ func (w *window) update(x float64) {
 		w.pos = 0
 		w.filled = true
 	}
+	w.gaps.advance()
 }
 
 func (w *window) add(x float64) {

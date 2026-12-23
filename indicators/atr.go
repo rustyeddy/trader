@@ -47,6 +47,8 @@ type ATR struct {
 	sum    num.Price   // of ranges
 	bars   int         // seen so far, up to Period+1
 	prev   num.Price   // the previous bar's close
+
+	gaps gapTrack // reach Period: see NoteGap
 }
 
 // NewATR returns an ATR of the given period. period must be positive and at most
@@ -55,7 +57,7 @@ func NewATR(period int) (*ATR, error) {
 	if period <= 0 || period > maxATRPeriod {
 		return nil, ErrInvalidPeriod
 	}
-	return &ATR{ranges: make([]num.Price, period)}, nil
+	return &ATR{ranges: make([]num.Price, period), gaps: gapTrack{reach: period}}, nil
 }
 
 // Period returns the period this ATR was constructed with.
@@ -69,6 +71,7 @@ func (a *ATR) Period() int {
 func (a *ATR) Update(high, low, close num.Price) error {
 	if a.bars == 0 {
 		a.bars, a.prev = 1, close
+		a.gaps.advance()
 		return nil
 	}
 	tr := TrueRange(high, low, a.prev)
@@ -85,6 +88,7 @@ func (a *ATR) Update(high, low, close num.Price) error {
 	if a.bars <= len(a.ranges) {
 		a.bars++
 	}
+	a.gaps.advance()
 	return nil
 }
 
@@ -100,4 +104,30 @@ func (a *ATR) Value() float64 {
 		return 0
 	}
 	return a.sum.Float64() / float64(len(a.ranges))
+}
+
+// NoteGap tells an ATR that missing observations lie between the last Update and
+// the next, so the next accepted sample closes a gap. It changes no value, never
+// resets the indicator and invents no sample: Update, Ready and Value give the same
+// results whether or not a gap was noted.
+//
+// A gap stays marked for Period Updates from its closing sample: the true range of
+// the closing bar is measured from the close before the gap, and it is in the
+// average for Period Updates, itself included.
+//
+// A call before the first sample, and a missing that is not positive, note nothing.
+// Several calls before one Update are one gap, and their counts add. A sample that
+// Update rejects does not close the gap: it waits for the next accepted one. The
+// gap does not mark the current value, which was computed before it, but the value
+// from the next Update on. Nothing calls NoteGap in a backtest yet (#843).
+func (a *ATR) NoteGap(missing int) {
+	a.gaps.note(missing)
+}
+
+// Gaps says whether the current value is marked by the gaps noted with NoteGap; see
+// GapSpan. A gap stays marked for Period Updates from its closing sample: the true
+// range of the closing bar is measured from the close before the gap, and it is in
+// the average for Period Updates, itself included.
+func (a *ATR) Gaps() GapSpan {
+	return a.gaps.span()
 }

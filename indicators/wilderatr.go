@@ -28,6 +28,8 @@ type WilderATR struct {
 	avg     wilder // smoothed true range
 	started bool
 	prev    num.Price // the previous bar's close
+
+	gaps gapTrack // reach 5*Period: see NoteGap
 }
 
 // NewWilderATR returns a WilderATR of the given period. period must be positive;
@@ -36,7 +38,7 @@ func NewWilderATR(period int) (*WilderATR, error) {
 	if period <= 0 {
 		return nil, ErrInvalidPeriod
 	}
-	return &WilderATR{avg: wilder{period: period}}, nil
+	return &WilderATR{avg: wilder{period: period}, gaps: gapTrack{reach: satMul(period, 5)}}, nil
 }
 
 // Period returns the period this WilderATR was constructed with.
@@ -51,6 +53,7 @@ func (a *WilderATR) Update(high, low, close num.Price) error {
 		a.avg.add(TrueRange(high, low, a.prev).Float64())
 	}
 	a.started, a.prev = true, close
+	a.gaps.advance()
 	return nil
 }
 
@@ -67,4 +70,38 @@ func (a *WilderATR) Value() float64 {
 		return 0
 	}
 	return a.avg.value
+}
+
+// NoteGap tells a WilderATR that missing observations lie between the last Update
+// and the next, so the next accepted sample closes a gap. It changes no value,
+// never resets the indicator and invents no sample: Update, Ready and Value give
+// the same results whether or not a gap was noted.
+//
+// A gap stays marked for 5*Period Updates from its closing sample. Wilder smoothing
+// never forgets a true range entirely: the weight of the ones from before the gap
+// is (1-1/Period)^n after n Updates from the closing sample, and 5*Period is where
+// it is about two thirds of one percent or less, in the seed too (measured). A gap
+// in the seed is marked on the first ready value. The mark means "still noticeably
+// affected", and its absence means "mostly clean", never "unaffected". Gaps.Since
+// gives the exact distance for a threshold of your own.
+//
+// A call before the first sample, and a missing that is not positive, note nothing.
+// Several calls before one Update are one gap, and their counts add. A sample that
+// Update rejects does not close the gap: it waits for the next accepted one. The
+// gap does not mark the current value, which was computed before it, but the value
+// from the next Update on. Nothing calls NoteGap in a backtest yet (#843).
+func (a *WilderATR) NoteGap(missing int) {
+	a.gaps.note(missing)
+}
+
+// Gaps says whether the current value is marked by the gaps noted with NoteGap; see
+// GapSpan. A gap stays marked for 5*Period Updates from its closing sample. Wilder
+// smoothing never forgets a true range entirely: the weight of the ones from before
+// the gap is (1-1/Period)^n after n Updates from the closing sample, and 5*Period
+// is where it is about two thirds of one percent or less, in the seed too
+// (measured). A gap in the seed is marked on the first ready value. The mark means
+// "still noticeably affected", and its absence means "mostly clean", never
+// "unaffected". Gaps.Since gives the exact distance for a threshold of your own.
+func (a *WilderATR) Gaps() GapSpan {
+	return a.gaps.span()
 }

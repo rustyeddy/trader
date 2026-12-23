@@ -61,3 +61,30 @@ func (s *SMA) Value() float64 {
 	}
 	return s.w.mean
 }
+
+// NoteGap tells an SMA that missing observations lie between the last Update and the
+// next, so the next accepted sample closes a gap. It changes no value, never resets
+// the indicator and invents no sample: Update, Ready and Value give the same
+// results whether or not a gap was noted.
+//
+// A gap stays marked for Period-1 Updates from its closing sample: exactly while
+// the closing sample and the one before it are both in the window the value is
+// computed from. With Period 1 the window is one sample and no gap is ever marked.
+//
+// A call before the first sample, and a missing that is not positive, note nothing.
+// Several calls before one Update are one gap, and their counts add. A sample that
+// Update rejects does not close the gap: it waits for the next accepted one. The
+// gap does not mark the current value, which was computed before it, but the value
+// from the next Update on. Nothing calls NoteGap in a backtest yet (#843).
+func (s *SMA) NoteGap(missing int) {
+	s.w.gaps.note(missing)
+}
+
+// Gaps says whether the current value is marked by the gaps noted with NoteGap; see
+// GapSpan. A gap stays marked for Period-1 Updates from its closing sample: exactly
+// while the closing sample and the one before it are both in the window the value
+// is computed from. With Period 1 the window is one sample and no gap is ever
+// marked.
+func (s *SMA) Gaps() GapSpan {
+	return s.w.gaps.span()
+}
