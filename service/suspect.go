@@ -9,6 +9,9 @@ import (
 // The suspect-observation vocabulary of marketdata/service, so that the transport
 // formats it without importing a domain service (ADR-091). The rule, its labels and
 // its limits are defined there and in ADR-090 section 12.
+// SuspectBar and SuspectReport are aliased as well as the labels because the
+// transport cannot otherwise name them: AuditSuspect embeds SuspectReport, and a
+// literal of it (in the renderer's tests) or a list of bars needs the type names.
 type (
 	SuspectReason        = mdservice.SuspectReason
 	SuspectContext       = mdservice.SuspectContext
@@ -37,22 +40,27 @@ const (
 const AuditSuspectLimit = 100
 
 // AuditSuspect is the suspect observations of one instrument's audit: the report of
-// marketdata/service.Suspects for the bars the audit loaded, and how much of the
-// range those bars cover. It is a heuristic for review, not proof of a bad price,
-// and nothing in it changes a bar, the audit's verdict or its exit code.
+// marketdata/service.Suspects for the bars the audit loaded (its counts are of those
+// checked bars, not of the requested range, and there may be none), and how many
+// canonical months were allowed to be bad or missing. It is a heuristic for review,
+// not proof of a bad price, and nothing in it changes a bar, the audit's verdict or
+// its exit code.
 type AuditSuspect struct {
 	SuspectReport
-	// PartialMonths counts the months of the range that were not loaded in full: a
-	// month with no canonical file (allowed by AllowMissing) or with bad records
-	// (allowed by AllowBad, only its good bars were judged). Above zero the
-	// report does not cover the whole range.
+	// PartialMonths counts the canonical months of the range that were allowed to be
+	// bad (--allow-bad: only their good bars were judged) or missing (--allow-missing:
+	// no file). It counts partitions, nothing more: zero does not say that the range
+	// is covered. Gaps inside the series, a missing tail, known holes and time before
+	// the first data are not in it; the instrument's coverage state, gaps and missing
+	// tail say those.
 	PartialMonths int `json:"partial_months"`
 }
 
 // AuditSuspectSummary counts the suspect observations over every instrument of an
 // audit that judged them.
 type AuditSuspectSummary struct {
-	// Judged and NotJudged count the instruments that were, and were not, judged.
+	// Judged counts the instruments whose loaded quote bars the check ran on (there
+	// may have been none in the range); NotJudged those it did not run on.
 	Judged    int `json:"instruments_judged"`
 	NotJudged int `json:"instruments_not_judged"`
 	// Checked, Flagged and Unjudged add up the instruments' counts (see
@@ -67,8 +75,8 @@ type AuditSuspectSummary struct {
 
 // suspectSkipped says why an audit of source does not judge suspect observations,
 // or is "" when it does: they are judged for OANDA quote series only, where
-// Bar.Volume is OANDA's activity count. A trade-price series has no bid, ask or
-// quote count.
+// Bar.Volume is OANDA's activity count. A trade-price series (stooq, alpaca or
+// composite) has no bid, ask or quote count.
 func suspectSkipped(source string) string {
 	if source == SourceOANDA {
 		return ""
@@ -78,8 +86,10 @@ func suspectSkipped(source string) string {
 
 // auditSuspects judges one OANDA instrument's loaded bars and records the result in
 // ia and sum. It never fails the audit: an instrument whose series was not loaded,
-// or whose check failed (for example a trade partition stored under an OANDA
-// instrument), is shown as not judged with the reason, and its other findings stay.
+// whose loaded data has trade prices (a trade partition stored under an OANDA
+// instrument, even when none of its bars is in the range or all are cut), or whose
+// check failed (the domain's guard against a trade price in a bar it judges), is shown
+// as not judged with the reason, and its other findings stay.
 func auditSuspects(interval string, r SeriesResult, ia *InstrumentAudit, sum *AuditSuspectSummary) {
 	notJudged := func(reason string) {
 		ia.SuspectNotJudged = reason
@@ -87,6 +97,10 @@ func auditSuspects(interval string, r SeriesResult, ia *InstrumentAudit, sum *Au
 	}
 	if r.Err != nil {
 		notJudged("the series was not loaded")
+		return
+	}
+	if r.Data != nil { // a trade-price schema, even if its bars were all cut or none lies in the range
+		notJudged("the loaded data has trade prices")
 		return
 	}
 	rep, err := mdservice.Suspects(interval, r.Series.Bars, AuditSuspectLimit)

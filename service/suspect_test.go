@@ -182,40 +182,90 @@ func TestAudit_ASeriesThatDidNotLoadIsNotJudgedAndKeepsItsOtherFindings(t *testi
 	assert.Equal(t, 1, got.Summary.InstrumentsFailing, "only the gap fails the audit")
 }
 
-// A trade partition stored under an OANDA instrument is a wrongly labelled file. The
-// audit loads it, the check refuses it, and that instrument alone is not judged.
-func TestAudit_AFailedCheckLeavesTheInstrumentsOtherFindingsAndTheOtherInstruments(t *testing.T) {
-	storetest.Root(t)
-	buildSPY(t, stooqRow("20240328", "10"), stooqRow("20240401", "20"))
-	path := currentPath(t, SourceStooq, "SPY", utc(2024, 3, 1, 0))
-	file, err := store.Read(path)
+// relabelTrade stores the canonical Stooq SPY month of month (built from rows) under
+// oanda/EURUSD: a wrongly labelled file that loads as a series with trade prices.
+func relabelTrade(t *testing.T, month time.Time, rows ...string) {
+	t.Helper()
+	buildSPY(t, rows...)
+	file, err := store.Read(currentPath(t, SourceStooq, "SPY", month))
 	require.NoError(t, err)
 	file = bytes.Replace(file, []byte("provider=stooq symbol=SPY"), []byte("provider=oanda symbol=EURUSD"), 1)
-	require.NoError(t, store.Write(context.Background(), "oanda/canonical/EURUSD/2024/03/EURUSD-2024-03-d1.csv", file))
-	good := make([]oanda.Record, 0, 3)
-	for i, at := range []time.Time{utc(2024, 3, 5, 22), utc(2024, 3, 6, 22), utc(2024, 3, 7, 22)} {
-		good = append(good, movingRec(at, i, 500))
+	path := fmt.Sprintf("oanda/canonical/EURUSD/%04d/%02d/EURUSD-%04d-%02d-d1.csv", month.Year(), int(month.Month()), month.Year(), int(month.Month()))
+	require.NoError(t, store.Write(context.Background(), path, file))
+}
+
+// buildNeighbour publishes three good d1 bars of GBPUSD, at 22:00 UTC on the given
+// days of month, as raw and canonical.
+func buildNeighbour(t *testing.T, month time.Time, days ...int) {
+	t.Helper()
+	var good []oanda.Record
+	for i, d := range days {
+		good = append(good, movingRec(utc(month.Year(), month.Month(), d, 22), i, 500))
 	}
-	require.NoError(t, oanda.WritePartition(context.Background(), oanda.PartitionKey{Symbol: "GBPUSD", Interval: oanda.RawD1, Year: 2024, Month: time.March}, good, true))
-	req := BuildRequest{Instruments: []string{"GBPUSD"}, Interval: "d1", From: utc(2024, 3, 1, 0), To: utc(2024, 4, 1, 0), BuiltAt: utc(2026, 11, 15, 12)}
+	key := oanda.PartitionKey{Symbol: "GBPUSD", Interval: oanda.RawD1, Year: month.Year(), Month: month.Month()}
+	require.NoError(t, oanda.WritePartition(context.Background(), key, good, true))
+	req := BuildRequest{Instruments: []string{"GBPUSD"}, Interval: "d1", From: month, To: month.AddDate(0, 1, 0), BuiltAt: utc(2026, 11, 15, 12)}
 	require.NoError(t, BuildCanonical(context.Background(), nil, req, nil))
-	a := AuditRequest{Instruments: []string{"EURUSD", "GBPUSD"}, Interval: "d1", From: utc(2024, 3, 1, 0), To: utc(2024, 3, 29, 0), AllowMissing: true}
+}
 
-	got, aerr := Audit(context.Background(), nil, a)
+// A trade partition stored under an OANDA instrument is a wrongly labelled file. The
+// audit loads it, and that instrument alone is not judged, whichever day its bar
+// falls on (a Friday bar is cut as the weekly close before any bar-level check sees
+// its trade price) and whether or not any row lies in the requested range: the
+// loaded data has trade prices, so it has no quote count to judge.
+func TestAudit_ATradePartitionUnderAnOANDAInstrumentIsNotJudgedWhateverItsBars(t *testing.T) {
+	cases := []struct {
+		name     string
+		rows     []string
+		month    time.Time
+		days     []int
+		from, to time.Time
+	}{
+		{"a thursday bar", []string{stooqRow("20240328", "10"), stooqRow("20240401", "20")}, utc(2024, 3, 1, 0), []int{5, 6, 7}, utc(2024, 3, 1, 0), utc(2024, 3, 29, 0)},
+		{"a friday bar", []string{stooqRow("20240112", "10")}, utc(2024, 1, 1, 0), []int{9, 10, 11}, utc(2024, 1, 8, 0), utc(2024, 1, 14, 0)},
+		{"no row in the range", []string{stooqRow("20240328", "10")}, utc(2024, 3, 1, 0), []int{5, 6, 7}, utc(2024, 3, 5, 0), utc(2024, 3, 8, 0)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			storetest.Root(t)
+			relabelTrade(t, tc.month, tc.rows...)
+			buildNeighbour(t, tc.month, tc.days...)
+			req := AuditRequest{Instruments: []string{"EURUSD", "GBPUSD"}, Interval: "d1", From: tc.from, To: tc.to, AllowMissing: true}
 
-	require.NotErrorIs(t, aerr, context.Canceled)
-	require.Len(t, got.Instruments, 2)
-	eur, gbp := got.Instruments[0], got.Instruments[1]
-	assert.Nil(t, eur.Suspect)
-	assert.Contains(t, eur.SuspectNotJudged, "the check failed: ")
-	assert.Contains(t, eur.SuspectNotJudged, "trade price")
-	assert.NotEmpty(t, eur.Months, "its other findings are kept")
-	require.NotNil(t, gbp.Suspect, "the other instrument is judged")
-	assert.Equal(t, 3, gbp.Suspect.Checked)
-	assert.Zero(t, gbp.Suspect.Flagged)
-	assert.Equal(t, 1, got.Summary.Suspect.NotJudged)
-	assert.Equal(t, 1, got.Summary.Suspect.Judged)
-	assert.Empty(t, eur.LoadError, "the check's failure is not a load failure and never a verdict")
+			got, aerr := Audit(context.Background(), nil, req)
+
+			require.NotErrorIs(t, aerr, context.Canceled)
+			require.Len(t, got.Instruments, 2)
+			eur, gbp := got.Instruments[0], got.Instruments[1]
+			assert.Nil(t, eur.Suspect, "a series with trade prices is never counted as judged")
+			assert.Equal(t, "the loaded data has trade prices", eur.SuspectNotJudged)
+			assert.Empty(t, eur.LoadError, "not a load failure, and never a verdict")
+			require.NotNil(t, gbp.Suspect, "the other instrument is judged")
+			assert.Equal(t, 3, gbp.Suspect.Checked)
+			assert.Empty(t, gbp.SuspectNotJudged)
+			assert.Equal(t, 1, got.Summary.Suspect.Judged)
+			assert.Equal(t, 1, got.Summary.Suspect.NotJudged)
+			assert.Equal(t, 3, got.Summary.Suspect.Checked)
+		})
+	}
+}
+
+// The domain guard stays for bad input: the check refuses a regular-session bar
+// with a trade price, and that instrument alone is "the check failed".
+func TestAuditSuspects_ARefusedCheckIsNotJudgedAndNotAVerdict(t *testing.T) {
+	trade := num.MustParsePrice("1.10000")
+	res := SeriesResult{Instrument: "EURUSD", Series: marketdata.Series{Bars: []marketdata.Bar{
+		{Time: utc(2024, 1, 9, 22), AvailableAt: utc(2024, 1, 10, 22), Volume: 1000, Trade: marketdata.OHLC{Open: trade, High: trade, Low: trade, Close: trade}}}}}
+	var ia InstrumentAudit
+	var sum AuditSuspectSummary
+
+	auditSuspects("d1", res, &ia, &sum)
+
+	assert.Nil(t, ia.Suspect)
+	assert.Contains(t, ia.SuspectNotJudged, "the check failed: ")
+	assert.Contains(t, ia.SuspectNotJudged, "trade price")
+	assert.Equal(t, AuditSuspectSummary{NotJudged: 1}, sum)
+	assert.True(t, ia.OK == false, "auditSuspects does not touch the verdict")
 }
 
 func TestAuditSuspects_BarsWithoutBothSidesAreCountedEvenWhenNothingIsFlagged(t *testing.T) {
@@ -340,4 +390,52 @@ func keysInOrder(t *testing.T, obj []byte) []string {
 		require.NoError(t, dec.Decode(&skip))
 	}
 	return keys
+}
+
+// quoteBar is an h1 bar with both sides, quotes quotes, and OHLC from k: flat when
+// flat is set (open, high, low and close equal), otherwise moving.
+func quoteBar(at time.Time, k int, quotes int64, flat bool) marketdata.Bar {
+	r := movingRec(at, k, quotes)
+	b := marketdata.Bar{Time: at, AvailableAt: at.Add(time.Hour), Volume: quotes}
+	b.Bid = marketdata.OHLC{Open: r.BidOpen, High: r.BidHigh, Low: r.BidLow, Close: r.BidClose}
+	b.Ask = marketdata.OHLC{Open: r.AskOpen, High: r.AskHigh, Low: r.AskLow, Close: r.AskClose}
+	if flat {
+		b.Bid = marketdata.OHLC{Open: r.BidOpen, High: r.BidOpen, Low: r.BidOpen, Close: r.BidOpen}
+		b.Ask = marketdata.OHLC{Open: r.AskOpen, High: r.AskOpen, Low: r.AskOpen, Close: r.AskOpen}
+	}
+	return b
+}
+
+// Every reason and every context crosses from the instrument's report into the
+// summary: one fixture with each of the three reasons and each of the four contexts,
+// and a total that is each field added up, nothing dropped.
+func TestAuditSuspects_EveryReasonAndContextReachesTheSummary(t *testing.T) {
+	bars := []marketdata.Bar{
+		quoteBar(utc(2024, 1, 9, 10), 1, 500, true),   // regular: flat
+		quoteBar(utc(2024, 1, 9, 11), 1, 500, true),   // regular: flat, the same prices as the hour before
+		quoteBar(utc(2024, 1, 9, 13), 2, 2, false),    // regular: few quotes
+		quoteBar(utc(2024, 1, 12, 21), 3, 1, false),   // week close (Friday 16:00 New York): few quotes
+		quoteBar(utc(2024, 1, 14, 22), 4, 3, false),   // week open (Sunday 17:00 New York): few quotes
+		quoteBar(utc(2024, 12, 26, 14), 5, 500, true), // year end: flat
+		quoteBar(utc(2024, 12, 26, 15), 5, 500, true), // year end: flat, repeated
+	}
+	res := SeriesResult{Instrument: "EURUSD", Series: marketdata.Series{Bars: bars}}
+	var ia InstrumentAudit
+	var sum AuditSuspectSummary
+
+	auditSuspects("h1", res, &ia, &sum)
+
+	require.NotNil(t, ia.Suspect)
+	wantReason := SuspectReasonCounts{FewQuotes: 3, FlatBidAsk: 4, RepeatedBidAsk: 2}
+	wantContext := SuspectContextCounts{Regular: 3, WeekOpen: 1, WeekClose: 1, YearEnd: 2}
+	assert.Equal(t, wantReason, ia.Suspect.ByReason)
+	assert.Equal(t, wantContext, ia.Suspect.ByContext)
+	assert.Equal(t, AuditSuspectSummary{Judged: 1, Checked: 7, Flagged: 7, ByReason: wantReason, ByContext: wantContext}, sum)
+
+	// A second instrument adds to it: every field, not just the first.
+	auditSuspects("h1", res, &InstrumentAudit{}, &sum)
+	assert.Equal(t, SuspectReasonCounts{FewQuotes: 6, FlatBidAsk: 8, RepeatedBidAsk: 4}, sum.ByReason)
+	assert.Equal(t, SuspectContextCounts{Regular: 6, WeekOpen: 2, WeekClose: 2, YearEnd: 4}, sum.ByContext)
+	assert.Equal(t, 14, sum.Flagged)
+	assert.Equal(t, 2, sum.Judged)
 }
