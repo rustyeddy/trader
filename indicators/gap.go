@@ -24,24 +24,25 @@ import "math"
 // promise about the arithmetic, since a running sum can keep rounding error from a
 // sample that has left the window. A recursive type can retain influence of the
 // history before a gap for good, so its reach is a reporting horizon, not an accuracy
-// guarantee: when it has elapsed the mark is unset, and that does not say the value
-// is accurate. The weight left of the smoothed averages at the horizon is stated with
+// guarantee: once a gap has closed, an unset mark says that the reach has elapsed, not
+// that the value is accurate. The weight left of the smoothed averages at the horizon is stated with
 // each type, and RSI and ADX are ratios of such averages, whose value can keep the old
 // level for as long as the market after the gap is too quiet to move it.
 type GapSpan struct {
 	// Spans is true while the current value is within the reach of a gap.
 	Spans bool
-	// Since is the number of Updates since the closing sample of the latest gap,
+	// Since is the number of accepted Updates since the closing sample of the latest gap,
 	// whether it is still marked or not: 0 for the Update that closed it, and -1
 	// when no gap has closed. It stops counting at the largest int. A caller that
 	// wants a threshold of its own reads it here.
 	Since int
 }
 
-// gapTrack is the gap state every indicator holds, and all of it: values only, so a
-// copy of an indicator is independent of the original, and no allocation. The type
-// that holds it says its reach, calls note for NoteGap and advance after each accepted
-// sample, and reads span for Gaps. A type made of others (WilderATR, ADX) holds one
+// gapTrack is the gap state every indicator holds, and all of it: scalars, with
+// no allocation. The recursive indicators hold it by value, so a copy of one is
+// independent of the original; a finite window's copy still shares its samples. The
+// type that holds it says its reach, calls note for NoteGap and advance after each
+// accepted sample, and reads span for Gaps. A type made of others (WilderATR, ADX) holds one
 // and notes a gap once. It does not change what an indicator computes.
 type gapTrack struct {
 	reach   int  // Updates, from the closing sample, a gap is marked for

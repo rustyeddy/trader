@@ -183,11 +183,11 @@ func (r *RSI) NoteGap() {
 // Gaps reports whether the current value is within the reach of a gap, and how long
 // ago the latest closed. The mark is a reporting horizon, not an accuracy
 // guarantee. The averages of gains and losses can retain influence of the history
-// before the gap, with a weight of (1-1/Period)^n after n Updates from the closing
-// sample: under 0.7% at 5*Period. RSI is the ratio of the two, so a quiet market
-// after the gap can keep the old value: after a steady rise, closes that then stay
-// constant leave RSI at 100 however long they last, and after a steady fall at 0.
-// When the mark is unset the horizon has elapsed.
+// before the gap, with a weight of (1-1/Period)^n after n accepted samples, the
+// closing one included: under 0.7% when the mark is unset. RSI is a ratio of the
+// two, so that does not bound its value, and a quiet market after the gap can keep
+// the old one: at period 14, closes that stay constant after a steady rise still
+// leave RSI at 100 when the mark is unset, and after a steady fall at 0.
 func (r *RSI) Gaps() GapSpan {
 	return r.gaps.span()
 }

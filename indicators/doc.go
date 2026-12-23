@@ -46,8 +46,8 @@
 // sample that has left the window. A recursive type can retain influence of the history
 // before a gap indefinitely, so its reach is a reporting horizon and not an accuracy
 // guarantee: 3*Period for EMA, 5*Period for WilderATR and RSI, 7*Period for ADX
-// (approved cutoffs). An unset mark means the horizon has elapsed, not that the value
-// is accurate. The smoothed averages keep a weight that falls with the horizon (stated
+// (approved cutoffs). Once a gap has closed, an unset mark means the horizon has elapsed,
+// not that the value is accurate. The smoothed averages keep a weight that falls with the horizon (stated
 // with each type), but RSI and ADX are ratios of them, and after a quiet market the old
 // level can stay for as long as it lasts. Gaps.Since gives the exact distance for a
 // threshold of a caller's own.

@@ -127,13 +127,11 @@ func (a *ADX) NoteGap() {
 // Gaps reports whether the current value is within the reach of a gap, and how long
 // ago the latest closed. The mark is a reporting horizon, not an accuracy
 // guarantee. The smoothed true range and directional moves, and then the smoothed
-// index made from them, can retain influence of the history before the gap, by
-// weights that fall with the horizon but never reach zero (under about 0.1% for the
-// first smoothing and under about 0.7% for the second at 7*Period). ADX is built
-// from ratios, so a quiet market after the gap can keep the old value: after a
-// history of rises only, bars that then repeat the same prices leave ADX at 100
-// however long they last, where a flat history gives 0. When the mark is unset the
-// horizon has elapsed.
+// index made from them, can retain influence of the history before the gap. ADX is
+// built from a ratio, so no weight bounds what is left in its value, and a quiet
+// market after the gap can keep the old one: at period 14, after a history of rises
+// only, bars that then repeat the same prices still leave ADX at 100 when the mark
+// is unset, where a flat history gives 0.
 func (a *ADX) Gaps() GapSpan {
 	return a.gaps.span()
 }

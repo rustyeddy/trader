@@ -82,8 +82,8 @@ func (a *WilderATR) NoteGap() {
 // Gaps reports whether the current value is within the reach of a gap, and how long
 // ago the latest closed. The mark is a reporting horizon, not an accuracy
 // guarantee: the smoothed true range can retain influence of the history before the
-// gap, with a weight of (1-1/Period)^n after n Updates from the closing sample. At
-// 5*Period that is under 0.7%. When the mark is unset the horizon has elapsed.
+// gap, with a weight of (1-1/Period)^n after n accepted samples, the closing one
+// included: under 0.7% when the mark is unset.
 func (a *WilderATR) Gaps() GapSpan {
 	return a.gaps.span()
 }

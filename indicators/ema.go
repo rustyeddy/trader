@@ -107,10 +107,10 @@ func (e *EMA) NoteGap() {
 
 // Gaps reports whether the current value is within the reach of a gap, and how long
 // ago the latest closed. The mark is a reporting horizon, not an accuracy
-// guarantee: the average can retain influence of the history before the gap, with a
-// weight of (1-alpha)^n after n Updates from the closing sample, alpha =
-// 2/(Period+1). At 3*Period that is under 0.25% for a gap after the seed and under
-// 0.34% for one inside it. When the mark is unset the horizon has elapsed.
+// guarantee: the average can retain influence of the history before the gap. Once
+// seeded, the average before the gap has a weight of (1-alpha)^n after n accepted
+// samples, the closing one included, alpha = 2/(Period+1). When the mark is unset
+// that weight is under 0.25%, and under 0.34% for a gap inside the seed.
 func (e *EMA) Gaps() GapSpan {
 	return e.gaps.span()
 }

@@ -284,7 +284,7 @@ func TestRSI_TheHistoryBeforeAGapIsAFractionOfOnePercentAtTheHorizon(t *testing.
 			}
 		}
 	}
-	assert.Less(t, worstWeight, 0.007, "documented: about half of one percent, at most 0.7%")
+	assert.Less(t, worstWeight, 0.007, "documented: under 0.7%")
 	t.Logf("RSI: worst weight of the changes before a gap at 5*Period: %.4f%%", worstWeight*100)
 }
 

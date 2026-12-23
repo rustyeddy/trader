@@ -199,6 +199,6 @@ func TestWilderATR_TheHistoryBeforeAGapIsAFractionOfOnePercentAtTheHorizon(t *te
 			}
 		}
 	}
-	assert.Less(t, worstWeight, 0.007, "documented: about half of one percent, at most 0.7%")
+	assert.Less(t, worstWeight, 0.007, "documented: under 0.7%")
 	t.Logf("WilderATR: worst weight of the true ranges before a gap at 5*Period: %.4f%%", worstWeight*100)
 }

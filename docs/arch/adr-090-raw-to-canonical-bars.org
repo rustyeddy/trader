@@ -536,24 +536,26 @@ and the bars' times; =Kind= is a classification made afterwards from the reviewe
    given no sample and computes the same values whether or not a gap was noted. The
    number of missing observations is not kept by an indicator: the run's gap list
    (=Series.Gaps=) has the counts. Every gap on one indicator has the same reach, so its
-   state is a few values (copying it is safe, and nothing is allocated), and =Spans=
+   state is a few scalars and nothing is allocated (a copy of a recursive indicator is
+   independent; a copy of a finite one still shares its samples), and =Spans=
    follows from =Since=, the updates since the latest closing sample. A finite window is
    marked while the gap's closing transition is inside the window the value is computed
    from, counted in updates from the closing sample (the closing sample is the first):
    SMA, RollingStdDev, ZScore: Period-1; ATR, Efficiency: Period. That is window
    membership; a running sum can keep rounding error from a sample that has left the
    window. Each reach was derived from the code and checked by changing only the samples
-   before the gap, which changes the value for exactly that many updates. A recursive
+   before the gap: the value can depend on them for that many updates. A recursive
    indicator can retain influence of the history before a gap indefinitely, so its mark
    is a *reporting horizon, not an accuracy guarantee*: 3 periods for EMA, 5 for Wilder
-   ATR and RSI and 7 for ADX. An unset mark means the horizon has elapsed, not that the
-   value is accurate. The weight of the history before the gap that remains in the
+   ATR and RSI and 7 for ADX. Once a gap has closed, an unset mark means the horizon has
+   elapsed, not that the value is accurate. The weight of the history before the gap that remains in the
    smoothed averages at the horizon is under 0.25% for EMA (0.34% for a gap inside the
    seed) and under 0.7% for the averages of Wilder ATR and RSI. RSI and ADX are ratios of
-   such averages, so a quiet market after a gap can keep the old value: after a steady
+   such averages, so no such weight bounds their values, and a quiet market after a gap can
+   keep the old one. At period 14, for example, after a steady
    rise and then constant closes RSI stays at 100 (0 after a fall), and an ADX that saw
-   only rises and then repeated bars stays at 100 where a flat history gives 0, long
-   after the mark is unset (tests pin both). A gap in the seed is marked on the first
+   only rises and then repeated bars stays at 100 where a flat history gives 0, when the
+   mark is unset (tests pin both). A gap in the seed is marked on the first
    ready value. A gap noted before the first sample is ignored; notes before one update
    are one gap; a sample that an update rejects does not close it; the mark does not
    show before the update that closes the gap, since the value was computed before it.
