@@ -346,3 +346,33 @@ func TestWriteAuditText_ASpreadShiftIsAWarningLineAndTheAuditStaysOK(t *testing.
 	assert.Contains(t, out.String(), "  OK: 10 bars\n")
 	assert.True(t, strings.HasSuffix(out.String(), "audit: OK\n"))
 }
+
+// The audit and the manifest print the same coverage state, in text and in JSON,
+// and --allow-missing does not change it (#840).
+func TestDataAuditAndManifest_ShowTheSameCoverageState(t *testing.T) {
+	root := storetest.Root(t)
+	putRawMonth(t, "EURUSD", oanda.RawH1, 2024, time.January,
+		rawRec(utc(2024, 1, 9, 0), true), rawRec(utc(2024, 1, 9, 2), true))
+	_, _, err := runData(t, nil, buildArgs(t, root, "2024-02-01")...)
+	require.NoError(t, err)
+	args := []string{"data", "audit", "--config", writeConfig(t, ""), "--data-root", root, "--instrument", "EURUSD",
+		"--interval", "h1", "--from", "2024-01-09T00:00:00Z", "--to", "2024-01-09T03:00:00Z", "--allow-missing"}
+	want := service.Qualification{State: "incomplete", UnexplainedBars: 1}
+
+	text, _, err := runData(t, nil, args...)
+	require.NoError(t, err)
+	auditJSON, _, err := runData(t, nil, append(args, "--format", "json")...)
+	require.NoError(t, err)
+	manifestJSON, err := runManifest(t, root, "--format", "json")
+	require.NoError(t, err)
+
+	assert.Contains(t, text, "  coverage state: incomplete, 1 unexplained bars\n")
+	var audit service.AuditReport
+	require.NoError(t, json.Unmarshal([]byte(auditJSON), &audit))
+	assert.Equal(t, want, audit.Instruments[0].Qualification)
+	assert.True(t, audit.OK, "accepted missing data passes the audit and is still incomplete")
+	var manifest service.Manifest
+	require.NoError(t, json.Unmarshal([]byte(manifestJSON), &manifest))
+	require.Len(t, manifest.Datasets, 1)
+	assert.Equal(t, want, manifest.Datasets[0].Qualification)
+}

@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -626,13 +627,18 @@ func TestBars_TradeDataIsDescribedAndQuoteDataIsNot(t *testing.T) {
 
 func TestBars_AMixedSeriesIsItsOwnError(t *testing.T) {
 	f := &fake{do: func(context.Context, service.BarsRequest) (service.BarsPage, error) {
-		return service.BarsPage{}, fmt.Errorf("%w: two snapshots", service.ErrBarsMixed)
+		return service.BarsPage{Coverage: service.BarsCoverage{Qualification: marketdata.Qualification{State: marketdata.CoverageInvalid}}},
+			fmt.Errorf("%w: two snapshots", service.ErrBarsMixed)
 	}}
 
 	rec := serve(t, Config{ReadBars: f.read}, goodQuery)
 
 	assert.Equal(t, http.StatusUnprocessableEntity, rec.Code)
-	assert.Equal(t, "mixed_series", decode[errorBody](t, rec).Error.Code)
+	body := decode[errorBody](t, rec)
+	assert.Equal(t, "mixed_series", body.Error.Code)
+	require.NotNil(t, body.Coverage)
+	assert.Equal(t, marketdata.CoverageInvalid, body.Coverage.Qualification.State)
+	assert.False(t, body.Coverage.Complete)
 }
 
 // quoteBar is a bar with bid, ask and the exact mid, whose prices differ per n.
@@ -854,7 +860,8 @@ func TestEndToEnd_ASavedPageShowsWhetherItIsTheWholeRange(t *testing.T) {
 // The wire format of a real handler response, frozen from the response before
 // coverage.from existed (generated on main at d827f48, independently of this
 // change). The only differences are coverage.from and, since #842, session,
-// coverage.summary.excluded_bars and coverage.inputs.
+// coverage.summary.excluded_bars and coverage.inputs, and since #840,
+// coverage.qualification.
 const goldenBarsResponse = `{"source":"oanda","instrument":"EURUSD","interval":"h1","from":"2024-01-09T00:00:00Z","to":"2024-01-09T03:00:00Z","as_of":"2024-01-09T04:00:00Z","bars":[` +
 	`{"time":"2024-01-09T00:00:00Z","available_at":"2024-01-09T01:00:00Z","volume":100,"bid":{"open":"1.10000","high":"1.10100","low":"1.09900","close":"1.10050"},"ask":{"open":"1.10010","high":"1.10110","low":"1.09910","close":"1.10060"},"mid":{"open":"1.10005","high":"1.10105","low":"1.09905","close":"1.10055"}},` +
 	`{"time":"2024-01-09T01:00:00Z","available_at":"2024-01-09T02:00:00Z","volume":100,"bid":{"open":"1.10000","high":"1.10100","low":"1.09900","close":"1.10050"},"ask":{"open":"1.10010","high":"1.10110","low":"1.09910","close":"1.10060"},"mid":{"open":"1.10005","high":"1.10105","low":"1.09905","close":"1.10055"}},` +
@@ -884,6 +891,9 @@ func TestEndToEnd_TheWireFormatIsTheOldOnePlusTheNewFields(t *testing.T) {
 		assert.NotEmpty(t, in[k], k)
 	}
 	delete(coverage, "inputs") // its fingerprint is the fixture's, checked above
+	assert.Equal(t, map[string]any{"state": "complete", "invalid_months": 0.0, "unexplained_bars": 0.0,
+		"unknown_months": 0.0, "known_hole_bars": 0.0}, coverage["qualification"]) // added by #840
+	delete(coverage, "qualification")
 	rest, err := json.Marshal(body)
 	require.NoError(t, err)
 	assert.JSONEq(t, goldenBarsResponse, string(rest))
@@ -1049,6 +1059,143 @@ func TestEndToEnd_TheSessionSelectionAndAsOfThroughTheSDK(t *testing.T) {
 			}
 			assert.Equal(t, want, res.ExcludedBars)
 			assert.Contains(t, string(res.Coverage), `"raw_fingerprint":"sha256:`)
+		})
+	}
+}
+
+// The REST response and the SDK carry the coverage state the service computed,
+// beside the unchanged complete, and it is the audit's and the manifest's for the
+// same selection (#840).
+func TestEndToEnd_TheCoverageStateAgreesThroughRESTAndTheSDK(t *testing.T) {
+	storetest.Root(t)
+	writeRaw(t, rawRec(utc(2024, 1, 9, 0)), rawRec(utc(2024, 1, 9, 2)))
+	srv := httptest.NewServer(realHandler())
+	defer srv.Close()
+	client := barclient.Client{BaseURL: srv.URL}
+	want := marketdata.Qualification{State: marketdata.CoverageIncomplete, UnexplainedBars: 1}
+
+	got, err := client.Bars(context.Background(), barclient.Request{Instrument: "EURUSD", Interval: "h1", From: utc(2024, 1, 9, 0), To: utc(2024, 1, 9, 3)})
+	require.NoError(t, err)
+	audit, err := service.Audit(context.Background(), nil, service.AuditRequest{Instruments: []string{"EURUSD"}, Interval: "h1",
+		From: utc(2024, 1, 9, 0), To: utc(2024, 1, 9, 3)})
+	require.ErrorIs(t, err, service.ErrAuditFailed)
+	rec := get(t, NewHandler(Config{Manifest: func(ctx context.Context) (service.Manifest, error) {
+		return service.BuildManifest(ctx, nil, utc(2024, 1, 10, 12))
+	}}), ManifestPath)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	manifest := decode[service.Manifest](t, rec)
+
+	assert.Equal(t, want, got.Qualification, "SDK")
+	assert.Equal(t, want, audit.Instruments[0].Qualification, "audit")
+	require.Len(t, manifest.Datasets, 1)
+	assert.Equal(t, want, manifest.Datasets[0].Qualification, "manifest")
+	assert.False(t, got.Complete)
+}
+
+// For one selection over two months, the audit, REST, a paginated SDK read and the
+// manifest give one state, raw cross-check included, and complete and the bars
+// are not affected by it (#840).
+func TestEndToEnd_TheRawCrossCheckAgreesAcrossAuditRESTSDKAndManifest(t *testing.T) {
+	from, to := utc(2024, 1, 31, 22), utc(2024, 2, 1, 2)
+	february := oanda.PartitionKey{Symbol: "EURUSD", Interval: oanda.RawH1, Year: 2024, Month: time.February}
+	for name, tt := range map[string]struct {
+		spoil func(t *testing.T, root string)
+		want  marketdata.Qualification
+	}{
+		"raw matches": {func(*testing.T, string) {}, marketdata.Qualification{State: marketdata.CoverageComplete}},
+		"raw of the last month disagrees": {func(t *testing.T, _ string) {
+			require.NoError(t, oanda.WritePartition(context.Background(), february, []oanda.Record{rawRec(utc(2024, 2, 1, 5))}, false))
+		}, marketdata.Qualification{State: marketdata.CoverageInvalid, InvalidMonths: 1}},
+		"raw is absent": {func(t *testing.T, root string) {
+			require.NoError(t, os.RemoveAll(filepath.Join(root, "oanda", "raw")))
+		}, marketdata.Qualification{State: marketdata.CoverageUnknown, UnknownMonths: 2}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := storetest.Root(t)
+			for _, m := range []struct {
+				month time.Month
+				hours []time.Time
+			}{{time.January, []time.Time{from, utc(2024, 1, 31, 23)}}, {time.February, []time.Time{utc(2024, 2, 1, 0), utc(2024, 2, 1, 1)}}} {
+				var recs []oanda.Record
+				for _, h := range m.hours {
+					recs = append(recs, rawRec(h))
+				}
+				require.NoError(t, oanda.WritePartition(context.Background(),
+					oanda.PartitionKey{Symbol: "EURUSD", Interval: oanda.RawH1, Year: 2024, Month: m.month}, recs, true))
+			}
+			require.NoError(t, service.BuildCanonical(context.Background(), nil,
+				service.BuildRequest{Instruments: []string{"EURUSD"}, Interval: "h1", From: utc(2024, 1, 1, 0), To: utc(2024, 3, 1, 0)}, nil))
+			tt.spoil(t, root)
+
+			srv := httptest.NewServer(realHandler())
+			defer srv.Close()
+			paged := &http.Client{Transport: rewriteLimit{"1"}}
+			sdk, err := barclient.Client{BaseURL: srv.URL, HTTP: paged}.Bars(context.Background(),
+				barclient.Request{Instrument: "EURUSD", Interval: "h1", From: from, To: to, Strict: true})
+			require.NoError(t, err, "a raw problem never refuses the bars, even strict")
+			rec := get(t, realHandler(), BarsPath+"?instrument=EURUSD&interval=h1&from="+from.Format(time.RFC3339)+"&to="+to.Format(time.RFC3339))
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			body := decode[barsJSON](t, rec)
+			audit, err := service.Audit(context.Background(), nil, service.AuditRequest{Instruments: []string{"EURUSD"}, Interval: "h1", From: from, To: to})
+			if err != nil {
+				require.ErrorIs(t, err, service.ErrAuditFailed)
+			}
+			manifest, err := service.BuildManifest(context.Background(), nil, utc(2024, 2, 2, 0))
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.want, audit.Instruments[0].Qualification, "audit")
+			assert.Equal(t, tt.want, body.Coverage.Qualification, "REST")
+			assert.Equal(t, tt.want, sdk.Qualification, "SDK")
+			require.Len(t, sdk.Pages, 4)
+			assert.Equal(t, tt.want, sdk.Pages[0].Qualification, "the first page describes the whole range")
+			require.Len(t, manifest.Datasets, 1)
+			assert.Equal(t, tt.want, manifest.Datasets[0].Qualification, "manifest: the same bounds")
+			assert.True(t, sdk.Complete)
+			assert.True(t, body.Coverage.Complete)
+			assert.Len(t, sdk.Bars, 4)
+			assert.Len(t, body.Bars, 4)
+		})
+	}
+}
+
+// rewriteLimit sets the page size of every request, so a short range is paginated.
+type rewriteLimit struct{ limit string }
+
+func (l rewriteLimit) RoundTrip(req *http.Request) (*http.Response, error) {
+	q := req.URL.Query()
+	q.Set("limit", l.limit)
+	req.URL.RawQuery = q.Encode()
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+// A refusal has the coverage state a served page would, through the SDK too.
+func TestEndToEnd_ARefusalKeepsTheCoverageState(t *testing.T) {
+	bad := rawRec(utc(2024, 1, 9, 1))
+	bad.Complete = false
+	for name, tt := range map[string]struct {
+		raw  []oanda.Record
+		is   error
+		want marketdata.Qualification
+	}{
+		"strict, invalid": {[]oanda.Record{rawRec(utc(2024, 1, 9, 0)), bad, rawRec(utc(2024, 1, 9, 2))}, barclient.ErrIncomplete,
+			marketdata.Qualification{State: marketdata.CoverageInvalid, InvalidMonths: 1, UnexplainedBars: 1}},
+		"no data": {nil, barclient.ErrNoData, marketdata.Qualification{State: marketdata.CoverageUnknown, UnknownMonths: 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storetest.Root(t)
+			if tt.raw != nil {
+				writeRaw(t, tt.raw...)
+			}
+			srv := httptest.NewServer(realHandler())
+			defer srv.Close()
+
+			_, err := barclient.Client{BaseURL: srv.URL}.Bars(context.Background(), barclient.Request{Instrument: "EURUSD", Interval: "h1",
+				From: utc(2024, 1, 9, 0), To: utc(2024, 1, 9, 3), Strict: true})
+
+			require.ErrorIs(t, err, tt.is)
+			var refused *barclient.CoverageError
+			require.ErrorAs(t, err, &refused)
+			assert.Equal(t, tt.want, refused.Qualification)
 		})
 	}
 }

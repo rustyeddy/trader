@@ -497,3 +497,36 @@ func TestReadBars_BarsMissingBeforeAnExcludedObservationAreReportedOnce(t *testi
 		})
 	}
 }
+
+// A mixed range is refused with its coverage state, the audit's.
+func TestReadBars_AMixedSeriesIsRefusedAsInvalid(t *testing.T) {
+	mixSPY(t)
+
+	page, err := ReadBars(context.Background(), nil, BarsRequest{Source: SourceStooq, Instrument: "SPY", Interval: "d1",
+		From: utc(2024, 3, 28, 0), To: utc(2024, 4, 2, 0)})
+
+	require.ErrorIs(t, err, ErrBarsMixed)
+	assert.Empty(t, page.Bars)
+	assert.False(t, page.Coverage.Complete)
+	assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageInvalid}, page.Coverage.Qualification)
+}
+
+// Where the calendar cannot judge the tail the range is not complete, and the
+// state still has what could be judged; it was an internal error.
+func TestReadBars_ATailTheCalendarDoesNotCoverIsNotComplete(t *testing.T) {
+	storetest.Root(t)
+	buildSPY(t, stooqRow("20240328", "10"))
+	req := BarsRequest{Source: SourceStooq, Instrument: "SPY", Interval: "d1", From: utc(1998, 12, 1, 0), To: utc(2024, 3, 28, 0)} // before the only bar
+
+	page, err := ReadBars(context.Background(), nil, req)
+	req.Strict = true
+	_, serr := ReadBars(context.Background(), nil, req)
+
+	require.NoError(t, err)
+	assert.False(t, page.Coverage.Complete)
+	q := page.Coverage.Qualification
+	assert.Equal(t, marketdata.CoverageIncomplete, q.State)
+	assert.Equal(t, 1, q.UnknownMonths, "December 1998")
+	assert.Positive(t, q.UnexplainedBars)
+	assert.ErrorIs(t, serr, ErrBarsIncomplete)
+}

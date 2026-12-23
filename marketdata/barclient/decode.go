@@ -67,6 +67,22 @@ var (
 	ErrNoData = errors.New("barclient: no data for the range")
 )
 
+// CoverageError is a range refused because of its data: a strict request that is
+// incomplete (ErrIncomplete), no data held (ErrNoData), or months that are not one
+// series. Use errors.As to read why the data does not qualify, and errors.Is for
+// the sentinels, which it wraps.
+type CoverageError struct {
+	// Qualification is the coverage state the server reported with the refusal; its
+	// State is unknown when it reported none.
+	Qualification marketdata.Qualification
+	err           error
+}
+
+func (e *CoverageError) Error() string { return e.err.Error() }
+
+// Unwrap returns the refusal, which wraps ErrIncomplete or ErrNoData when it is one.
+func (e *CoverageError) Unwrap() error { return e.err }
+
 // Page is the provenance of one response page, in the order served.
 type Page struct {
 	// Coverage and Data are the page's raw JSON blocks (nil when absent).
@@ -74,6 +90,9 @@ type Page struct {
 	Data     json.RawMessage
 	// Complete is the page's coverage.complete; false when coverage is absent.
 	Complete bool
+	// Qualification is the page's coverage.qualification; its State is unknown when
+	// the server does not report one.
+	Qualification marketdata.Qualification
 	// CoverageFrom is the coverage's from: where the window the page's coverage
 	// describes starts. Zero when the coverage does not say (a response from before
 	// the field existed).
@@ -109,6 +128,11 @@ type Result struct {
 	ArchiveFingerprint string
 	// Complete is true only when every page reported complete coverage.
 	Complete bool
+	// Qualification is the coverage state of the range: that of the first page,
+	// which describes the whole range, unless a later page's state supersedes it.
+	// Its State is unknown when the server does not report one, whatever Complete
+	// says.
+	Qualification marketdata.Qualification
 	// Pages holds each page's raw coverage and data, in order. Coverage describes
 	// the range once per page, so use Pages, not Coverage, for a multi-page read.
 	Pages []Page
@@ -250,6 +274,8 @@ func decodePage(src []byte) (Result, string, error) {
 	p := Page{Coverage: clone(env.Coverage), Data: clone(env.Data), Version: data.Version,
 		Fingerprint: data.Fingerprint, ArchiveFingerprint: env.Fingerprint}
 	var cov struct {
+		Qualification *marketdata.Qualification `json:"qualification"`
+
 		Complete bool       `json:"complete"`
 		From     *time.Time `json:"from"`
 		Summary  struct {
@@ -272,13 +298,21 @@ func decodePage(src []byte) (Result, string, error) {
 		return Result{}, "", fmt.Errorf("%w: excluded_bars %d without the regular session", ErrMismatch, excluded)
 	}
 	p.Complete = cov.Complete
+	// A server from before the state reports none; complete cannot stand in for it.
+	p.Qualification = marketdata.Qualification{State: marketdata.CoverageUnknown}
+	if cov.Qualification != nil {
+		if !cov.Qualification.State.Valid() {
+			return Result{}, "", fmt.Errorf("%w: unknown coverage state", ErrMismatch)
+		}
+		p.Qualification = *cov.Qualification
+	}
 	if cov.From != nil {
 		p.CoverageFrom = *cov.From
 	}
 
 	return Result{
 		Series: s, From: env.From, To: env.To, AsOf: env.AsOf, Session: env.Session, ExcludedBars: cov.Summary.ExcludedBars, RetrievedAt: env.RetrievedAt,
-		Version: p.Version, Fingerprint: p.Fingerprint, ArchiveFingerprint: p.ArchiveFingerprint, Complete: p.Complete,
+		Version: p.Version, Fingerprint: p.Fingerprint, ArchiveFingerprint: p.ArchiveFingerprint, Complete: p.Complete, Qualification: p.Qualification,
 		Pages: []Page{p}, Coverage: p.Coverage, Data: p.Data,
 	}, env.NextCursor, nil
 }

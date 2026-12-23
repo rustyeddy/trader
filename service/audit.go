@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/rustyeddy/trader/internal/clock"
+	"github.com/rustyeddy/trader/marketdata"
 	mdservice "github.com/rustyeddy/trader/marketdata/service"
 )
 
@@ -23,7 +24,8 @@ var ErrAuditFailed = errors.New("service: audit failed")
 // load: they accept months with bad records, and months with no file or bars
 // missing that the calendar does not explain. Sample, when positive, limits the
 // raw cross-check to that many months per instrument (see VerifyRequest); the
-// months and gaps are always checked over the whole range.
+// months and gaps are always checked over the whole range, and the coverage state
+// (InstrumentAudit.Qualification) still cross-checks every month.
 type AuditRequest struct {
 	Source       string
 	Instruments  []string
@@ -90,13 +92,22 @@ type AuditPartition struct {
 	Findings  []AuditFinding `json:"findings,omitempty"`
 	Omitted   int            `json:"omitted_findings,omitempty"`
 	Error     string         `json:"error,omitempty"`
+	// digest identifies the canonical file that was checked, so the evidence is
+	// used only for that file (qualify).
+	digest string
+	// rawUnreadable: Error is about the raw, not the canonical file.
+	rawUnreadable bool
 }
 
 // InstrumentAudit is everything found for one instrument: its load, as Status
 // reports it, and the raw cross-check.
 type InstrumentAudit struct {
 	SeriesStatus
-	Raw []AuditPartition `json:"raw"`
+	// Qualification is the coverage state of the selection (#840), whatever
+	// AllowBad, AllowMissing and Sample say: months a sample leaves out of Raw are
+	// still cross-checked for it. It does not change OK.
+	Qualification marketdata.Qualification `json:"qualification"`
+	Raw           []AuditPartition         `json:"raw"`
 	// MissingTail is the bars expected after the last observed one; absent when
 	// there are none. It fails the audit unless AllowMissing.
 	MissingTail *MissingTail `json:"missing_tail,omitempty"`
@@ -227,6 +238,9 @@ func Audit(ctx context.Context, log *slog.Logger, req AuditRequest) (AuditReport
 				return AuditReport{}, err
 			}
 		}
+		if ia.Qualification, err = qualifyAudit(ctx, log, req, source, r, ia.Raw); err != nil {
+			return AuditReport{}, err
+		}
 		if !ia.OK {
 			report.OK = false
 			report.Summary.InstrumentsFailing++
@@ -237,6 +251,30 @@ func Audit(ctx context.Context, log *slog.Logger, req AuditRequest) (AuditReport
 		return report, fmt.Errorf("%w: %d of %d instruments", ErrAuditFailed, report.Summary.InstrumentsFailing, len(report.Instruments))
 	}
 	return report, nil
+}
+
+// qualifyAudit is the coverage state of one instrument's audit (qualify), from
+// the audit's load, or from a permissive one when that load failed, and from the
+// months the audit has cross-checked. Only cancellation and a cross-check that
+// could not run are errors.
+func qualifyAudit(ctx context.Context, log *slog.Logger, req AuditRequest, source string, r SeriesResult, raw []AuditPartition) (marketdata.Qualification, error) {
+	got := mdservice.LoadResult{Months: r.Months, Gaps: r.Gaps, Data: r.Data, FirstBar: r.FirstBar, LastBar: r.LastBar}
+	if r.Err != nil { // the gaps may not have been judged: read all that can be
+		var err error
+		got, err = mdservice.Load(ctx, mdservice.LoadRequest{Source: source, Instrument: r.Instrument, Interval: req.Interval,
+			From: req.From, To: req.To, AllowBad: true, AllowMissing: true, SkipStale: true, AsRecorded: true})
+		if cerr := ctx.Err(); cerr != nil {
+			return marketdata.Qualification{}, cerr
+		}
+		switch {
+		case errors.Is(err, mdservice.ErrMixedSeries):
+			return marketdata.Qualification{State: marketdata.CoverageInvalid}, nil
+		case err != nil:
+			return marketdata.Qualification{State: marketdata.CoverageUnknown}, nil
+		}
+	}
+	return qualify(ctx, log, mdservice.QualifyRequest{Source: source, Instrument: r.Instrument, Interval: req.Interval,
+		From: req.From.UTC(), To: req.To.UTC(), AsOf: clock.Clock(), ObservedOnly: req.observedOnly}, got, raw)
 }
 
 // auditTail is the missing tail of one instrument's load. A stale month, or a bad
@@ -309,7 +347,7 @@ func crossCheck(ctx context.Context, log *slog.Logger, req AuditRequest, r Serie
 
 func auditPartition(p PartitionVerification) AuditPartition {
 	ap := AuditPartition{Year: p.Year, Month: int(p.Month), Path: p.Path, State: p.State, RawRows: p.RawRows,
-		Bars: p.Bars, Bad: p.Bad, Explained: p.Explained, Omitted: p.Omitted}
+		Bars: p.Bars, Bad: p.Bad, Explained: p.Explained, Omitted: p.Omitted, digest: p.Digest, rawUnreadable: p.RawUnreadable}
 	if p.Err != nil {
 		ap.Error = p.Err.Error()
 	}

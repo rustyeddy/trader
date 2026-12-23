@@ -384,6 +384,57 @@ equity session calendar and no separate manifest file in this tree (OANDA is the
 only provider and the file metadata is the manifest), so neither has a test; an
 equity provider brings its own calendar rule.
 
+** 10. The coverage state (#840)
+
+Added at the owner's request (2026-12-23). It defines a report on top of sections 3
+and 7 to 9 and changes none of their rules: what fails a load or an audit is as before.
+Two reports did change with it. A REST bars read whose tail runs past the dates the
+calendar covers was an internal error; it is now served as not complete, or refused as
+incomplete when strict. The manifest's validation now covers every canonical month held.
+
+=marketdata.Qualification= says how qualified the data of a selection is: one state and
+the counts behind it. The states, in order of precedence (the first that applies is the
+state):
+
+| State        | Meaning                                                                       |
+|--------------+-------------------------------------------------------------------------------|
+| =invalid=    | data fails validity requirements: a month with bad records or an unreadable file, months that are not one series, or an OANDA month that disagrees with its raw or whose raw cannot be read |
+| =incomplete= | expected bars are missing and nothing explains them                           |
+| =unknown=    | the evidence is insufficient: no data held, a month from another build, a date the calendar does not cover, an OANDA month with no raw to check it against, or a month whose file was replaced or could not be read again while it was checked |
+| =qualified=  | the only expected bars missing are on the list of known provider holes (section 7) |
+| =complete=   | every expected bar of the selection is present                                |
+
+A proven defect is stated even when part of the selection cannot be judged, and what
+cannot be judged prevents =qualified= and =complete=. The counts (=invalid_months=,
+=unexplained_bars=, =unknown_months=, =known_hole_bars=) keep what the state leaves out.
+
+- *One rule.* =marketdata/service.Qualify= judges the canonical data and the application
+  service adds the raw cross-check of section 8. The audit, the corpus manifest, the REST
+  bars endpoint and =barclient= report its result; none has a rule of its own.
+- *Raw is part of the evidence* (owner decision, 2026-12-22: REST and the SDK act as the
+  command line does). It counts only for the very file that was loaded. A raw problem is
+  reported in the state and never refuses or changes the bars. A trade-price series has
+  no raw partitions to check. =--sample= limits the audit's report and verdict, not the
+  state.
+- *Not missing.* Scheduled closures and bars the regular session leaves out are not
+  expected, so they never change the state.
+- *Ends of the range.* Section 7 does not judge a bar missing before the first or after
+  the last one, and a load still does not fail for it. The state does count such a bar,
+  once it is due.
+- *The manifest has two windows.* Bars are judged missing only from the first observed bar
+  to the last; how far the data reaches is freshness. Validity is judged over every
+  canonical month held, months outside those bars included. A dataset with no readable bar
+  is therefore =invalid= when a month it holds has bad records or cannot be read, although
+  its =validation= and =coverage= are absent, and =unknown= otherwise.
+- *By month.* One bad record makes every selection touching its month =invalid=. No bar is
+  judged missing inside a month of another build.
+- *Separate claims.* Freshness and quality warnings never change the state, and
+  =complete= in REST coverage and the audit's verdict keep their earlier meaning, apart
+  from the calendar tail above.
+
+The wire format, examples and migration guidance are in =docs/rest-api.md= (Coverage
+state).
+
 * Deferred
 
 Coverage of the ends of a range (a range that starts before the archive does, or

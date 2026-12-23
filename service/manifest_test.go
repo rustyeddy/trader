@@ -15,6 +15,7 @@ import (
 
 	"github.com/rustyeddy/trader/internal/store"
 	"github.com/rustyeddy/trader/internal/store/storetest"
+	"github.com/rustyeddy/trader/marketdata"
 	mdservice "github.com/rustyeddy/trader/marketdata/service"
 	"github.com/rustyeddy/trader/provider/oanda"
 )
@@ -303,6 +304,7 @@ func TestBuildManifest_ASeriesThatKeepsMovingIsReportedNotRetriedForever(t *test
 	v := datasetOf(t, m, "oanda", "EURUSD", "h1").Validation
 	assert.False(t, v.OK)
 	assert.Contains(t, v.LoadError, "republished while it was read")
+	assert.Equal(t, marketdata.CoverageUnknown, datasetOf(t, m, "oanda", "EURUSD", "h1").Qualification.State)
 }
 
 func TestBuildManifest_ReportsEachDatasetsEnrollmentAndLastRefresh(t *testing.T) {
@@ -457,4 +459,67 @@ func TestBuildManifest_ARecordThatNeverMatchesTheDataFailsValidation(t *testing.
 
 	assert.False(t, d.Validation.OK, "fails closed rather than certify bars the data does not hold")
 	assert.Contains(t, d.Validation.LoadError, "the last refresh reached 2024-01-10T13:00:00Z but the data read ends earlier")
+	assert.Equal(t, marketdata.CoverageUnknown, d.Qualification.State)
+}
+
+// A month that holds only bad records is evidence of invalid data although no bar
+// can be read from it, alone or beside a sound month (#840).
+func TestBuildManifest_AMonthOfOnlyBadRecordsIsInvalid(t *testing.T) {
+	build := func(t *testing.T) {
+		require.NoError(t, BuildCanonical(context.Background(), nil, janToMar("EURUSD"), nil))
+	}
+	t.Run("alone", func(t *testing.T) {
+		storetest.Root(t)
+		putRaw(t, "EURUSD", 2024, time.January, rec(utc(2024, 1, 9, 0), false))
+		build(t)
+
+		d := datasetOf(t, manifestAt(t, manifestNow), "oanda", "EURUSD", "h1")
+
+		assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageInvalid, InvalidMonths: 1}, d.Qualification)
+		assert.Nil(t, d.Coverage, "absent with no bar, as before")
+		assert.Nil(t, d.Validation)
+	})
+	t.Run("after a sound month", func(t *testing.T) {
+		storetest.Root(t)
+		putRaw(t, "EURUSD", 2024, time.January, rec(utc(2024, 1, 31, 23), true))
+		putRaw(t, "EURUSD", 2024, time.February, rec(utc(2024, 2, 1, 0), false))
+		build(t)
+
+		d := datasetOf(t, manifestAt(t, manifestNow), "oanda", "EURUSD", "h1")
+
+		assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageInvalid, InvalidMonths: 1}, d.Qualification)
+		assert.False(t, d.Validation.OK)
+		assert.Equal(t, 1, d.Validation.MonthsBad)
+		assert.Equal(t, 1, d.Validation.BadRecords)
+	})
+}
+
+// The audit covers every month held, so a change of those months alone is a
+// republication too: here a month of only bad records moves from March to April
+// while the row is read, with the same bars, month count and inventory reason.
+func TestBuildManifest_AMonthThatMovesWhileItIsReadIsReadAgain(t *testing.T) {
+	root := storetest.Root(t)
+	ctx := context.Background()
+	putRaw(t, "EURUSD", 2024, time.January, rec(utc(2024, 1, 31, 23), true))
+	for _, m := range []time.Month{time.February, time.March, time.April} {
+		putRaw(t, "EURUSD", 2024, m, rec(utc(2024, m, 5, 0), false))
+	}
+	require.NoError(t, BuildCanonical(ctx, nil, BuildRequest{Instruments: []string{"EURUSD"}, Interval: "h1",
+		From: utc(2024, 1, 1, 0), To: utc(2024, 5, 1, 0)}, nil))
+	dir := filepath.Join(root, "oanda", "canonical", "EURUSD", "2024")
+	require.NoError(t, os.Rename(filepath.Join(dir, "04"), filepath.Join(root, "april")))
+	calls := 0
+	audit := func(ctx context.Context, log *slog.Logger, req AuditRequest) (AuditReport, error) {
+		if calls++; calls == 1 {
+			require.NoError(t, os.RemoveAll(filepath.Join(dir, "03")))
+			require.NoError(t, os.Rename(filepath.Join(root, "april"), filepath.Join(dir, "04")))
+		}
+		return Audit(ctx, log, req)
+	}
+
+	m, err := buildManifest(ctx, nil, manifestNow, audit)
+
+	require.NoError(t, err)
+	assert.Equal(t, 2, calls, "read again")
+	assert.Equal(t, 2, datasetOf(t, m, "oanda", "EURUSD", "h1").Qualification.InvalidMonths, "February and April")
 }

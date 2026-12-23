@@ -51,6 +51,9 @@ type SeriesInventory struct {
 	State    SeriesState
 	// Months counts the canonical months on disk.
 	Months int
+	// FirstMonth and LastMonth are the first instants of the earliest and the
+	// latest canonical month on disk, readable or not; zero when there is none.
+	FirstMonth, LastMonth time.Time
 	// FirstBar and LastBar are when the earliest and the latest canonical bar
 	// open, as the readable files declare it; zero when there is none.
 	FirstBar, LastBar time.Time
@@ -210,6 +213,10 @@ func seriesState(ctx context.Context, s SeriesInventory, now time.Time) (SeriesI
 		return s, err
 	}
 	s.Months = len(keys)
+	if n := len(keys); n > 0 {
+		s.FirstMonth = time.Date(keys[0].Year, keys[0].Month, 1, 0, 0, 0, 0, time.UTC)
+		s.LastMonth = time.Date(keys[n-1].Year, keys[n-1].Month, 1, 0, 0, 0, 0, time.UTC)
+	}
 	attention := func(format string, args ...any) {
 		if s.Reason == "" {
 			s.State, s.Reason = NeedsAttention, fmt.Sprintf(format, args...)

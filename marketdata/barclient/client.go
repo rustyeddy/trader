@@ -56,7 +56,9 @@ type Client struct {
 // Bars reads every page of the range and returns them as one validated Result, or
 // an error and an empty Result: a partial result is never returned. Each page must
 // describe the requested series and range, and all pages must agree on the series'
-// data.version and data.snapshot_fingerprint (ErrVersionChanged otherwise).
+// data.version and data.snapshot_fingerprint (ErrVersionChanged otherwise). A range
+// refused for its data (incomplete, none held, or not one series) is a
+// *CoverageError, which has its coverage state.
 func (c Client) Bars(ctx context.Context, req Request) (Result, error) {
 	if err := validateRequest(req); err != nil {
 		return Result{}, err
@@ -115,7 +117,7 @@ func (c Client) Bars(ctx context.Context, req Request) (Result, error) {
 			return Result{}, err
 		}
 		if req.Strict && !page.Complete {
-			return Result{}, fmt.Errorf("%w: page %d", ErrIncomplete, n+1)
+			return Result{}, &CoverageError{Qualification: page.Qualification, err: fmt.Errorf("%w: page %d", ErrIncomplete, n+1)}
 		}
 		if n == 0 {
 			out = page
@@ -198,6 +200,9 @@ func (r *Result) join(p Result) error {
 	r.Bars = append(r.Bars, p.Bars...)
 	r.Pages = append(r.Pages, p.Pages...)
 	r.Complete = r.Complete && p.Complete
+	if p.Qualification.State.Supersedes(r.Qualification.State) {
+		r.Qualification = p.Qualification
+	}
 	return nil
 }
 
@@ -215,62 +220,85 @@ func orNull(b json.RawMessage) []byte {
 
 var safeCode = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
-// errorCode returns error.code of an error response if it is a short plain token,
-// else "". It streams the body (at most maxErrBody bytes) and stops as soon as the
-// code is read, so a refusal that carries a large coverage block after its leading
-// error object is still classified. The message is never read into the result.
-func errorCode(body io.Reader) string {
-	dec := json.NewDecoder(io.LimitReader(body, maxErrBody))
-	// enter reads the opening brace of an object.
-	enter := func() bool {
-		t, err := dec.Token()
-		return err == nil && t == json.Delim('{')
+// refusedForData reports whether an error response refuses the range because of its
+// data, and the sentinel it is classified as; nil for one that has none.
+func refusedForData(status int, code string) (sentinel error, ok bool) {
+	switch {
+	case status == http.StatusUnprocessableEntity && code == "incomplete":
+		return ErrIncomplete, true // a strict refusal
+	case status == http.StatusNotFound && code == "no_data":
+		return ErrNoData, true // not an incomplete read, and not an unknown endpoint
+	case status == http.StatusUnprocessableEntity && code == "mixed_series":
+		return nil, true
 	}
-	// next returns the next key of the current object, or "" at its end or on error.
-	next := func() string {
-		if !dec.More() {
-			return ""
+	return nil, false
+}
+
+// refusal reads an error response: error.code if it is a short plain token, else
+// "", and coverage.qualification, whose State is unknown when the body has none
+// this client understands. It streams the body (at most maxErrBody bytes) and
+// stops as soon as both are read, or at the code when it is not a refusal for the
+// data (refusedForData), so another error never waits for the rest of its body. The server writes them before the lists of
+// months and gaps, so a refusal that carries a large coverage block is still
+// classified. The message is never read into the result.
+func refusal(status int, body io.Reader) (code string, q marketdata.Qualification) {
+	q.State = marketdata.CoverageUnknown
+	dec := json.NewDecoder(io.LimitReader(body, maxErrBody))
+	// find calls visit with each key of the object that comes next; visit reads the
+	// key's value and reports whether to go on. It reports whether the object was
+	// read to its end.
+	find := func(visit func(key string) bool) bool {
+		if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+			return false
 		}
-		t, err := dec.Token()
-		k, _ := t.(string)
-		if err != nil {
-			return ""
+		for dec.More() {
+			t, err := dec.Token()
+			key, _ := t.(string)
+			if err != nil || !visit(key) {
+				return false
+			}
 		}
-		return k
+		_, err := dec.Token()
+		return err == nil
 	}
 	skip := func() bool {
 		var v json.RawMessage
 		return dec.Decode(&v) == nil
 	}
-	if !enter() {
-		return ""
-	}
-	for k := next(); k != ""; k = next() {
-		if k != "error" {
-			if !skip() {
-				return ""
-			}
-			continue
-		}
-		if !enter() {
-			return ""
-		}
-		for k := next(); k != ""; k = next() {
-			if k != "code" {
-				if !skip() {
-					return ""
+	find(func(key string) bool {
+		switch key {
+		case "error":
+			return find(func(key string) bool {
+				if key != "code" {
+					return skip()
 				}
-				continue
-			}
-			var code string
-			if dec.Decode(&code) != nil || !safeCode.MatchString(code) {
-				return ""
-			}
-			return code
+				var c string
+				if dec.Decode(&c) != nil || !safeCode.MatchString(c) {
+					return false
+				}
+				code = c
+				_, forData := refusedForData(status, code)
+				return forData
+			})
+		case "coverage":
+			return find(func(key string) bool {
+				if key != "qualification" {
+					return skip()
+				}
+				var raw json.RawMessage
+				if dec.Decode(&raw) != nil {
+					return false
+				}
+				var got marketdata.Qualification
+				if json.Unmarshal(raw, &got) == nil && got.State.Valid() {
+					q = got
+				}
+				return code == "" // with the code read, nothing after it is needed
+			})
 		}
-		return ""
-	}
-	return ""
+		return skip()
+	})
+	return code, q
 }
 
 // get returns the body of a 200 response. Errors name the status and, only if it
@@ -299,19 +327,19 @@ func (c Client) get(ctx context.Context, hc *http.Client, u string) ([]byte, err
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		code := errorCode(resp.Body)
+		code, q := refusal(resp.StatusCode, resp.Body)
 		if code == "" {
 			return nil, fmt.Errorf("barclient: server returned status %d", resp.StatusCode)
 		}
-		switch {
-		case resp.StatusCode == http.StatusUnprocessableEntity && code == "incomplete":
-			// A strict refusal: classifiable as ErrIncomplete, status and code kept.
-			return nil, fmt.Errorf("barclient: server returned status %d (%s): %w", resp.StatusCode, code, ErrIncomplete)
-		case resp.StatusCode == http.StatusNotFound && code == "no_data":
-			// No data for the range: not an incomplete read, and not an unknown endpoint.
-			return nil, fmt.Errorf("barclient: server returned status %d (%s): %w", resp.StatusCode, code, ErrNoData)
+		err := fmt.Errorf("barclient: server returned status %d (%s)", resp.StatusCode, code)
+		sentinel, forData := refusedForData(resp.StatusCode, code)
+		if sentinel != nil { // classifiable, status and code kept
+			err = fmt.Errorf("%w: %w", err, sentinel)
 		}
-		return nil, fmt.Errorf("barclient: server returned status %d (%s)", resp.StatusCode, code)
+		if forData {
+			err = &CoverageError{Qualification: q, err: err}
+		}
+		return nil, err
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {

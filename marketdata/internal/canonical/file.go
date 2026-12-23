@@ -149,6 +149,10 @@ type File struct {
 	Meta Meta
 	Bars []marketdata.Bar
 	Bad  []BadRecord
+	// Digest is the Fingerprint of the bytes the file was read from, set by Read
+	// and empty for a file made any other way: two reads with one digest read the
+	// same publication. It is not part of the format and is never written.
+	Digest string
 }
 
 // Clean reports whether the partition has no bad records. A partition that is

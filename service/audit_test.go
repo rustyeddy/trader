@@ -3,12 +3,17 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/rustyeddy/trader/internal/store"
 	"github.com/rustyeddy/trader/internal/store/storetest"
+	"github.com/rustyeddy/trader/marketdata"
 	"github.com/rustyeddy/trader/provider/oanda"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -399,4 +404,65 @@ func TestAudit_SteadySpreadsHaveNoSpreadShifts(t *testing.T) {
 	data, err := json.Marshal(got.Instruments[0])
 	require.NoError(t, err)
 	assert.NotContains(t, string(data), "spread_shifts", "the report is unchanged when there is none")
+}
+
+// mixSPY publishes SPY sessions of March 28 and April 1 2024 as two months of
+// different snapshots.
+func mixSPY(t *testing.T) {
+	t.Helper()
+	root := storetest.Root(t)
+	ctx := context.Background()
+	buildSPY(t, stooqRow("20240328", "10"), stooqRow("20240401", "20"))
+	months := map[string][]byte{}
+	for _, m := range []string{"03", "04"} {
+		month := utc(2024, 3, 1, 0)
+		if m == "04" {
+			month = utc(2024, 4, 1, 0)
+		}
+		file, err := store.Read(currentPath(t, SourceStooq, "SPY", month))
+		require.NoError(t, err)
+		months["stooq/canonical/SPY/2024/"+m+"/SPY-2024-"+m+"-d1.csv"] = file
+	}
+	require.NoError(t, os.RemoveAll(filepath.Join(root, "stooq", "versions")))
+	asOf := regexp.MustCompile(`"snapshot_as_of":"[0-9-]+"`)
+	for path, file := range months {
+		if strings.Contains(path, "/04/") {
+			require.Regexp(t, asOf, string(file))
+			file = asOf.ReplaceAll(file, []byte(`"snapshot_as_of":"2030-01-01"`))
+		}
+		require.NoError(t, store.Write(ctx, path, file))
+	}
+}
+
+// Months that are not one series fail validity: the audit cannot load them and
+// the data is invalid, not merely unjudged (#840). Only a series read where it
+// was before versions can mix them.
+func TestAudit_AMixedSeriesIsInvalid(t *testing.T) {
+	mixSPY(t)
+	ctx := context.Background()
+	req := AuditRequest{Source: SourceStooq, Instruments: []string{"SPY"}, Interval: "d1", From: utc(2024, 3, 28, 0), To: utc(2024, 4, 2, 0)}
+
+	got, err := Audit(ctx, nil, req)
+
+	require.ErrorIs(t, err, ErrAuditFailed)
+	assert.Contains(t, got.Instruments[0].LoadError, "not one series")
+	assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageInvalid}, got.Instruments[0].Qualification)
+}
+
+// A failed audit load that cannot be read again is unknown; cancellation is an
+// error, never a state.
+func TestQualifyAudit_WhatCannotBeReadIsUnknown(t *testing.T) {
+	storetest.Root(t)
+	failed := SeriesResult{Instrument: "EURUSD", Err: errors.New("read failed")}
+	req := auditReq("EURUSD")
+	req.Interval = "m1" // no load reads it
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	got, err := qualifyAudit(context.Background(), nil, req, SourceOANDA, failed, nil)
+	_, cerr := qualifyAudit(cancelled, nil, auditReq("EURUSD"), SourceOANDA, failed, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageUnknown}, got)
+	assert.ErrorIs(t, cerr, context.Canceled)
 }

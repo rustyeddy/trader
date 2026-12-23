@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/rustyeddy/trader/marketdata"
 	mdservice "github.com/rustyeddy/trader/marketdata/service"
 )
 
@@ -62,6 +63,13 @@ type ManifestDataset struct {
 	// series its composition. Absent for quote data (OANDA), whose files record
 	// none of these, and for a dataset with no canonical bar.
 	Data *SeriesData `json:"data,omitempty"`
+	// Qualification is the coverage state of the data held (#840). Bars are judged
+	// missing from the first observed bar to the last (how far the data reaches is
+	// Freshness), and validity over every canonical month held, months outside those
+	// bars included. A dataset with no readable bar is invalid when a month it holds
+	// has bad records or cannot be read, although Coverage and Validation are then
+	// absent, and unknown otherwise; one that could not be audited is unknown.
+	Qualification marketdata.Qualification `json:"qualification"`
 	// Coverage is what the canonical bars cover; absent when there are none.
 	Coverage  *ManifestCoverage `json:"coverage,omitempty"`
 	Freshness Freshness         `json:"freshness"`
@@ -227,6 +235,7 @@ func buildManifest(ctx context.Context, log *slog.Logger, now time.Time, audit a
 					d.Validation = &ManifestValidation{}
 				}
 				d.Validation.OK = false
+				d.Qualification = unknownCoverage()
 				d.Validation.LoadError = fmt.Sprintf("the last refresh reached %s but the data read ends earlier, %d times; read the manifest again",
 					d.Enrollment.LastRefresh.LastBar.UTC().Format(time.RFC3339), manifestAttempts)
 				break
@@ -283,7 +292,7 @@ func withEnrollment(rows []ManifestDataset, enrolled Enrolled) []ManifestDataset
 			reason = "requested by " + e.RequestedBy + "; being acquired, no data held yet"
 		}
 		d := ManifestDataset{Source: e.Source, Instrument: e.Instrument, Interval: e.Interval,
-			State: SeriesUnknown, Reason: reason, Freshness: Freshness{State: FreshUnknown}}
+			State: SeriesUnknown, Reason: reason, Freshness: Freshness{State: FreshUnknown}, Qualification: unknownCoverage()}
 		attach(&d, enrolled.Series)
 		rows = append(rows, d)
 		added = true
@@ -328,8 +337,8 @@ func manifestEnrollment(e Enrollment) ManifestEnrollment {
 func manifestDataset(ctx context.Context, log *slog.Logger, s mdservice.SeriesInventory, now time.Time, audit auditFunc) (ManifestDataset, error) {
 	for attempt := 1; ; attempt++ {
 		d := ManifestDataset{Source: s.Source, Instrument: s.Instrument, Interval: s.Interval, State: s.State,
-			Reason: s.Reason, Freshness: freshness(s)}
-		if s.Months == 0 || s.FirstBar.IsZero() {
+			Reason: s.Reason, Freshness: freshness(s), Qualification: unknownCoverage()}
+		if s.Months == 0 {
 			return d, nil
 		}
 		if err := auditDataset(ctx, log, s, &d, audit); err != nil {
@@ -345,7 +354,11 @@ func manifestDataset(ctx context.Context, log *slog.Logger, s mdservice.SeriesIn
 		log.Info("series republished while the manifest read it", "source", s.Source, "instrument", s.Instrument,
 			"interval", s.Interval, "attempt", attempt)
 		if attempt == manifestAttempts {
+			if d.Validation == nil {
+				d.Validation = &ManifestValidation{}
+			}
 			d.Validation.OK = false
+			d.Qualification = unknownCoverage()
 			d.Validation.LoadError = fmt.Sprintf("the series was republished while it was read, %d times; read the manifest again", attempt)
 			return d, nil
 		}
@@ -353,10 +366,11 @@ func manifestDataset(ctx context.Context, log *slog.Logger, s mdservice.SeriesIn
 	}
 }
 
-// samePublication reports whether two judgements of a series see the same bounds
+// samePublication reports whether two judgements of a series see the same months
+// held (what the audit covers), the same bounds
 // and the same latest expected bar, so a row built between them is consistent.
 func samePublication(a, b mdservice.SeriesInventory) bool {
-	return a.Months == b.Months && a.FirstBar.Equal(b.FirstBar) && a.LastBar.Equal(b.LastBar) &&
+	return a.Months == b.Months && a.FirstMonth.Equal(b.FirstMonth) && a.LastMonth.Equal(b.LastMonth) && a.FirstBar.Equal(b.FirstBar) && a.LastBar.Equal(b.LastBar) &&
 		a.Expected.Equal(b.Expected) && a.State == b.State && a.Reason == b.Reason
 }
 
@@ -374,14 +388,20 @@ func freshness(s mdservice.SeriesInventory) Freshness {
 }
 
 // auditDataset audits s over its canonical months and fills d's data, coverage
-// and validation from the report. Only cancellation is an error.
+// and validation from the report. Of a series with no readable bar it fills only
+// the coverage state, which its bad or unreadable months decide. Only cancellation
+// is an error.
 func auditDataset(ctx context.Context, log *slog.Logger, s mdservice.SeriesInventory, d *ManifestDataset, audit auditFunc) error {
-	from := monthStart(s.FirstBar)
-	to := monthStart(s.LastBar).AddDate(0, 1, 0)
 	report, err := audit(ctx, log, AuditRequest{Source: s.Source, Instruments: []string{s.Instrument}, Interval: s.Interval,
-		From: from, To: to, AllowBad: true, AllowMissing: true, observedOnly: true})
+		From: s.FirstMonth, To: s.LastMonth.AddDate(0, 1, 0), AllowBad: true, AllowMissing: true, observedOnly: true})
 	if cerr := ctx.Err(); cerr != nil {
 		return cerr
+	}
+	if s.FirstBar.IsZero() {
+		if len(report.Instruments) > 0 {
+			d.Qualification = report.Instruments[0].Qualification
+		}
+		return nil
 	}
 	if len(report.Instruments) == 0 { // the audit could not run at all
 		d.Validation = &ManifestValidation{LoadError: "the series cannot be audited"}
@@ -391,7 +411,7 @@ func auditDataset(ctx context.Context, log *slog.Logger, s mdservice.SeriesInven
 		return nil
 	}
 	ia, sum := report.Instruments[0], report.Summary
-	d.Data = ia.Data
+	d.Data, d.Qualification = ia.Data, ia.Qualification
 	if ia.Data != nil {
 		d.Feed = ia.Data.Feed
 	}
@@ -421,6 +441,11 @@ func auditDataset(ctx context.Context, log *slog.Logger, s mdservice.SeriesInven
 	}
 	d.Validation = v
 	return nil
+}
+
+// unknownCoverage is the qualification of a dataset that was not judged.
+func unknownCoverage() marketdata.Qualification {
+	return marketdata.Qualification{State: marketdata.CoverageUnknown}
 }
 
 // timeOrNil is t in UTC, or nil when it is zero.

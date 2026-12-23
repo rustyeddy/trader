@@ -319,3 +319,32 @@ func TestDecode_ExposesFingerprintVersionAndRetrievedAt(t *testing.T) {
 	assert.Equal(t, "sha256:54b6ee6b", res.Fingerprint)
 	assert.Equal(t, "sha256:top", res.ArchiveFingerprint)
 }
+
+// qualifiedPage is a saved one-bar response whose coverage is coverage.
+func qualifiedPage(coverage string) []byte {
+	return []byte(`{"source":"oanda","instrument":"EURUSD","interval":"h1","from":"2024-01-09T00:00:00Z","to":"2024-01-09T01:00:00Z","bars":[],"coverage":` + coverage + `}`)
+}
+
+func TestDecodeUnverified_TheCoverageState(t *testing.T) {
+	t.Run("reported", func(t *testing.T) {
+		got, err := barclient.DecodeUnverified(qualifiedPage(`{"complete":true,"qualification":{"state":"qualified","known_hole_bars":3}}`))
+
+		require.NoError(t, err)
+		want := marketdata.Qualification{State: marketdata.CoverageQualified, KnownHoleBars: 3}
+		assert.Equal(t, want, got.Qualification)
+		assert.Equal(t, want, got.Pages[0].Qualification)
+		assert.True(t, got.Complete)
+	})
+	t.Run("a server from before the state is unknown, whatever complete says", func(t *testing.T) {
+		got, err := barclient.DecodeUnverified(qualifiedPage(`{"complete":true}`))
+
+		require.NoError(t, err)
+		assert.Equal(t, marketdata.CoverageUnknown, got.Qualification.State)
+		assert.True(t, got.Complete)
+	})
+	t.Run("a state the client does not know is refused", func(t *testing.T) {
+		_, err := barclient.DecodeUnverified(qualifiedPage(`{"qualification":{"state":"mostly"}}`))
+
+		assert.ErrorIs(t, err, barclient.ErrMismatch)
+	})
+}

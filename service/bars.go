@@ -36,7 +36,8 @@ var (
 	// with it holds what could be read, and its coverage lists what is missing.
 	ErrBarsIncomplete = errors.New("service: the bars are incomplete")
 	// ErrBarsMixed reports months of the range that are not one series, such as two
-	// snapshots of trade data. Nothing is served until the series is rebuilt.
+	// snapshots of trade data. Nothing is served until the series is rebuilt: the
+	// page returned with it has no bars, and its coverage only the state, invalid.
 	ErrBarsMixed = errors.New("service: the range mixes series")
 )
 
@@ -94,11 +95,16 @@ type BarsCoverage struct {
 	// equals the page's From, so a saved page can show whether it is the whole
 	// range or the tail of a longer read.
 	From time.Time
+	// Qualification is the coverage state of the same window (#840), the one Audit
+	// gives it, raw cross-check included. Complete is kept as it was and is a different claim: it is true with known holes, and it
+	// does not judge the bars expected before the first observed one.
+	Qualification marketdata.Qualification
 	// Complete is true when no month is bad, missing or stale, no gap is
 	// unexplained and no expected bar is missing after the last observed one, over the range from the start of the page (the gap just before
 	// the page's first bar included) to the end of the range: the first page
 	// describes the whole range, a later page only what remains. Known closures and known provider holes are reported and still
-	// complete.
+	// complete. False too when the calendar does not reach the bars expected after
+	// the last observed one.
 	Complete bool
 	Summary  CoverageSummary
 	// Months are the months overlapping this page's window that are not loaded
@@ -142,7 +148,8 @@ type BarsPage struct {
 // ReadBars returns one page of canonical bars for the request, with the coverage of
 // the page's window. The bars are of the regular session unless req.AsRecorded;
 // pages are of the selected bars, so an excluded span neither repeats nor omits one. It reads only what the market-data domain service reads
-// (canonical files; never a provider, never the network) and applies its policy
+// (canonical files, and for the coverage state the OANDA raw partitions they are
+// checked against; never a provider, never the network) and applies its policy
 // without failing on what is missing: bad months contribute their good bars, missing
 // and stale months contribute none (a stale month's bars are never used), and every
 // such month and every gap is reported in the coverage. Strict turns an incomplete
@@ -185,7 +192,10 @@ func ReadBars(ctx context.Context, log *slog.Logger, req BarsRequest) (BarsPage,
 			return BarsPage{}, fmt.Errorf("%w: %w", ErrInvalidBarsRequest, err)
 		}
 		if errors.Is(err, mdservice.ErrMixedSeries) {
-			return BarsPage{}, fmt.Errorf("%w: %w", ErrBarsMixed, err)
+			return BarsPage{Source: source, Instrument: req.Instrument, Interval: req.Interval, From: from, To: to, AsOf: req.AsOf.UTC(),
+				Session:  SessionSelection(req.AsRecorded),
+				Coverage: BarsCoverage{From: start, Qualification: marketdata.Qualification{State: marketdata.CoverageInvalid}},
+			}, fmt.Errorf("%w: %w", ErrBarsMixed, err)
 		}
 		return BarsPage{}, err
 	}
@@ -207,7 +217,10 @@ func ReadBars(ctx context.Context, log *slog.Logger, req BarsRequest) (BarsPage,
 		tailReq.LastBar = b.Time
 	}
 	tail, err := missingTail(tailReq, got.Months)
-	if err != nil {
+	// Where the calendar does not reach, the tail is not known to be whole: the
+	// range is not complete, and its coverage state says what could be judged.
+	tailUnknown := errors.Is(err, mdservice.ErrOutsideCalendar)
+	if err != nil && !tailUnknown {
 		return BarsPage{}, fmt.Errorf("bars: judging the bars expected after the last one: %w", err)
 	}
 
@@ -248,11 +261,20 @@ func ReadBars(ctx context.Context, log *slog.Logger, req BarsRequest) (BarsPage,
 	case !req.After.IsZero():
 		lo = req.After.UTC().Add(time.Nanosecond)
 	}
+	qualification, err := qualify(ctx, log, mdservice.QualifyRequest{Source: source, Instrument: req.Instrument, Interval: req.Interval,
+		From: start, To: to, AsOf: tailReq.AsOf}, got, nil)
+	if err != nil {
+		return BarsPage{}, err
+	}
 	// A gap after the last selected bar is bounded only by a bar the session
 	// selection excluded. Nothing selected follows it, so it is the tail's to
 	// report (above), and listing it here would report the same bars twice.
 	got.Gaps = slices.DeleteFunc(got.Gaps, func(g Gap) bool { return g.Start.After(got.LastBar) })
 	page.Coverage = coverageOf(got, lo, end)
+	page.Coverage.Qualification = qualification
+	if tailUnknown {
+		page.Coverage.Complete = false
+	}
 	if tail != nil {
 		page.Coverage.Complete = false
 		page.Coverage.Summary.TailMissingBars = tail.Bars

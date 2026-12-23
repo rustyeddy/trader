@@ -113,9 +113,15 @@ type MonthStatus struct {
 	Good, Bad int
 	// Reason says why a month is stale or bad.
 	Reason string
+	// Unreadable is true for a Stale month whose file cannot be read as canonical:
+	// it fails validity, not only the build in force.
+	Unreadable bool
 	// BadReasons counts the file's bad records by reason (incomplete, duplicate,
 	// non-session and the rest); nil when it has none.
 	BadReasons map[string]int
+	// Digest identifies the bytes of the file that was read; empty when none could
+	// be. A Verification with the same Digest checked the same file.
+	Digest string
 }
 
 // GapKind says whether the market calendar explains a gap in a series.
@@ -418,6 +424,10 @@ func firstExpectedSession(policy string, from, to, now time.Time) (time.Time, bo
 	return s.Open, ok, err
 }
 
+// ErrOutsideCalendar reports a date the series' calendar does not cover, so the
+// bars expected there cannot be told.
+var ErrOutsideCalendar = canonical.ErrOutsideCalendar
+
 // MissingTailRequest asks how many bars a series should have after the last one
 // observed in a range, which Load does not judge.
 type MissingTailRequest struct {
@@ -557,12 +567,12 @@ func loadMonth(ctx context.Context, req LoadRequest, series canonical.Series, ms
 		if SupportsSeries(req.Source, req.Instrument, req.Interval) {
 			schema = canonical.SchemaTrade
 		}
-		st.State, st.Reason = Stale, "not readable as "+schema+": "+firstLine(err)
+		st.State, st.Reason, st.Unreadable = Stale, "not readable as "+schema+": "+firstLine(err), true
 		return st, canonical.File{}, nil
 	case err != nil:
 		return st, canonical.File{}, err
 	}
-	st.Good, st.Bad = len(f.Bars), len(f.Bad)
+	st.Good, st.Bad, st.Digest = len(f.Bars), len(f.Bad), f.Digest
 	for _, b := range f.Bad {
 		if st.BadReasons == nil {
 			st.BadReasons = map[string]int{}
