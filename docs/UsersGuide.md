@@ -793,7 +793,7 @@ The scanner, the ATR study and the indicators a strategy client runs itself are 
 of gaps; they report nothing about them (a strategy client will be able to ask for them,
 #850). The result a strategy client receives lists at most the first 1000 rows of
 `trades` and of `open`; `trades_affected` and `open_affected` are the full counts, and
-run.json and the CLI have every row.
+run.json has every row, and the printed totals use them all.
 
 The strategy and account are fixed, the ones the EMAX scenarios use: EMAX (windows 2
 and 4, a 1% stop) on each instrument and a 10,000 USD account. The engine trades the

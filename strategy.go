@@ -90,9 +90,9 @@ type emax struct {
 	// signal state, not the actual position: the last entry signal consumed
 	pos     direction // side it is in (noDirection: flat)
 	pending direction // side to open on the next bar, after a flipping close
-	// pendingSpan is whether an EMA spanned a gap when the crossover chose pending: the
-	// signal waited through the missing bars if one did, even when the mark has expired
-	// by the bar the order is sent on. It is only recorded, for the report.
+	// pendingSpan is whether an EMA spanned a gap when the crossover chose pending, kept
+	// because the mark can expire by the bar the order is sent on. It is only recorded,
+	// for the report.
 	pendingSpan bool
 
 	// exited is execution knowledge, kept apart from the signal: true once the

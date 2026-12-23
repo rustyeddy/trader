@@ -101,7 +101,7 @@ type MissingObservations struct {
 //   - Signal: EMAX only; an EMA spanned a gap when it chose the side or when it sent the
 //     order. Omitted (false) when the strategy cannot say (see SignalKnown).
 //
-// A trade opened and closed on the closing bar has Entry only. MissingBars is the
+// A trade opened and closed on the closing bar has only Entry for that gap. MissingBars is the
 // missing bars of the gaps counted in Entry and Holding. EntryTime and ExitTime are the
 // bars' opening times and PnL is the trade's observed realized P&L.
 type TradeExposure struct {

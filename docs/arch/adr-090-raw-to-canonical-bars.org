@@ -532,7 +532,9 @@ and the bars' times; =Kind= is a classification made afterwards from the reviewe
    kinds of gap than closures (a known hole, and an unexplained gap a run allowed) get
    the same rule; a closure, a weekend and a session exclusion are not gaps and keep
    today's behaviour exactly. This changes trading results of runs that cross a gap with
-   an entry pending: it is its own change (#849), and is not built.
+   an entry pending: it is its own change (#849), and is not built. The owner also decided
+   that EMAX will send no opposite open when a gap falls between a flip's crossover and
+   that open, and will stay flat until its next crossover (#849, not built).
 2. *Exits.* An exit that falls in a gap waits for the next valid bar and fills at that
    bar's real prices, never at a level assumed to have traded inside the gap. The engine
    already does this (stops, targets and trailing stops are tested only against observed
@@ -636,11 +638,11 @@ when the missing interval ended, and is not used for the report.
 | =entry=      | /d < End/ and /c <= e/                              | the order waited through the gap (the owner's test: decided before the gap's End, as for the entry rule, #849) and the gap closed on or before the entry bar, an entry that fills at the open of the closing bar included; an order decided at or after End is not entry exposure, an entry decided on the first bar after a gap included; a resting order that fills later counts the same; a head gap counts like any other |
 | =holding=    | /e < c <= x/ (for an open position, /c > e/)        | the position was open across the gap; stops, targets, margin and equity were not observed inside it; a stopless position is exposed the same, with no stop to compare against |
 | =exit=       | /c = x/ and /c > e/ (trades only)                   | the trade closed on the first bar after the gap, at that bar's prices; a stop or target inside that bar, or a closeout at its close, can be later than its open, and none is shown to have been reached inside the gap; implies =holding= |
-| =signal=     | EMAX only: an EMA it used spanned a gap when it chose the side or when it sent the order | for a flip the side is chosen at the crossover and the order is sent on the next bar; the flag combines the marks of both bars (the signal waited through the missing bars if either was marked); an immediate entry has one bar; a gap closed in the warm-up counts; the flag rides =order.gapSignal=; false is not claimed for a strategy that cannot say (=signal_known=) |
+| =signal=     | EMAX only: an EMA it used spanned a gap when it chose the side or when it sent the order | for a flip the side is chosen at the crossover and the order is sent on the next bar; the flag is set when an EMA was within the reach of a gap on either bar; an immediate entry has one bar; a gap closed in the warm-up counts; the flag rides =order.gapSignal=; false is not claimed for a strategy that cannot say (=signal_known=) |
 | =tail_gap=   | an open position's instrument has a gap after its last bar | the final mark is the last observed close; position only |
 
-Beside the boundaries: a trade opened and closed on the closing bar has =entry= only (it
-was not open across the gap, so no =holding= or =exit=); a gap closed on the bar after the
+Beside the boundaries: a trade opened and closed on the closing bar has, for that gap,
+=entry= but neither =holding= nor =exit= (it was not open across the gap); a gap closed on the bar after the
 exit bar is not exposure; a gap closed on the bar before the exit bar is =holding=, not
 =exit=; several gaps on a trade each count once and their missing bars add up
 (=missing_bars=); a reversal sent as a close and an opposite open in one group, both
@@ -717,7 +719,7 @@ addition as =max_drawdown= and =price_series= before it, and the protocol's own 
 for gaps is #850. A result over 16 MiB is not delivered at all, and the report has a row
 for each affected trade, so the server cuts the message it sends a client to the first
 1000 rows of =trades= and of =open= (=trades_affected= and =open_affected= keep the full
-counts, so a reader sees that rows were left out); run.json and the CLI keep every row.
+counts, so a reader sees that rows were left out). run.json keeps every row, and the printed totals use them all.
 
 *Scope.* Gaps are told to the replay's built-in strategy only. The scanner
 (=runEMAScan=), the ATR study (=runATRStudy=), the single-bar =backtest.run= and the

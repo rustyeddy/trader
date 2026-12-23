@@ -77,7 +77,7 @@ const maxWireRows = 1000
 // wireSummary is the summary as the strategy client receives it: the same, with at most
 // maxWireRows rows in each list of the missing-observations report. The counts
 // (trades_affected, open_affected) keep the full numbers, so a reader sees that rows were
-// left out. run.json and the CLI keep every row. The summary passed in is not changed.
+// left out. run.json keeps every row. The summary passed in is not changed.
 func wireSummary(s service.BacktestSummary) service.BacktestSummary {
 	m := s.Missing
 	if m == nil || len(m.Trades) <= maxWireRows && len(m.Open) <= maxWireRows {
