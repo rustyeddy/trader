@@ -91,9 +91,16 @@ func mergeSeries(series []marketdata.Series) ([]marketdata.Bar, error) {
 // frame is the bars that became available at one moment, one per instrument, in
 // instrument order. It holds only fresh bars: an instrument with no bar at that
 // moment is absent, never represented by an older value.
+//
+// gaps are the known missing observations that the frame's bars close (see
+// gapRevealer): the engine's own record, the same for every strategy. told is the part
+// of it a gapAware strategy is told of: the gaps it can place, because it was given an
+// earlier bar of the instrument.
 type frame struct {
 	availableAt time.Time
 	bars        []marketdata.Bar
+	gaps        []marketdata.Gap
+	told        []marketdata.Gap
 }
 
 // frames groups the sequence from mergedBars by availableAt. In a replay a frame
@@ -121,4 +128,97 @@ func frames(bars iter.Seq2[marketdata.Bar, error]) iter.Seq2[frame, error] {
 			yield(pending, nil)
 		}
 	}
+}
+
+// gapRevealer attaches each series' gaps to the bar that closes them as the bars are
+// replayed, in delivery order (#843). Every selected bar of a series is passed to it,
+// the warm-up bars too, whatever strategy runs: the engine's record of which gap a bar
+// closes does not depend on the strategy. A gap is closed by the first bar for its
+// instrument with Time >= the gap's End, the instrument's first bar included, so a gap
+// before the first bar is attached to it like any other (the entry rule, #849, uses
+// it). That bar is not always at End: a weekend, or a change of class, can end a gap
+// before the bar. A gap that no later bar closes is attached to nothing: it is for
+// reports. Which gaps a strategy is told of is a separate filter (attach). Gaps are read
+// from Series.Gaps here and nowhere else in the engine.
+type gapRevealer struct {
+	cursors map[string]*gapCursor
+}
+
+// gapCursor is one instrument's gaps, in order, and how many have been closed or
+// passed.
+type gapCursor struct {
+	gaps []marketdata.Gap
+	next int
+	last time.Time // the opening time of the latest bar passed
+}
+
+// newGapRevealer is nil when no series has gaps, so a run without them pays one nil
+// check per bar.
+func newGapRevealer(series []marketdata.Series) *gapRevealer {
+	var r *gapRevealer
+	for _, s := range series {
+		if len(s.Gaps) == 0 {
+			continue
+		}
+		if r == nil {
+			r = &gapRevealer{cursors: make(map[string]*gapCursor)}
+		}
+		r.cursors[s.Instrument] = &gapCursor{gaps: s.Gaps}
+	}
+	return r
+}
+
+// closing returns the gaps the bar closes, each once, and the opening time of the
+// instrument's selected bar before it (zero for its first bar, whose gaps are the ones
+// before it). Call it once for every selected bar, in the order they are replayed.
+func (r *gapRevealer) closing(b marketdata.Bar) ([]marketdata.Gap, time.Time) {
+	if r == nil {
+		return nil, time.Time{}
+	}
+	c := r.cursors[b.Instrument]
+	if c == nil {
+		return nil, time.Time{}
+	}
+	prev := c.last
+	c.last = b.Time
+	start := c.next
+	for c.next < len(c.gaps) && !c.gaps[c.next].End.After(b.Time) {
+		c.next++
+	}
+	if c.next == start {
+		return nil, time.Time{}
+	}
+	return c.gaps[start:c.next:c.next], prev
+}
+
+// attach sets the frame's gaps from its live bars and returns the gaps of its warm-up
+// bars (those that opened before tradeFrom, when it is not zero) that a strategy given
+// warm-up bars is told: they are not part of the frame the trader processes. warmed says
+// the strategy is given warm-up bars. A gap of a live bar goes to f.gaps whatever the
+// strategy, and to f.told when the strategy was given an earlier bar of the instrument:
+// any live one, or a warm-up one if it is warmed. A gap before the instrument's first bar
+// follows no bar, so it is never told. Without gaps in the run it does nothing.
+func (r *gapRevealer) attach(f *frame, tradeFrom time.Time, warmed bool) (warmTold []marketdata.Gap) {
+	if r == nil {
+		return nil
+	}
+	isWarm := func(at time.Time) bool { return !tradeFrom.IsZero() && at.Before(tradeFrom) }
+	for _, b := range f.bars {
+		gaps, prev := r.closing(b)
+		if len(gaps) == 0 {
+			continue
+		}
+		follows := !prev.IsZero() // a bar came before the gap
+		if isWarm(b.Time) {
+			if follows {
+				warmTold = append(warmTold, gaps...)
+			}
+			continue
+		}
+		f.gaps = append(f.gaps, gaps...)
+		if follows && (warmed || !isWarm(prev)) {
+			f.told = append(f.told, gaps...)
+		}
+	}
+	return warmTold
 }

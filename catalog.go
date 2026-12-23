@@ -310,6 +310,12 @@ func (c *catalog) normalize(md *marketdata.Series) error {
 	for i := range md.Bars {
 		md.Bars[i].Instrument = key
 	}
+	if len(md.Gaps) > 0 { // on a copy: the caller's series keeps its own
+		md.Gaps = slices.Clone(md.Gaps)
+		for i := range md.Gaps {
+			md.Gaps[i].Instrument = key
+		}
+	}
 	return nil
 }
 

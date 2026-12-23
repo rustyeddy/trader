@@ -52,9 +52,10 @@
 // level can stay for as long as it lasts. Gaps.Since gives the exact distance for a
 // threshold of a caller's own.
 //
-// Nothing calls NoteGap in a backtest yet: the replay does not deliver gaps to a
-// strategy until a later step of #843, so a built-in strategy's indicators report no
-// gaps today.
+// In a backtest the replay tells a strategy of gaps if it implements the root
+// package's optional gapAware, and EMAX notes them on its EMAs. An indicator in a
+// remote strategy, a scanner or a study is not told: it reports no gaps unless its
+// caller calls NoteGap.
 //
 // The package knows nothing of strategies, brokers, accounts or services, and a
 // test keeps it so. It is not a framework: there is no registry or factory, and a

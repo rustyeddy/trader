@@ -32,6 +32,29 @@ type warmer interface {
 	warm(ctx context.Context, bars []marketdata.Bar) error
 }
 
+// gapAware is implemented by a strategy that wants to be told of known missing
+// observations (#843). It is told of a gap in the frame of the first bar delivered
+// after it (the closing bar): after the broker has processed that frame, and before the
+// feedback and before the strategy sees the frame's bars, and never earlier. A frame the
+// broker refuses tells it nothing. Nothing learns of a gap before it could be observed:
+// a gap's Start, End and Bars follow from the bars already seen and the calendar, and
+// the closing bar exists when the strategy is told, but its values are given only in
+// onBars. Kind is a classification made afterwards from a reviewed list, not something
+// known at replay time. A strategy is told only of a gap that follows a bar it was given:
+// none before the first bar of an instrument it was given (the engine keeps those, for
+// its own rules), and none after the last.
+// During the warm-up the gaps of the warm-up bars are told before those bars are given
+// to warm. A strategy that does not implement it, a remote one included, is not told and
+// behaves as it always did; the engine's own record of the gaps does not depend on it.
+//
+// The gaps are borrowed: read-only, and valid only for the call. onGaps only updates
+// the strategy's own state (as EMAX notes the gap on its indicators). It returns no
+// order, and an order the strategy returned earlier is the engine's from then on, not to
+// be changed. Orders come from onBars.
+type gapAware interface {
+	onGaps(gaps []marketdata.Gap)
+}
+
 // eachBar adapts a decision made one bar at a time: it asks decide about every bar
 // of the group in order and returns the orders it gave, in that order. A decision
 // that is only a bar-by-bar rule cannot fail, so the error is always nil.
@@ -48,6 +71,8 @@ func eachBar(ctx context.Context, bars []marketdata.Bar, decide func(context.Con
 var (
 	_ feedbacker = (*emax)(nil)
 	_ feedbacker = (*emaxEach)(nil)
+	_ gapAware   = (*emax)(nil)
+	_ gapAware   = (*emaxEach)(nil)
 )
 
 // emax is the EMA crossover strategy: long while the short EMA is above the long
@@ -90,6 +115,17 @@ func (e *emax) warm(_ context.Context, bars []marketdata.Bar) error {
 		emaOnBar(e.emaLong, b)
 	}
 	return nil
+}
+
+// onGaps tells both EMAs that observations are missing before the bar this frame
+// delivers, which is the next one they are fed, in the warm-up or in the run. The EMAs
+// keep running: the gap changes no value and no signal, only what they report in
+// Gaps. EMAX trades one instrument, so every gap told to it is its own.
+func (e *emax) onGaps(gaps []marketdata.Gap) {
+	if len(gaps) > 0 {
+		e.emaShort.NoteGap()
+		e.emaLong.NoteGap()
+	}
 }
 
 // onBars is onBar for each bar of the group.
@@ -345,6 +381,16 @@ func (s *emaxEach) warm(ctx context.Context, bars []marketdata.Bar) error {
 // the group's instrument order.
 func (s *emaxEach) onBars(ctx context.Context, bars []marketdata.Bar) ([]*order, error) {
 	return eachBar(ctx, bars, s.onBar)
+}
+
+// onGaps hands each gap to its instrument's emax; gaps of instruments it was not
+// given are ignored.
+func (s *emaxEach) onGaps(gaps []marketdata.Gap) {
+	for i, g := range gaps {
+		if e, ok := s.byInstrument[g.Instrument]; ok {
+			e.onGaps(gaps[i : i+1])
+		}
+	}
 }
 
 // feedback hands each event to its instrument's emax; events of instruments it

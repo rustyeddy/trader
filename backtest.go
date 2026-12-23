@@ -14,6 +14,9 @@ import (
 )
 
 type backtest struct {
+	// tap, when not nil, sees each frame as the trader is given it, gaps included. It
+	// is for tests.
+	tap func(frame)
 }
 
 // run replays bars through the trader one bar at a time: each bar is a group of
@@ -62,6 +65,8 @@ func (bt *backtest) runSeriesFrom(ctx context.Context, tr *trader, tradeFrom tim
 		}
 	}
 	w, _ := tr.strategy.(warmer)
+	ga, _ := tr.strategy.(gapAware)
+	reveal := newGapRevealer(series) // nil without gaps; the same whatever the strategy
 	var last marketdata.Bar
 	for f, err := range frames(mergedBars(ctx, series...)) {
 		if err != nil {
@@ -69,6 +74,7 @@ func (bt *backtest) runSeriesFrom(ctx context.Context, tr *trader, tradeFrom tim
 		}
 		last = f.bars[len(f.bars)-1]
 
+		warmTold := reveal.attach(&f, tradeFrom, w != nil)
 		if !tradeFrom.IsZero() {
 			var warm []marketdata.Bar
 			live := make([]marketdata.Bar, 0, len(f.bars))
@@ -80,6 +86,11 @@ func (bt *backtest) runSeriesFrom(ctx context.Context, tr *trader, tradeFrom tim
 				}
 			}
 			if len(warm) > 0 && w != nil {
+				// Warm-up bars are given to the strategy here, not in a frame the
+				// broker sees, so their gaps are told here, before the bars.
+				if ga != nil && len(warmTold) > 0 {
+					ga.onGaps(warmTold)
+				}
 				if err := w.warm(ctx, warm); err != nil {
 					return fmt.Errorf("warm-up: %w", err)
 				}
@@ -88,6 +99,9 @@ func (bt *backtest) runSeriesFrom(ctx context.Context, tr *trader, tradeFrom tim
 				continue
 			}
 			f.bars = live
+		}
+		if bt.tap != nil {
+			bt.tap(f)
 		}
 		if err := tr.onFrame(ctx, f); err != nil {
 			return err

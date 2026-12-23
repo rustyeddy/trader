@@ -1158,3 +1158,50 @@ func journalLines(t *testing.T, journal string) []map[string]any {
 	}
 	return lines
 }
+
+// withHole removes the bars from..to-1 and lists the hole they leave as a
+// known hole of the series.
+func withHole(s marketdata.Series, from, to int) marketdata.Series {
+	out := s
+	out.Bars = append(slices.Clone(s.Bars[:from]), s.Bars[to:]...)
+	out.Gaps = []marketdata.Gap{{Instrument: s.Instrument, Kind: marketdata.GapKnownHole,
+		Start: s.Bars[from].Time, End: s.Bars[to].Time, Bars: to - from}}
+	return out
+}
+
+// Telling EMAX of a gap changes no order, fill, trade, summary or file: a run over a
+// series with a known hole is byte for byte the run over the same bars with no gap
+// listed. The warm-up variant puts the hole before the range.
+func TestRunSeriesWith_TellingEMAXOfAGapChangesNothingItWrites(t *testing.T) {
+	captureLogs(t)
+	for _, tc := range []struct {
+		name     string
+		from, to int
+		tradeAt  time.Time
+	}{
+		{"inside the range", 5, 8, time.Time{}},
+		{"inside the warm-up", 2, 4, hour(6)},
+		{"across the boundary", 4, 8, hour(6)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := func(withGaps bool) (summary, journal, account string) {
+				eur, gbp := withHole(wave("EURUSD", 1, upThenDown...), tc.from, tc.to), wave("GBPUSD", 2, upThenDown...)
+				if !withGaps {
+					eur.Gaps = nil
+				}
+				var j, a bytes.Buffer
+				res, err := RunSeriesWith(context.Background(), RunOptions{Journal: &j, Account: &a}, "x", tc.tradeAt, eur, gbp)
+				require.NoError(t, err)
+				var out bytes.Buffer
+				require.NoError(t, res.Write(&out))
+				return out.String(), j.String(), a.String()
+			}
+			s1, j1, a1 := run(false)
+			s2, j2, a2 := run(true)
+			assert.Equal(t, s1, s2)
+			assert.Equal(t, j1, j2)
+			assert.Equal(t, a1, a2)
+			assert.NotEmpty(t, j1, "the run traded")
+		})
+	}
+}
