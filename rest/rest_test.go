@@ -853,8 +853,8 @@ func TestEndToEnd_ASavedPageShowsWhetherItIsTheWholeRange(t *testing.T) {
 
 // The wire format of a real handler response, frozen from the response before
 // coverage.from existed (generated on main at d827f48, independently of this
-// change). The only differences are coverage.from and, since #842, session and
-// coverage.summary.excluded_bars.
+// change). The only differences are coverage.from and, since #842, session,
+// coverage.summary.excluded_bars and coverage.inputs.
 const goldenBarsResponse = `{"source":"oanda","instrument":"EURUSD","interval":"h1","from":"2024-01-09T00:00:00Z","to":"2024-01-09T03:00:00Z","as_of":"2024-01-09T04:00:00Z","bars":[` +
 	`{"time":"2024-01-09T00:00:00Z","available_at":"2024-01-09T01:00:00Z","volume":100,"bid":{"open":"1.10000","high":"1.10100","low":"1.09900","close":"1.10050"},"ask":{"open":"1.10010","high":"1.10110","low":"1.09910","close":"1.10060"},"mid":{"open":"1.10005","high":"1.10105","low":"1.09905","close":"1.10055"}},` +
 	`{"time":"2024-01-09T01:00:00Z","available_at":"2024-01-09T02:00:00Z","volume":100,"bid":{"open":"1.10000","high":"1.10100","low":"1.09900","close":"1.10050"},"ask":{"open":"1.10010","high":"1.10110","low":"1.09910","close":"1.10060"},"mid":{"open":"1.10005","high":"1.10105","low":"1.09905","close":"1.10055"}},` +
@@ -872,7 +872,21 @@ func TestEndToEnd_TheWireFormatIsTheOldOnePlusTheNewFields(t *testing.T) {
 	rec := get(t, realHandler(), BarsPath+"?instrument=EURUSD&interval=h1&from=2024-01-09T00:00:00Z&to=2024-01-09T03:00:00Z&as_of=2024-01-09T04:00:00Z")
 
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.JSONEq(t, goldenBarsResponse, rec.Body.String())
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	coverage := body["coverage"].(map[string]any)
+	inputs := coverage["inputs"].([]any)
+	require.Len(t, inputs, 1)
+	in := inputs[0].(map[string]any)
+	assert.EqualValues(t, 2024, in["year"])
+	assert.EqualValues(t, 1, in["month"])
+	for _, k := range []string{"raw_fingerprint", "builder_version", "validator_version", "availability_policy"} {
+		assert.NotEmpty(t, in[k], k)
+	}
+	delete(coverage, "inputs") // its fingerprint is the fixture's, checked above
+	rest, err := json.Marshal(body)
+	require.NoError(t, err)
+	assert.JSONEq(t, goldenBarsResponse, string(rest))
 }
 
 // The error bodies that carry coverage carry the same marker, so a refused strict

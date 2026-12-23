@@ -431,3 +431,24 @@ func TestReadBars_AContinuationCountsTheExclusionsStillAhead(t *testing.T) {
 	// Pages: Friday 20:00, Sunday 22:00, Sunday 23:00, the next Sunday 22:00.
 	assert.Equal(t, []int{5, 2, 2, 0}, counts)
 }
+
+func TestReadBars_CoverageIdentifiesTheMonthsFromThePageOn(t *testing.T) {
+	storetest.Root(t)
+	putRaw(t, "EURUSD", 2024, time.January, quote(utc(2024, 1, 31, 23), "1.10000", 2))
+	putRaw(t, "EURUSD", 2024, time.February, quote(utc(2024, 2, 1, 0), "1.10000", 2), quote(utc(2024, 2, 1, 1), "1.10000", 2))
+	buildCanonical(t, janToMar("EURUSD"))
+	req := barsReq(utc(2024, 1, 31, 23), utc(2024, 2, 1, 2))
+	req.Limit = 1
+
+	var months [][]time.Month
+	for _, p := range pages(t, req) {
+		var got []time.Month
+		for _, in := range p.Coverage.Inputs {
+			assert.NotEmpty(t, in.RawFingerprint)
+			got = append(got, in.Month)
+		}
+		months = append(months, got)
+	}
+
+	assert.Equal(t, [][]time.Month{{time.January, time.February}, {time.February}, {time.February}}, months)
+}

@@ -106,6 +106,10 @@ type BarsCoverage struct {
 	// Gaps are the runs of missing bars that start in this page's window, of every
 	// kind (closure, known hole, unexplained): the rows that are missing.
 	Gaps []Gap
+	// Inputs identify the canonical months of quote data read from From to the
+	// end of the range: what the bars and ExcludedBars come from. Empty for trade
+	// data (BarsPage.Data).
+	Inputs []PartitionInput
 	// MissingTail is set on the last page only, where the tail falls, when
 	// expected bars are missing after the last observed one by the current time (or
 	// AsOf, if earlier).
@@ -300,6 +304,11 @@ func coverageOf(got mdservice.LoadResult, lo, end time.Time) BarsCoverage {
 		ms := time.Date(m.Year, m.Month, 1, 0, 0, 0, 0, time.UTC)
 		if ms.Before(end) && ms.AddDate(0, 1, 0).After(lo) {
 			c.Months = append(c.Months, m)
+		}
+	}
+	for _, in := range got.Inputs {
+		if time.Date(in.Year, in.Month+1, 1, 0, 0, 0, 0, time.UTC).After(lo) {
+			c.Inputs = append(c.Inputs, in)
 		}
 	}
 	for _, g := range got.Gaps {

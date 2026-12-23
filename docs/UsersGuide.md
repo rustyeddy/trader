@@ -708,9 +708,15 @@ the choice and what it left out:
 
 ```json
 "session": {"selection": "regular",
-            "instruments": [{"instrument": "EURUSD", "excluded_bars": 48, "warmup_excluded_bars": 0}]}
+            "instruments": [{"instrument": "EURUSD", "excluded_bars": 48, "warmup_excluded_bars": 0,
+              "inputs": [{"year": 2024, "month": 1, "raw_fingerprint": "sha256:...",
+                          "builder_version": "...", "validator_version": "...",
+                          "availability_policy": "..."}],
+              "warmup_inputs": [...]}]}
 ```
 
+`inputs` and `warmup_inputs` identify the canonical months of FX data that were read, as
+the [REST API](rest-api.md#coverage-missing-data-is-never-hidden) describes them.
 `selection` is `regular` or `as_recorded`; `excluded_bars` counts the range and
 `warmup_excluded_bars` the month before it. A count is absent, not zero, when it was not
 measured: the range did not load, or the warm-up was never read (the run stopped first) or

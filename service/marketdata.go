@@ -287,6 +287,8 @@ type (
 	MonthState = mdservice.MonthState
 	// MonthStatus is the state of one UTC month of a load.
 	MonthStatus = mdservice.MonthStatus
+	// PartitionInput identifies one canonical month of quote data a load read.
+	PartitionInput = mdservice.PartitionInput
 	// Gap is a run of missing bars inside a loaded series.
 	Gap = mdservice.Gap
 	// GapKind says whether the market calendar explains a gap.
@@ -382,6 +384,8 @@ type SeriesResult struct {
 	Data *DataInfo
 	// Excluded counts the bars the regular-session selection left out.
 	Excluded int
+	// Inputs identify the canonical months of quote data that were read.
+	Inputs []PartitionInput
 	// Err is why the instrument could not be loaded: an incomplete range, a gap
 	// the calendar does not explain, or a failure to read.
 	Err error
@@ -489,7 +493,7 @@ func LoadSeries(ctx context.Context, log *slog.Logger, req LoadRequest) ([]Serie
 			return results, cerr
 		}
 		res := SeriesResult{Instrument: symbol, Series: got.Series, Months: got.Months, Gaps: got.Gaps, Data: got.Data,
-			FirstBar: got.FirstBar, LastBar: got.LastBar, Excluded: len(got.Excluded), Err: err}
+			FirstBar: got.FirstBar, LastBar: got.LastBar, Excluded: len(got.Excluded), Inputs: got.Inputs, Err: err}
 		if err != nil {
 			failed++
 			log.Warn("series not loaded", "symbol", symbol, "error", err)

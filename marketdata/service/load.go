@@ -151,6 +151,20 @@ func (g Gap) String() string {
 	return fmt.Sprintf("%s %s %s, %d bars", g.Kind, g.Start.UTC().Format("2006-01-02T15:04Z"), g.End.UTC().Format("2006-01-02T15:04Z"), g.Bars)
 }
 
+// PartitionInput identifies one canonical month of quote data that a load read,
+// from the month's own metadata: the raw bytes it was built from and the rules it
+// was built under, which together decide its rows. It is not a digest of the
+// canonical file.
+type PartitionInput struct {
+	Year  int        `json:"year"`
+	Month time.Month `json:"month"`
+	// RawFingerprint identifies the bytes of the month's raw partition.
+	RawFingerprint     string `json:"raw_fingerprint"`
+	BuilderVersion     string `json:"builder_version"`
+	ValidatorVersion   string `json:"validator_version"`
+	AvailabilityPolicy string `json:"availability_policy"`
+}
+
 // LoadResult is the loaded series, the status of every month the range touches, in
 // order, and the interior gaps of the series: holiday closures and unexplained
 // ones, never the weekly close. When Load fails with ErrIncomplete the Series is
@@ -173,6 +187,10 @@ type LoadResult struct {
 	// for a trade-price series. Like FirstBar it covers the months that could be
 	// used, and is set on an ErrIncomplete failure too.
 	Excluded []time.Time
+	// Inputs are the months the bars and Excluded were read from, in order, for
+	// quote data; empty for a trade-price series, which Data identifies. A month
+	// that was not used (missing, stale, or bad and not allowed) is not listed.
+	Inputs []PartitionInput
 }
 
 // IncompleteError is the ErrIncomplete error: the months or the gaps that stopped
@@ -299,6 +317,10 @@ func loadFrom(ctx context.Context, req LoadRequest, series canonical.Series) (Lo
 		if !usable {
 			continue
 		}
+		if f.Meta.Trade == nil {
+			result.Inputs = append(result.Inputs, PartitionInput{Year: ms.Year(), Month: ms.Month(), RawFingerprint: f.Meta.RawFingerprint,
+				BuilderVersion: f.Meta.BuilderVersion, ValidatorVersion: f.Meta.ValidatorVersion, AvailabilityPolicy: f.Meta.AvailabilityPolicy})
+		}
 		for _, b := range f.Bars {
 			if !b.Time.Before(from) && b.Time.Before(to) {
 				bars = append(bars, b)
@@ -322,7 +344,7 @@ func loadFrom(ctx context.Context, req LoadRequest, series canonical.Series) (Lo
 	}
 	gaps, err := interiorGaps(req.Source, req.Instrument, interval, result.Data != nil, bars)
 	if err != nil {
-		return LoadResult{Months: result.Months, Data: result.Data, FirstBar: result.FirstBar, LastBar: result.LastBar, Excluded: result.Excluded}, err
+		return LoadResult{Months: result.Months, Data: result.Data, FirstBar: result.FirstBar, LastBar: result.LastBar, Excluded: result.Excluded, Inputs: result.Inputs}, err
 	}
 	var unexplained []Gap
 	for _, g := range gaps {

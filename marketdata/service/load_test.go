@@ -762,3 +762,36 @@ func TestLoad_AMissingReopeningBarIsFoundBehindAnExcludedObservation(t *testing.
 	assert.Equal(t, after, allowed.Series.Bars[0].Time)
 	assert.Equal(t, after, allowed.FirstBar)
 }
+
+func TestLoad_InputsIdentifyTheMonthsThatWereRead(t *testing.T) {
+	storetest.Root(t)
+	buildMonth(t, 2024, time.January, 2)
+	buildMonth(t, 2024, time.March, 4)
+	req := janToMarch(func(r *LoadRequest) { r.To, r.AllowMissing = utc(2024, 4, 1, 0), true })
+
+	first, err := Load(context.Background(), req)
+	require.NoError(t, err)
+
+	require.Len(t, first.Inputs, 2, "the missing February is not an input")
+	assert.Equal(t, time.January, first.Inputs[0].Month)
+	assert.Equal(t, time.March, first.Inputs[1].Month)
+	in := first.Inputs[0]
+	assert.Equal(t, 2024, in.Year)
+	assert.Equal(t, "sha256:", in.RawFingerprint[:7])
+	assert.Equal(t, BuilderVersion, in.BuilderVersion)
+	assert.Equal(t, ValidatorVersion, in.ValidatorVersion)
+	assert.Equal(t, canonical.PolicyScheduledCloseV1, in.AvailabilityPolicy)
+}
+
+func TestLoad_ATradeSeriesIsIdentifiedByItsDataNotByInputs(t *testing.T) {
+	storetest.Root(t)
+	_, err := BuildSeries(context.Background(), days("one", day(time.March, 28), day(time.April, 1)), builtAt)
+	require.NoError(t, err)
+
+	got, err := Load(context.Background(), spyLoad(day(time.March, 1), day(time.May, 1)))
+
+	require.NoError(t, err)
+	require.NotEmpty(t, got.Series.Bars)
+	require.NotNil(t, got.Data)
+	assert.Empty(t, got.Inputs)
+}

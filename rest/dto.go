@@ -84,6 +84,9 @@ type coverageJSON struct {
 	// are the runs of missing bars that start in this page: the rows that are missing.
 	Months []monthJSON `json:"months"`
 	Gaps   []gapJSON   `json:"gaps"`
+	// Inputs identify the canonical months of quote data read from this page's
+	// start to the end of the range; absent for trade data (data).
+	Inputs []service.PartitionInput `json:"inputs,omitempty"`
 	// MissingTail is on the last page only, when expected bars are missing after
 	// the last observed one.
 	MissingTail *missingTailJSON `json:"missing_tail,omitempty"`
@@ -182,7 +185,7 @@ func barOf(b marketdata.Bar) barJSON {
 }
 
 func coverageOf(c service.BarsCoverage) coverageJSON {
-	out := coverageJSON{Complete: c.Complete, Months: []monthJSON{}, Gaps: []gapJSON{},
+	out := coverageJSON{Complete: c.Complete, Months: []monthJSON{}, Gaps: []gapJSON{}, Inputs: c.Inputs,
 		Summary: summaryJSON{Months: c.Summary.Months, Loaded: c.Summary.Loaded, Bad: c.Summary.Bad, Missing: c.Summary.Missing,
 			Stale: c.Summary.Stale, GapsUnexplained: c.Summary.GapsUnexplained, GapsKnownHole: c.Summary.GapsKnownHole,
 			GapsKnownClosure: c.Summary.GapsKnownClosure, TailMissingBars: c.Summary.TailMissingBars,

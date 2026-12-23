@@ -173,6 +173,14 @@ selection existed is also a `400 invalid_cursor`: restart the query without a cu
   page describes the whole range, a later page only what remains.
 - `summary`: counts of months by state and of gaps by kind, and `excluded_bars`
   (see [Regular session](#regular-session)).
+- `inputs`: for FX (`oanda`) data, the canonical months read from `coverage.from` to `to`,
+  which the bars and `excluded_bars` come from: `year`, `month` (1 to 12),
+  `raw_fingerprint`, `builder_version`, `validator_version` and `availability_policy`,
+  as the month's file records them. Together with the response's `source`, `instrument`
+  and `interval` they identify each partition's inputs: the raw bytes it was built from
+  and the rules applied. They are not a digest of the canonical file. A month that was
+  not used (missing or stale) is not listed. Trade-price data is identified by `data`
+  instead. A change of a month's entry between two reads means it was rebuilt.
 - `months`: the months overlapping this page that are not fully loaded, each with its
   `state`: `bad` (the month has bad records; its good bars are served), `missing` (no
   canonical file), or `stale` (a file from another build; it is never served).

@@ -1416,6 +1416,19 @@ func TestRunBacktest_ExcludedBarsAffectNeitherWarmupNorSignalsNorFills(t *testin
 			want := RunExcluded{Instrument: "EURUSD", ExcludedBars: &tc.excluded, WarmupExcludedBars: &tc.warmup}
 			recordedWant := RunExcluded{Instrument: "EURUSD", ExcludedBars: new(int), WarmupExcludedBars: new(int)}
 			wantJSON := map[string]any{"instrument": "EURUSD", "excluded_bars": float64(tc.excluded), "warmup_excluded_bars": float64(tc.warmup)}
+			// run.json identifies the months the range and the warm-up were read from.
+			row := with.session.(map[string]any)["instruments"].([]any)[0].(map[string]any)
+			for _, key := range []string{"inputs", "warmup_inputs"} {
+				inputs, _ := row[key].([]any)
+				require.Len(t, inputs, 1, key)
+				assert.NotEmpty(t, inputs[0].(map[string]any)["raw_fingerprint"], key)
+				delete(row, key)
+			}
+			for _, got := range []*RunExcluded{&with.run.Instruments[0], &recorded.run.Instruments[0]} {
+				require.Len(t, got.Inputs, 1)
+				require.Len(t, got.WarmupInputs, 1)
+				got.Inputs, got.WarmupInputs = nil, nil
+			}
 			assert.Equal(t, RunSession{Selection: SessionRegular, Instruments: []RunExcluded{want}}, with.run)
 			assert.Equal(t, map[string]any{"selection": "regular", "instruments": []any{wantJSON}}, with.session)
 			assert.Equal(t, RunSession{Selection: SessionAsRecorded, Instruments: []RunExcluded{recordedWant}}, recorded.run)
@@ -1478,7 +1491,12 @@ func TestRunBacktest_CountsNotMeasuredAreAbsentAndAMeasuredZeroStays(t *testing.
 		require.NotNil(t, res)
 		rows := readRunDir(t, res.Dir).rec["session"].(map[string]any)["instruments"].([]any)
 		require.Len(t, rows, 1)
-		return rows[0].(map[string]any)
+		row := rows[0].(map[string]any)
+		_, measured := row["excluded_bars"]
+		_, identified := row["inputs"]
+		assert.Equal(t, measured, identified, "the range's inputs come with its count")
+		delete(row, "inputs")
+		return row // any warmup_inputs left would fail the comparisons below
 	}
 	t.Run("the range does not load", func(t *testing.T) {
 		storetest.Root(t)

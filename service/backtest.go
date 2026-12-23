@@ -109,6 +109,11 @@ type RunExcluded struct {
 	// warm-up was never read or could not be.
 	ExcludedBars       *int `json:"excluded_bars,omitempty"`
 	WarmupExcludedBars *int `json:"warmup_excluded_bars,omitempty"`
+	// Inputs and WarmupInputs identify the canonical months of quote data the
+	// range and the warm-up were read from; absent with their counts and for
+	// trade data (RunData).
+	Inputs       []PartitionInput `json:"inputs,omitempty"`
+	WarmupInputs []PartitionInput `json:"warmup_inputs,omitempty"`
 }
 
 // runSession is the RunSession of the loaded series; warm is each instrument's
@@ -118,10 +123,10 @@ func runSession(asRecorded bool, loaded []SeriesResult, warm map[string]SeriesRe
 	for _, r := range loaded {
 		e := RunExcluded{Instrument: r.Instrument}
 		if measured(r) {
-			e.ExcludedBars = &r.Excluded
+			e.ExcludedBars, e.Inputs = &r.Excluded, r.Inputs
 		}
 		if w, ok := warm[r.Instrument]; ok && measured(w) {
-			e.WarmupExcludedBars = &w.Excluded
+			e.WarmupExcludedBars, e.WarmupInputs = &w.Excluded, w.Inputs
 		}
 		s.Instruments = append(s.Instruments, e)
 	}
