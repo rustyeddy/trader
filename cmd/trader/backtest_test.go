@@ -222,3 +222,25 @@ func TestBacktest_AStooqRunNeedsResearchOnlyAndSaysItIs(t *testing.T) {
 	assert.Contains(t, out, "stooq SPY d1 [2024-03-28T00:00:00Z, 2024-04-02T00:00:00Z): 2 bars\n")
 	assert.Contains(t, out, "  evidence: research-only (adjusted-prices, no-bid-or-ask, costs-none)\n")
 }
+
+func TestBacktest_AsRecordedKeepsTheWeeklyCloseBars(t *testing.T) {
+	root := storetest.Root(t)
+	putRawMonth(t, "EURUSD", oanda.RawH1, 2024, time.January,
+		evenRec(utc(2024, 1, 5, 21), 110000), // Friday 16:00 New York
+		evenRec(utc(2024, 1, 6, 12), 110000), // Saturday
+		evenRec(utc(2024, 1, 7, 22), 110000)) // Sunday 17:00 New York
+	args := buildArgs(t, root, "2024-02-01")
+	args[7] = "EURUSD" // --instrument
+	_, _, err := runData(t, nil, args...)
+	require.NoError(t, err)
+	run := func(extra ...string) string {
+		args := backtestArgs(t, root, "2024-02-01", append([]string{"--allow-missing"}, extra...)...)
+		args[6] = "EURUSD" // --instrument
+		out, _, err := runData(t, nil, args...)
+		require.NoError(t, err)
+		return out
+	}
+
+	assert.Contains(t, run(), "): 2 bars")
+	assert.Contains(t, run("--as-recorded"), "): 3 bars")
+}

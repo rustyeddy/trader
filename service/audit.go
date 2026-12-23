@@ -195,7 +195,8 @@ func Audit(ctx context.Context, log *slog.Logger, req AuditRequest) (AuditReport
 			return AuditReport{}, err
 		}
 		loaded, lerr := LoadSeries(ctx, log, LoadRequest{Source: source, Instruments: []string{symbol}, Interval: req.Interval,
-			From: req.From, To: req.To, AllowBad: req.AllowBad, AllowMissing: req.AllowMissing})
+			From: req.From, To: req.To, AllowBad: req.AllowBad, AllowMissing: req.AllowMissing,
+			AsRecorded: true}) // an audit judges what the files hold
 		if cerr := ctx.Err(); cerr != nil {
 			return AuditReport{}, cerr
 		}

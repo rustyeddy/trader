@@ -1340,3 +1340,119 @@ func TestRunBacktest_ARangeAfterTheSpreadShiftOrWithoutOneHasNoWarning(t *testin
 		assert.Empty(t, res.Warnings, name)
 	}
 }
+
+// sessionMonth writes January 2024 quotes for every hour from Friday the 5th to
+// Monday the 8th. Each regular bar opens at the close before it, so market orders
+// fill; with weekend, the weekly close also holds bars, at a price far away.
+func sessionMonth(t *testing.T, weekend bool) {
+	t.Helper()
+	var rows []oanda.Record
+	var prev *oanda.Record
+	n := 0
+	for at := utc(2024, 1, 5, 0); at.Before(utc(2024, 1, 9, 0)); at = at.Add(time.Hour) {
+		if !at.Before(utc(2024, 1, 5, 22)) && at.Before(utc(2024, 1, 7, 22)) {
+			if weekend {
+				rows = append(rows, quote(at, fmt.Sprintf("1.%02d000", 30+at.Hour()%7), 2))
+			}
+			continue
+		}
+		v := 110000 + wave[n%len(wave)]
+		n++
+		r := quote(at, fmt.Sprintf("%d.%05d", v/100000, v%100000), 2)
+		if prev != nil {
+			r.BidOpen, r.AskOpen = prev.BidClose, prev.AskClose
+			r.BidHigh, r.AskHigh = num.Max(r.BidHigh, prev.BidHigh), num.Max(r.AskHigh, prev.AskHigh)
+			r.BidLow, r.AskLow = num.Min(r.BidLow, prev.BidLow), num.Min(r.AskLow, prev.AskLow)
+		}
+		rows = append(rows, r)
+		prev = &rows[len(rows)-1]
+	}
+	putRaw(t, "EURUSD", 2024, time.January, rows...)
+	buildCanonical(t, janToMar("EURUSD"))
+}
+
+func TestRunBacktest_ExcludedBarsAffectNeitherWarmupNorSignalsNorFills(t *testing.T) {
+	type outcome struct {
+		summary, events, account string
+		session                  any
+		run                      RunSession
+	}
+	backtest := func(t *testing.T, weekend, asRecorded bool, from time.Time) outcome {
+		t.Helper()
+		storetest.Root(t)
+		sessionMonth(t, weekend)
+		req := backtestReq(t, "EURUSD")
+		req.From, req.AsRecorded = from, asRecorded
+		res, err := RunBacktest(context.Background(), nil, req)
+		require.NoError(t, err)
+		var out bytes.Buffer
+		require.NoError(t, res.Write(&out))
+		events, err := os.ReadFile(filepath.Join(res.Dir, results.EventsFile))
+		require.NoError(t, err)
+		account, err := os.ReadFile(filepath.Join(res.Dir, results.AccountFile))
+		require.NoError(t, err)
+		return outcome{summary: out.String(), events: string(events), account: string(account),
+			session: readRunDir(t, res.Dir).rec["session"], run: res.Session}
+	}
+	for _, tc := range []struct {
+		name             string
+		from             time.Time
+		excluded, warmup int
+	}{
+		{"the weekly close is in the range", utc(2024, 1, 5, 0), 48, 0},
+		{"the weekly close is in the warm-up", utc(2024, 1, 8, 0), 0, 48},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			without := backtest(t, false, false, tc.from)
+			with := backtest(t, true, false, tc.from)
+			recorded := backtest(t, true, true, tc.from)
+
+			require.NotEmpty(t, without.events, "the run trades")
+			assert.Equal(t, without.summary, with.summary)
+			assert.Equal(t, without.events, with.events)
+			assert.Equal(t, without.account, with.account)
+			assert.NotEqual(t, with.events, recorded.events, "as recorded, the weekend bars are traded on")
+
+			assert.Equal(t, RunSession{Selection: SessionRegular, Instruments: []RunExcluded{
+				{Instrument: "EURUSD", ExcludedBars: tc.excluded, WarmupExcludedBars: tc.warmup}}}, with.run)
+			assert.Equal(t, map[string]any{"selection": "regular", "instruments": []any{map[string]any{
+				"instrument": "EURUSD", "excluded_bars": float64(tc.excluded), "warmup_excluded_bars": float64(tc.warmup)}}}, with.session)
+			assert.Equal(t, RunSession{Selection: SessionAsRecorded, Instruments: []RunExcluded{{Instrument: "EURUSD"}}}, recorded.run)
+		})
+	}
+}
+
+func TestRunBacktest_ARunThatLoadsNothingStillRecordsItsSelection(t *testing.T) {
+	storetest.Root(t)
+	req := backtestReq(t, "EURUSD")
+	req.AsRecorded = true
+
+	res, err := RunBacktest(context.Background(), nil, req)
+
+	require.ErrorIs(t, err, ErrNotLoadable)
+	assert.Equal(t, SessionAsRecorded, readRunDir(t, res.Dir).rec["session"].(map[string]any)["selection"])
+}
+
+func TestStatusAndAudit_ReadTheFilesAsRecorded(t *testing.T) {
+	storetest.Root(t)
+	sessionMonth(t, true)
+	req := LoadRequest{Source: SourceOANDA, Instruments: []string{"EURUSD"}, Interval: "h1", From: utc(2024, 1, 5, 0), To: utc(2024, 1, 9, 0)}
+
+	regular, err := LoadSeries(context.Background(), nil, req)
+	require.NoError(t, err)
+	status, err := Status(context.Background(), nil, req)
+	require.NoError(t, err)
+	audit, err := Audit(context.Background(), nil, AuditRequest{Source: req.Source, Instruments: req.Instruments,
+		Interval: req.Interval, From: req.From, To: req.To})
+	require.NoError(t, err)
+
+	assert.Len(t, regular[0].Series.Bars, 48)
+	assert.Equal(t, 48, regular[0].Excluded)
+	assert.Equal(t, 96, status.Instruments[0].Bars)
+	assert.Equal(t, 96, audit.Instruments[0].Bars)
+}
+
+func TestSessionSelection(t *testing.T) {
+	assert.Equal(t, "regular", SessionSelection(false))
+	assert.Equal(t, "as_recorded", SessionSelection(true))
+}

@@ -347,3 +347,61 @@ func TestReadBars_CoverageFromOfAFirstPageIsTheRequestFromEvenIfItsFirstBarOpens
 	assert.True(t, got.Bars[0].Time.After(req.From))
 	assert.Equal(t, req.From, got.Coverage.From)
 }
+
+// weekendData writes and builds hourly EURUSD quotes for every hour from Friday
+// 2024-01-05 12:00 to Monday 2024-01-08 12:00 UTC, the weekly close included
+// (Friday 22:00 to Sunday 22:00 UTC, 48 bars of it).
+func weekendData(t *testing.T) (from, to time.Time) {
+	t.Helper()
+	from, to = utc(2024, 1, 5, 12), utc(2024, 1, 8, 12)
+	var recs []oanda.Record
+	for at := from; at.Before(to); at = at.Add(time.Hour) {
+		recs = append(recs, quote(at, "1.10000", 2))
+	}
+	putRaw(t, "EURUSD", 2024, time.January, recs...)
+	buildCanonical(t, janToMar("EURUSD"))
+	return from, to
+}
+
+func TestReadBars_PagesOfTheRegularSessionNeitherSkipNorRepeatAcrossTheExcludedSpan(t *testing.T) {
+	storetest.Root(t)
+	from, to := weekendData(t)
+	req := barsReq(from, to)
+	whole, err := ReadBars(context.Background(), nil, req)
+	require.NoError(t, err)
+	require.Len(t, whole.Bars, 24)
+	assert.Equal(t, SessionRegular, whole.Session)
+	assert.Equal(t, 48, whole.Coverage.Summary.ExcludedBars)
+	assert.True(t, whole.Coverage.Complete)
+
+	for _, limit := range []int{1, 7, 10, 11} { // 10 ends a page on Friday's last bar
+		req.Limit = limit
+		var got []time.Time
+		for i, p := range pages(t, req) {
+			got = append(got, opens(p.Bars)...)
+			assert.Equal(t, SessionRegular, p.Session)
+			if i == 0 {
+				assert.Equal(t, 48, p.Coverage.Summary.ExcludedBars, "limit %d: the first page counts the range", limit)
+			}
+		}
+		assert.Equal(t, opens(whole.Bars), got, "limit %d", limit)
+	}
+}
+
+func TestReadBars_AsRecordedServesEveryObservation(t *testing.T) {
+	storetest.Root(t)
+	from, to := weekendData(t)
+	req := barsReq(from, to)
+	req.AsRecorded, req.Limit = true, 10
+
+	var got []time.Time
+	for _, p := range pages(t, req) {
+		got = append(got, opens(p.Bars)...)
+		assert.Equal(t, SessionAsRecorded, p.Session)
+		assert.Zero(t, p.Coverage.Summary.ExcludedBars)
+	}
+
+	require.Len(t, got, 72)
+	assert.Equal(t, from, got[0])
+	assert.Equal(t, to.Add(-time.Hour), got[71])
+}

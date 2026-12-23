@@ -63,6 +63,10 @@ type BarsRequest struct {
 	// Strict makes an incomplete range an error (ErrBarsIncomplete). The default
 	// serves what is there and describes what is not in the page's Coverage.
 	Strict bool
+	// AsRecorded serves every observation of a quote series, a diagnostic. The
+	// default is the regular session, which leaves out the bars that open in the
+	// weekly close (marketdata/service.LoadRequest.AsRecorded).
+	AsRecorded bool
 }
 
 // CoverageSummary counts what the loaded range came to, from the start of the page
@@ -73,6 +77,10 @@ type CoverageSummary struct {
 	// TailMissingBars counts the expected bars missing after the last observed one
 	// (MissingTail.Bars), on every page.
 	TailMissingBars int
+	// ExcludedBars counts the bars the regular-session selection left out, over the
+	// same window as the other counts, whatever AsOf; zero for an as-recorded read
+	// and for trade data.
+	ExcludedBars int
 }
 
 // BarsCoverage says how complete the data is, so a partial result can never pass for
@@ -113,7 +121,9 @@ type BarsPage struct {
 	From, To                     time.Time
 	// AsOf is the request's AsOf, zero when none.
 	AsOf time.Time
-	Bars []marketdata.Bar
+	// Session is the selection that was read: SessionRegular or SessionAsRecorded.
+	Session string
+	Bars    []marketdata.Bar
 	// NextAfter is the opening time of this page's last bar when more bars follow
 	// (pass it as After for the next page), and zero on the last page.
 	NextAfter time.Time
@@ -124,7 +134,8 @@ type BarsPage struct {
 }
 
 // ReadBars returns one page of canonical bars for the request, with the coverage of
-// the page's window. It reads only what the market-data domain service reads
+// the page's window. The bars are of the regular session unless req.AsRecorded;
+// pages are of the selected bars, so an excluded span neither repeats nor omits one. It reads only what the market-data domain service reads
 // (canonical files; never a provider, never the network) and applies its policy
 // without failing on what is missing: bad months contribute their good bars, missing
 // and stale months contribute none (a stale month's bars are never used), and every
@@ -159,7 +170,7 @@ func ReadBars(ctx context.Context, log *slog.Logger, req BarsRequest) (BarsPage,
 	}
 
 	got, err := mdservice.Load(ctx, mdservice.LoadRequest{Source: source, Instrument: req.Instrument, Interval: req.Interval,
-		From: start, To: to, AllowBad: true, AllowMissing: true, SkipStale: true})
+		From: start, To: to, AllowBad: true, AllowMissing: true, SkipStale: true, AsRecorded: req.AsRecorded})
 	if cerr := ctx.Err(); cerr != nil {
 		return BarsPage{}, cerr
 	}
@@ -211,7 +222,8 @@ func ReadBars(ctx context.Context, log *slog.Logger, req BarsRequest) (BarsPage,
 		bars = bars[:n]
 	}
 
-	page := BarsPage{Source: source, Instrument: req.Instrument, Interval: req.Interval, From: from, To: to, AsOf: req.AsOf.UTC(), Data: got.Data}
+	page := BarsPage{Source: source, Instrument: req.Instrument, Interval: req.Interval, From: from, To: to, AsOf: req.AsOf.UTC(), Data: got.Data,
+		Session: SessionSelection(req.AsRecorded)}
 	end := to // the window of this page is [lo, end)
 	if len(bars) > limit {
 		page.NextAfter = bars[limit-1].Time
@@ -264,6 +276,7 @@ func onlyMissingMonths(months []MonthStatus) bool {
 // coverageOf summarizes the whole load and lists what falls in the window [lo, end).
 func coverageOf(got mdservice.LoadResult, lo, end time.Time) BarsCoverage {
 	c := BarsCoverage{From: lo.UTC()}
+	c.Summary.ExcludedBars = got.Excluded
 	c.Summary.Months = len(got.Months)
 	for _, m := range got.Months {
 		switch m.State {

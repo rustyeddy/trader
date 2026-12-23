@@ -88,7 +88,10 @@ type StatusReport struct {
 // own. The error is LoadSeries': with ErrNotLoadable the report is complete; a
 // request that cannot run returns an empty report; on cancellation the report
 // holds the instruments loaded before it. Nothing is written. log may be nil.
+// A status describes what the files hold, so it always reads as recorded,
+// whatever req.AsRecorded says.
 func Status(ctx context.Context, log *slog.Logger, req LoadRequest) (StatusReport, error) {
+	req.AsRecorded = true
 	results, err := LoadSeries(ctx, log, req)
 	if len(results) == 0 {
 		return StatusReport{}, err
