@@ -171,9 +171,8 @@ func TestEMA_DeterministicAcrossRepeatedRuns(t *testing.T) {
 	}
 }
 
-// A gap is marked for 3*Period Updates from its closing sample, and a finite window
-// proves it: changing only the bars from before the gap changes the value for that
-// long (#843).
+// A gap is marked for 3*Period Updates from its closing sample, a reporting horizon: the
+// marks are those of the tracker, and Update, Ready and Value are as without a note.
 func TestEMA_AGapIsMarkedForThreePeriods(t *testing.T) {
 	checkReach(t, kindNamed(t, "EMA"), 1, 2, 3, 5, 14)
 }

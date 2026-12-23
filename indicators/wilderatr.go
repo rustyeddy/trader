@@ -72,36 +72,18 @@ func (a *WilderATR) Value() float64 {
 	return a.avg.value
 }
 
-// NoteGap tells a WilderATR that missing observations lie between the last Update
-// and the next, so the next accepted sample closes a gap. It changes no value,
-// never resets the indicator and invents no sample: Update, Ready and Value give
-// the same results whether or not a gap was noted.
-//
-// A gap stays marked for 5*Period Updates from its closing sample. Wilder smoothing
-// never forgets a true range entirely: the weight of the ones from before the gap
-// is (1-1/Period)^n after n Updates from the closing sample, and 5*Period is where
-// it is about two thirds of one percent or less, in the seed too (measured). A gap
-// in the seed is marked on the first ready value. The mark means "still noticeably
-// affected", and its absence means "mostly clean", never "unaffected". Gaps.Since
-// gives the exact distance for a threshold of your own.
-//
-// A call before the first sample, and a missing that is not positive, note nothing.
-// Several calls before one Update are one gap, and their counts add. A sample that
-// Update rejects does not close the gap: it waits for the next accepted one. The
-// gap does not mark the current value, which was computed before it, but the value
-// from the next Update on. Nothing calls NoteGap in a backtest yet (#843).
-func (a *WilderATR) NoteGap(missing int) {
-	a.gaps.note(missing)
+// NoteGap tells a WilderATR that observations are missing between the last Update
+// and the next. The semantics, and what a mark means, are in GapSpan. Reach: a
+// horizon of 5*Period Updates, for reporting only.
+func (a *WilderATR) NoteGap() {
+	a.gaps.note()
 }
 
-// Gaps says whether the current value is marked by the gaps noted with NoteGap; see
-// GapSpan. A gap stays marked for 5*Period Updates from its closing sample. Wilder
-// smoothing never forgets a true range entirely: the weight of the ones from before
-// the gap is (1-1/Period)^n after n Updates from the closing sample, and 5*Period
-// is where it is about two thirds of one percent or less, in the seed too
-// (measured). A gap in the seed is marked on the first ready value. The mark means
-// "still noticeably affected", and its absence means "mostly clean", never
-// "unaffected". Gaps.Since gives the exact distance for a threshold of your own.
+// Gaps reports whether the current value is within the reach of a gap, and how long
+// ago the latest closed. The mark is a reporting horizon, not an accuracy
+// guarantee: the smoothed true range can retain influence of the history before the
+// gap, with a weight of (1-1/Period)^n after n Updates from the closing sample. At
+// 5*Period that is under 0.7%. When the mark is unset the horizon has elapsed.
 func (a *WilderATR) Gaps() GapSpan {
 	return a.gaps.span()
 }

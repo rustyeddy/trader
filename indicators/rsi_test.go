@@ -250,9 +250,8 @@ func TestRSI_WilderSmoothingDiffersFromSimpleMovingAverage(t *testing.T) {
 		"RSI must not match a simple-moving-average recomputation (%v)", rsi.Value())
 }
 
-// A gap is marked for 5*Period Updates from its closing sample, and a finite window
-// proves it: changing only the bars from before the gap changes the value for that
-// long (#843).
+// A gap is marked for 5*Period Updates from its closing sample, a reporting horizon: the
+// marks are those of the tracker, and Update, Ready and Value are as without a note.
 func TestRSI_AGapIsMarkedForFivePeriods(t *testing.T) {
 	checkReach(t, kindNamed(t, "RSI"), 1, 2, 3, 5, 14)
 }
@@ -289,12 +288,28 @@ func TestRSI_TheHistoryBeforeAGapIsAFractionOfOnePercentAtTheHorizon(t *testing.
 	t.Logf("RSI: worst weight of the changes before a gap at 5*Period: %.4f%%", worstWeight*100)
 }
 
-// The state is linear, but the value is a ratio of two averages, and a change of
-// regime after the gap can magnify what is left of the history before it. This
-// measures that, in RSI points (0 to 100).
-func TestRSI_TheHistoryBeforeAGapAtTheHorizon(t *testing.T) {
-	points, ratio := worstRegimeEffect(t, kindNamed(t, "RSI"), []int{2, 3, 5, 14, 30}, 20)
-	assert.Less(t, points, 1.6, "documented: about 1.5 RSI points")
-	assert.Less(t, ratio, 0.05)
-	t.Logf("RSI: worst difference at 5*Period %.3f points; worst fraction of the difference before the gap %.3f%%", points, ratio*100)
+// A quiet market after a gap can keep the old value for good: RSI is the ratio of two
+// averages, and after a steady rise or fall that then goes flat they decay by the same
+// factor. This pins the limitation the documentation states: the mark is unset after
+// 5*Period Updates and the values still differ by the full range.
+func TestRSI_AQuietMarketAfterAGapKeepsTheOldValueAfterTheMarkIsUnset(t *testing.T) {
+	const period = 14
+	up, down := mustBuild(NewRSI(period)), mustBuild(NewRSI(period))
+	for i := range 40 { // both end at 500
+		require.NoError(t, up.Update(500-float64(39-i)*0.5))
+		require.NoError(t, down.Update(500+float64(39-i)*0.5))
+	}
+	up.NoteGap()
+	down.NoteGap()
+	for i := range 5*period + 20 {
+		require.NoError(t, up.Update(500))
+		require.NoError(t, down.Update(500))
+		if i < 5*period {
+			assert.True(t, up.Gaps().Spans && down.Gaps().Spans, "update %d", i)
+		}
+	}
+	assert.False(t, up.Gaps().Spans)
+	assert.False(t, down.Gaps().Spans)
+	assert.Equal(t, 100.0, up.Value())
+	assert.Equal(t, 0.0, down.Value(), "the same closes since the gap, and the full range apart")
 }

@@ -117,50 +117,23 @@ func (a *ADX) Value() float64 {
 	return a.adx.value
 }
 
-// NoteGap tells an ADX that missing observations lie between the last Update and
-// the next, so the next accepted sample closes a gap. It changes no value, never
-// resets the indicator and invents no sample: Update, Ready and Value give the same
-// results whether or not a gap was noted.
-//
-// A gap stays marked for 7*Period Updates from its closing sample. ADX smooths true
-// range and directional movement, and then smooths the index made from them, so
-// what came before the gap fades more slowly than in a single smoothing: if the two
-// are taken as a cascade, about half of one percent of it is left at 7*Period. The
-// index is a ratio, though, and a change of regime after the gap can magnify what
-// is left. Measured over rising, falling, choppy and wide histories before a gap
-// and every regime after it, the history before a gap moved the value by at most
-// about 2.3 ADX points (of 0 to 100) at 7*Period, up to about 6% of the difference
-// it made before the gap: more than the cascade estimate, which is the
-// approximation the design made. A gap in either seed is marked on the first ready
-// value. The gap is noted once, here: the smoothings inside ADX keep no gaps of
-// their own. The mark means "still noticeably affected", and its absence means
-// "mostly clean", never "unaffected". Gaps.Since gives the exact distance for a
-// threshold of your own.
-//
-// A call before the first sample, and a missing that is not positive, note nothing.
-// Several calls before one Update are one gap, and their counts add. A sample that
-// Update rejects does not close the gap: it waits for the next accepted one. The
-// gap does not mark the current value, which was computed before it, but the value
-// from the next Update on. Nothing calls NoteGap in a backtest yet (#843).
-func (a *ADX) NoteGap(missing int) {
-	a.gaps.note(missing)
+// NoteGap tells an ADX that observations are missing between the last Update and
+// the next. The semantics, and what a mark means, are in GapSpan. Reach: a horizon
+// of 7*Period Updates, for reporting only.
+func (a *ADX) NoteGap() {
+	a.gaps.note()
 }
 
-// Gaps says whether the current value is marked by the gaps noted with NoteGap; see
-// GapSpan. A gap stays marked for 7*Period Updates from its closing sample. ADX
-// smooths true range and directional movement, and then smooths the index made from
-// them, so what came before the gap fades more slowly than in a single smoothing:
-// if the two are taken as a cascade, about half of one percent of it is left at
-// 7*Period. The index is a ratio, though, and a change of regime after the gap can
-// magnify what is left. Measured over rising, falling, choppy and wide histories
-// before a gap and every regime after it, the history before a gap moved the value
-// by at most about 2.3 ADX points (of 0 to 100) at 7*Period, up to about 6% of the
-// difference it made before the gap: more than the cascade estimate, which is the
-// approximation the design made. A gap in either seed is marked on the first ready
-// value. The gap is noted once, here: the smoothings inside ADX keep no gaps of
-// their own. The mark means "still noticeably affected", and its absence means
-// "mostly clean", never "unaffected". Gaps.Since gives the exact distance for a
-// threshold of your own.
+// Gaps reports whether the current value is within the reach of a gap, and how long
+// ago the latest closed. The mark is a reporting horizon, not an accuracy
+// guarantee. The smoothed true range and directional moves, and then the smoothed
+// index made from them, can retain influence of the history before the gap, by
+// weights that fall with the horizon but never reach zero (under about 0.1% for the
+// first smoothing and under about 0.7% for the second at 7*Period). ADX is built
+// from ratios, so a quiet market after the gap can keep the old value: after a
+// history of rises only, bars that then repeat the same prices leave ADX at 100
+// however long they last, where a flat history gives 0. When the mark is unset the
+// horizon has elapsed.
 func (a *ADX) Gaps() GapSpan {
 	return a.gaps.span()
 }

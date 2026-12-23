@@ -107,9 +107,9 @@ func TestRollingStdDev_SlideMatchesNaiveRecompute(t *testing.T) {
 	}
 }
 
-// A gap is marked for Period-1 Updates from its closing sample, and a finite window
-// proves it: changing only the bars from before the gap changes the value for that
-// long (#843).
+// A gap is marked for Period-1 Updates from its closing sample: exactly while its
+// closing transition is inside the window. Changing only the bars from before the gap
+// changes the value for that long and no longer (window membership, #843).
 func TestRollingStdDev_AGapIsMarkedForPeriodMinusOneUpdates(t *testing.T) {
 	checkReach(t, kindNamed(t, "RollingStdDev"), 1, 2, 3, 5, 14)
 }

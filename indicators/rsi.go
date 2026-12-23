@@ -173,44 +173,21 @@ func (r *RSI) Value() float64 {
 	}
 }
 
-// NoteGap tells an RSI that missing observations lie between the last Update and the
-// next, so the next accepted sample closes a gap. It changes no value, never resets
-// the indicator and invents no sample: Update, Ready and Value give the same
-// results whether or not a gap was noted.
-//
-// A gap stays marked for 5*Period Updates from its closing sample. The averages of
-// gains and losses never forget a price change entirely: the weight of the ones
-// from before the gap is (1-1/Period)^n after n Updates from the closing sample,
-// and 5*Period is where it is about two thirds of one percent or less, in the seed
-// too (measured). The value is the ratio of the two averages, so a change of regime
-// after the gap can magnify what is left: measured over rising, falling, choppy and
-// wide histories before a gap and every regime after it, the value moved by at most
-// 1.5 RSI points (of 0 to 100). A gap in the seed is marked on the first ready
-// value. The mark means "still noticeably affected", and its absence means "mostly
-// clean", never "unaffected". Gaps.Since gives the exact distance for a threshold
-// of your own.
-//
-// A call before the first sample, and a missing that is not positive, note nothing.
-// Several calls before one Update are one gap, and their counts add. A sample that
-// Update rejects does not close the gap: it waits for the next accepted one. The
-// gap does not mark the current value, which was computed before it, but the value
-// from the next Update on. Nothing calls NoteGap in a backtest yet (#843).
-func (r *RSI) NoteGap(missing int) {
-	r.gaps.note(missing)
+// NoteGap tells an RSI that observations are missing between the last Update and
+// the next. The semantics, and what a mark means, are in GapSpan. Reach: a horizon
+// of 5*Period Updates, for reporting only.
+func (r *RSI) NoteGap() {
+	r.gaps.note()
 }
 
-// Gaps says whether the current value is marked by the gaps noted with NoteGap; see
-// GapSpan. A gap stays marked for 5*Period Updates from its closing sample. The
-// averages of gains and losses never forget a price change entirely: the weight of
-// the ones from before the gap is (1-1/Period)^n after n Updates from the closing
-// sample, and 5*Period is where it is about two thirds of one percent or less, in
-// the seed too (measured). The value is the ratio of the two averages, so a change
-// of regime after the gap can magnify what is left: measured over rising, falling,
-// choppy and wide histories before a gap and every regime after it, the value moved
-// by at most 1.5 RSI points (of 0 to 100). A gap in the seed is marked on the first
-// ready value. The mark means "still noticeably affected", and its absence means
-// "mostly clean", never "unaffected". Gaps.Since gives the exact distance for a
-// threshold of your own.
+// Gaps reports whether the current value is within the reach of a gap, and how long
+// ago the latest closed. The mark is a reporting horizon, not an accuracy
+// guarantee. The averages of gains and losses can retain influence of the history
+// before the gap, with a weight of (1-1/Period)^n after n Updates from the closing
+// sample: under 0.7% at 5*Period. RSI is the ratio of the two, so a quiet market
+// after the gap can keep the old value: after a steady rise, closes that then stay
+// constant leave RSI at 100 however long they last, and after a steady fall at 0.
+// When the mark is unset the horizon has elapsed.
 func (r *RSI) Gaps() GapSpan {
 	return r.gaps.span()
 }

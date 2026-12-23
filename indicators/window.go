@@ -45,7 +45,7 @@ type window struct {
 
 	last float64 // the most recently supplied sample
 
-	gaps gapTrack // reach Period-1: see SMA.NoteGap
+	gaps gapTrack // reach Period-1
 }
 
 func newWindow(period int) *window {

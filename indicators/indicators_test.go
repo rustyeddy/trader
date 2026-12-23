@@ -12,14 +12,17 @@ import (
 
 // probe is one indicator seen through what the gap tests need, the same for all nine
 // types: it is fed bars (a single-sample type takes the close), and reports its
-// marks and one number that changes when any sample in the value's window changes.
+// marks, one number that changes when any sample in the value's window changes (the
+// witness for a reach) and every output of Value.
 type probe struct {
 	update func(b bar) error
-	note   func(missing int)
+	note   func()
 	gaps   func() GapSpan
 	ready  func() bool
-	value  func() float64
+	value  func() float64        // the witness
+	all    func() []float64      // every result of Value, and Ready
 	raw    func(x float64) error // the sample entry of a single-sample type, which rejects some
+	clone  func() probe          // a copy of the indicator by value
 }
 
 // gapKind is a type under test and its documented reach, in Updates from the closing
@@ -34,26 +37,46 @@ type gapKind struct {
 
 type sampleIndicator interface {
 	Update(float64) error
-	NoteGap(int)
+	NoteGap()
 	Gaps() GapSpan
 	Ready() bool
 }
 
 func closeOf(b bar) float64 { return float64(b.c) / 100000 }
 
-func single(x sampleIndicator, value func() float64) probe {
-	return probe{update: func(b bar) error { return x.Update(closeOf(b)) }, note: x.NoteGap, gaps: x.Gaps, ready: x.Ready, value: value, raw: x.Update}
+func b2f(b bool) float64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func single[T any, P interface {
+	*T
+	sampleIndicator
+}](x P, witness func(P) float64, all func(P) []float64) probe {
+	return probe{
+		update: func(b bar) error { return x.Update(closeOf(b)) },
+		note:   x.NoteGap, gaps: x.Gaps, ready: x.Ready,
+		value: func() float64 { return witness(x) },
+		all:   func() []float64 { return append(all(x), b2f(x.Ready())) },
+		raw:   x.Update,
+		clone: func() probe { c := *x; return single[T, P](&c, witness, all) },
+	}
 }
 
 type barIndicator interface {
 	Update(h, l, c num.Price) error
-	NoteGap(int)
+	NoteGap()
 	Gaps() GapSpan
 	Ready() bool
 	Value() float64
 }
 
-func barred(x barIndicator) probe {
+func barred[T any, P interface {
+	*T
+	barIndicator
+}](x P) probe {
 	// px formats a string, so each price is made once and a test that counts
 	// allocations sees the indicator's own.
 	made := map[int64]num.Price{}
@@ -65,8 +88,12 @@ func barred(x barIndicator) probe {
 		return made[points]
 	}
 	return probe{update: func(b bar) error { return x.Update(price(b.h), price(b.l), price(b.c)) },
-		note: x.NoteGap, gaps: x.Gaps, ready: x.Ready, value: x.Value}
+		note: x.NoteGap, gaps: x.Gaps, ready: x.Ready, value: x.Value,
+		all:   func() []float64 { return []float64{x.Value(), b2f(x.Ready())} },
+		clone: func() probe { c := *x; return barred[T, P](&c) }}
 }
+
+func oneValue[P interface{ Value() float64 }](x P) []float64 { return []float64{x.Value()} }
 
 func mustBuild[T any](x T, err error) T {
 	if err != nil {
@@ -77,28 +104,48 @@ func mustBuild[T any](x T, err error) T {
 
 var gapKinds = []gapKind{
 	{name: "SMA", finite: true, reach: func(p int) int { return p - 1 }, ready: func(p int) int { return p - 1 },
-		build: func(t *testing.T, p int) probe { x := mustBuild(NewSMA(p)); return single(x, x.Value) }},
+		build: func(t *testing.T, p int) probe {
+			return single[SMA](mustBuild(NewSMA(p)), (*SMA).Value, oneValue[*SMA])
+		}},
 	{name: "RollingStdDev", finite: true, reach: func(p int) int { return p - 1 }, ready: func(p int) int { return p - 1 },
-		build: func(t *testing.T, p int) probe { x := mustBuild(NewRollingStdDev(p)); return single(x, x.Value) }},
+		build: func(t *testing.T, p int) probe {
+			return single[RollingStdDev](mustBuild(NewRollingStdDev(p)), (*RollingStdDev).Value, oneValue[*RollingStdDev])
+		}},
 	{name: "ZScore", finite: true, reach: func(p int) int { return p - 1 }, ready: func(p int) int { return p - 1 },
 		build: func(t *testing.T, p int) probe {
-			x := mustBuild(NewZScore(p))
-			return single(x, func() float64 { z, _ := x.Value(); return z })
+			return single[ZScore](mustBuild(NewZScore(p)),
+				func(z *ZScore) float64 { s, _ := z.Value(); return s },
+				func(z *ZScore) []float64 { s, ok := z.Value(); return []float64{s, b2f(ok)} })
 		}},
 	{name: "Efficiency (log)", finite: true, reach: func(p int) int { return p }, ready: func(p int) int { return p },
-		build: func(t *testing.T, p int) probe { x := mustBuild(NewLogEfficiency(p)); return single(x, x.Path) }},
+		build: func(t *testing.T, p int) probe {
+			return single[Efficiency](mustBuild(NewLogEfficiency(p)), (*Efficiency).Path, allEfficiency)
+		}},
 	{name: "Efficiency (price)", finite: true, reach: func(p int) int { return p }, ready: func(p int) int { return p },
-		build: func(t *testing.T, p int) probe { x := mustBuild(NewPriceEfficiency(p)); return single(x, x.Path) }},
+		build: func(t *testing.T, p int) probe {
+			return single[Efficiency](mustBuild(NewPriceEfficiency(p)), (*Efficiency).Path, allEfficiency)
+		}},
 	{name: "ATR", finite: true, reach: func(p int) int { return p }, ready: func(p int) int { return p },
-		build: func(t *testing.T, p int) probe { return barred(mustBuild(NewATR(p))) }},
+		build: func(t *testing.T, p int) probe { return barred[ATR](mustBuild(NewATR(p))) }},
 	{name: "EMA", reach: func(p int) int { return 3 * p }, ready: func(p int) int { return p - 1 },
-		build: func(t *testing.T, p int) probe { x := mustBuild(NewEMA(p)); return single(x, x.Value) }},
+		build: func(t *testing.T, p int) probe {
+			return single[EMA](mustBuild(NewEMA(p)), (*EMA).Value, oneValue[*EMA])
+		}},
 	{name: "RSI", reach: func(p int) int { return 5 * p }, ready: func(p int) int { return p },
-		build: func(t *testing.T, p int) probe { x := mustBuild(NewRSI(p)); return single(x, x.Value) }},
+		build: func(t *testing.T, p int) probe {
+			return single[RSI](mustBuild(NewRSI(p)), (*RSI).Value, oneValue[*RSI])
+		}},
 	{name: "WilderATR", reach: func(p int) int { return 5 * p }, ready: func(p int) int { return p },
-		build: func(t *testing.T, p int) probe { return barred(mustBuild(NewWilderATR(p))) }},
+		build: func(t *testing.T, p int) probe { return barred[WilderATR](mustBuild(NewWilderATR(p))) }},
 	{name: "ADX", reach: func(p int) int { return 7 * p }, ready: func(p int) int { return 2*p - 1 },
-		build: func(t *testing.T, p int) probe { return barred(mustBuild(NewADX(p))) }},
+		build: func(t *testing.T, p int) probe { return barred[ADX](mustBuild(NewADX(p))) }},
+}
+
+// allEfficiency is every number Efficiency gives, both results of Value included.
+func allEfficiency(e *Efficiency) []float64 {
+	ratio, ok := e.Value()
+	signed, sok := e.Signed()
+	return []float64{ratio, b2f(ok), signed, b2f(sok), e.Net(), e.Path()}
 }
 
 func kindNamed(t *testing.T, name string) gapKind {
@@ -151,12 +198,13 @@ func differs(a, b float64) bool { return math.Abs(a-b) > 1e-9*(1+math.Abs(a)) }
 // checkReach feeds two histories that share every bar from the gap's closing sample
 // on, with a gap noted before it in both, and checks for each Update from the closing
 // sample on:
-//   - the marks: Spans exactly for reach Updates, then none, Missing and Since;
+//   - the marks: Spans exactly for reach Updates, then none, and Since;
 //   - for a finite window, independently of the marks, that changing only the bars from
-//     before the gap changes the value for exactly reach Updates and no longer after;
-//   - that a run without NoteGap gives the same values to the last bit.
+//     before the gap changes the witness value for exactly reach Updates and no
+//     longer after (window membership, up to rounding);
+//   - that a run without NoteGap gives every result of Value, and Ready, to the last bit.
 //
-// A recursive type never forgets, so only its marks are checked here.
+// A recursive type retains influence, so only its marks are checked here.
 func checkReach(t *testing.T, kind gapKind, periods ...int) {
 	t.Helper()
 	for _, period := range periods {
@@ -167,129 +215,26 @@ func checkReach(t *testing.T, kind gapKind, periods ...int) {
 		a, b, plain := kind.build(t, period), kind.build(t, period), kind.build(t, period)
 		for i := range n {
 			if i == at {
-				a.note(7)
-				b.note(7)
+				a.note()
+				b.note()
 				assert.Equal(t, GapSpan{Since: -1}, a.gaps(), "%s(%d): the gap does not mark the value computed before it", kind.name, period)
 			}
 			require.NoError(t, a.update(bars[i]))
 			require.NoError(t, b.update(other[i]))
 			require.NoError(t, plain.update(bars[i]))
-			assert.Equal(t, plain.value(), a.value(), "%s(%d) update %d: NoteGap changes nothing", kind.name, period, i)
-			assert.Equal(t, plain.ready(), a.ready())
+			assert.Equal(t, plain.all(), a.all(), "%s(%d) update %d: NoteGap changes nothing", kind.name, period, i)
 			if i < at {
 				assert.Equal(t, GapSpan{Since: -1}, a.gaps())
 				continue
 			}
 			k := i - at
-			want := GapSpan{Since: k}
-			if k < reach {
-				want.Spans, want.Missing = true, 7
-			}
-			assert.Equal(t, want, a.gaps(), "%s(%d): %d Updates after the closing sample", kind.name, period, k)
+			assert.Equal(t, GapSpan{Spans: k < reach, Since: k}, a.gaps(), "%s(%d): %d Updates after the closing sample", kind.name, period, k)
 			if kind.finite {
 				assert.Equal(t, k < reach, differs(a.value(), b.value()),
 					"%s(%d): %d Updates after the closing sample, the bars before the gap change the value only while marked", kind.name, period, k)
 			}
 		}
 	}
-}
-
-// modeBars is n bars from start in one of five regimes: a random walk, a steady rise,
-// a steady fall, a chop (alternating steps) and a random walk with three times the
-// ranges.
-func modeBars(r *rand.Rand, n int, start int64, mode int) []bar {
-	out := make([]bar, n)
-	c := start
-	for i := range out {
-		step, rng := int64(1+r.IntN(200)), int64(r.IntN(150))
-		switch mode {
-		case 0:
-			if r.IntN(2) == 0 {
-				step = -step
-			}
-		case 2:
-			step = -step
-		case 3:
-			if i%2 == 0 {
-				step = -step
-			}
-		case 4:
-			if r.IntN(2) == 0 {
-				step = -step
-			}
-			step, rng = 3*step, 3*rng
-		}
-		c += step
-		out[i] = bar{h: c + rng, l: c - rng, c: c}
-	}
-	return out
-}
-
-// regimeEffect runs two histories of different regimes (ma and mb) up to a gap closing
-// at index at, where both stand on the same close so that the closing bar is the same,
-// then the same bars of a third regime (ms). It returns how far apart the two values
-// are just before the gap and at the first unmarked Update after it. It is the
-// influence of the history before the gap on a value that is not a linear function of
-// it (a ratio of smoothed moves), in the units of the value.
-func regimeEffect(t *testing.T, kind gapKind, period, at int, seed uint64, ma, mb, ms int) (before, atHorizon float64) {
-	t.Helper()
-	r := rand.New(rand.NewPCG(seed, 1))
-	reach := kind.reach(period)
-	pa, pb := modeBars(r, at, 150000, ma), modeBars(r, at, 150000, mb)
-	d := pa[at-1].c - pb[at-1].c
-	for i := range pb {
-		pb[i] = bar{h: pb[i].h + d, l: pb[i].l + d, c: pb[i].c + d}
-	}
-	a, b := kind.build(t, period), kind.build(t, period)
-	for i := range at {
-		require.NoError(t, a.update(pa[i]))
-		require.NoError(t, b.update(pb[i]))
-	}
-	before = math.Abs(a.value() - b.value())
-	for i, s := range modeBars(r, reach+1, pa[at-1].c, ms) {
-		require.NoError(t, a.update(s))
-		require.NoError(t, b.update(s))
-		if i == reach {
-			atHorizon = math.Abs(a.value() - b.value())
-		}
-	}
-	return before, atHorizon
-}
-
-// worstRegimeEffect is the largest atHorizon over gaps in the seed and after it and
-// over every pair of regimes before the gap and every regime after it, and the
-// largest atHorizon/before among the cases whose values were at least minBefore apart
-// before the gap (a ratio of two small differences says nothing).
-func worstRegimeEffect(t *testing.T, kind gapKind, periods []int, minBefore float64) (points, ratio float64) {
-	t.Helper()
-	for _, period := range periods {
-		var ats []int
-		for at := 1; at <= kind.ready(period)+2; at += max(1, period/3) {
-			ats = append(ats, at)
-		}
-		for at := kind.ready(period) + period; at < kind.ready(period)+2*period+3; at += max(3, period) {
-			ats = append(ats, at)
-		}
-		for _, at := range ats {
-			for seed := uint64(1); seed <= 2; seed++ {
-				for ma := range 5 {
-					for mb := range 5 {
-						for ms := range 5 {
-							if ma == mb {
-								continue
-							}
-							before, atHorizon := regimeEffect(t, kind, period, at, seed, ma, mb, ms)
-							points = max(points, atHorizon)
-							if before >= minBefore {
-								ratio = max(ratio, atHorizon/before)
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-	return points, ratio
 }
 
 func forEachKind(t *testing.T, f func(t *testing.T, k gapKind)) {
@@ -302,32 +247,28 @@ func forEachKind(t *testing.T, f func(t *testing.T, k gapKind)) {
 func TestGaps_ANoteBeforeTheFirstSampleIsIgnored(t *testing.T) {
 	forEachKind(t, func(t *testing.T, k gapKind) {
 		p := k.build(t, 5)
-		p.note(9)
+		p.note()
+		p.note()
 		assert.Equal(t, GapSpan{Since: -1}, p.gaps())
 		feedAll(t, p, walkBars(1, 60, 0))
 		assert.Equal(t, GapSpan{Since: -1}, p.gaps(), "it never marks anything, however long after")
 	})
 }
 
-// Notes before one sample are one gap and their counts add; a count that is not
-// positive notes nothing.
-func TestGaps_SeveralNotesBeforeOneUpdateAreOneGapAndANonPositiveCountIsNothing(t *testing.T) {
+// Notes before one sample are one gap, and the note shows only once the sample that
+// closes it is accepted.
+func TestGaps_SeveralNotesBeforeOneUpdateAreOneGap(t *testing.T) {
 	forEachKind(t, func(t *testing.T, k gapKind) {
 		p := k.build(t, 5)
 		bars := walkBars(2, 80, 0)
 		feedAll(t, p, bars[:40])
-		for _, n := range []int{0, -3, math.MinInt} {
-			p.note(n)
-		}
-		require.NoError(t, p.update(bars[40]))
-		assert.Equal(t, GapSpan{Since: -1}, p.gaps(), "zero and negative counts note nothing")
-
-		p.note(3)
-		p.note(0)
-		p.note(4)
+		p.note()
+		p.note()
 		assert.Equal(t, GapSpan{Since: -1}, p.gaps(), "the value was computed before the gap")
 		require.NoError(t, p.update(bars[41]))
-		assert.Equal(t, GapSpan{Spans: k.reach(5) > 0, Missing: map[bool]int{true: 7}[k.reach(5) > 0], Since: 0}, p.gaps())
+		assert.Equal(t, GapSpan{Spans: k.reach(5) > 0, Since: 0}, p.gaps())
+		require.NoError(t, p.update(bars[42]))
+		assert.Equal(t, 1, p.gaps().Since, "one gap, not two")
 	})
 }
 
@@ -337,27 +278,26 @@ func TestGaps_ARejectedSampleDoesNotCloseAGap(t *testing.T) {
 	forEachKind(t, func(t *testing.T, k gapKind) {
 		p := k.build(t, 5)
 		if p.raw == nil {
-			t.Skip("takes bars, which it cannot reject")
+			t.Skip("takes bars: ATR's rejection is tested in atr_test.go")
 		}
 		bars := walkBars(3, 60, 0)
 		feedAll(t, p, bars[:40])
-		before := p.value()
-		p.note(6)
+		before := p.all()
+		p.note()
 		for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
 			require.ErrorIs(t, p.raw(bad), ErrNonFiniteSample)
 			assert.Equal(t, GapSpan{Since: -1}, p.gaps(), "a rejected sample closes nothing")
-			assert.Equal(t, before, p.value())
+			assert.Equal(t, before, p.all())
 		}
-		p.note(2)
 		require.NoError(t, p.update(bars[40]))
-		assert.Equal(t, GapSpan{Spans: true, Missing: 8, Since: 0}, p.gaps(), "both notes are the gap the accepted sample closes")
+		assert.Equal(t, GapSpan{Spans: k.reach(5) > 0, Since: 0}, p.gaps(), "the accepted sample closes the gap")
 	})
 }
 
-// A gap noted while an older one is marked leaves the older one marked, and the
-// marks stay what the value is computed from: Missing counts the gaps still marked
-// and an older one that has left is not in the sum.
-func TestGaps_OverlappingAndConsecutiveGapsAreCountedWhileTheyAreMarked(t *testing.T) {
+// Every gap has the reach of its type, so the marks follow the latest one: a gap
+// closing while an older one is marked extends the mark, and the older one leaves
+// with it.
+func TestGaps_OverlappingAndConsecutiveGapsFollowTheLatest(t *testing.T) {
 	forEachKind(t, func(t *testing.T, k gapKind) {
 		const period = 5
 		reach := k.reach(period)
@@ -370,27 +310,18 @@ func TestGaps_OverlappingAndConsecutiveGapsAreCountedWhileTheyAreMarked(t *testi
 			at1 := k.ready(period) + 10
 			at2 := at1 + d
 			for i := range at2 + reach + 3 {
-				switch i {
-				case at1:
-					p.note(3)
-				case at2:
-					p.note(40)
+				if i == at1 || i == at2 {
+					p.note()
 				}
 				require.NoError(t, p.update(bars[i]))
-				missing := 0
-				if i >= at1 && i-at1 < reach {
-					missing += 3
+				want := GapSpan{Since: -1}
+				switch {
+				case i >= at2:
+					want = GapSpan{Spans: i-at2 < reach, Since: i - at2}
+				case i >= at1:
+					want = GapSpan{Spans: i-at1 < reach, Since: i - at1}
 				}
-				if i >= at2 && i-at2 < reach {
-					missing += 40
-				}
-				since := -1
-				if i >= at2 {
-					since = i - at2
-				} else if i >= at1 {
-					since = i - at1
-				}
-				assert.Equal(t, GapSpan{Spans: missing > 0, Missing: missing, Since: since}, p.gaps(), "gaps %d apart, update %d", d, i)
+				assert.Equal(t, want, p.gaps(), "gaps %d apart, update %d", d, i)
 			}
 		}
 	})
@@ -407,12 +338,12 @@ func TestGaps_AGapInTheWarmupMarksTheFirstReadyValue(t *testing.T) {
 				first := -1
 				for i, b := range bars {
 					if i == at {
-						p.note(1)
+						p.note()
 					}
 					require.NoError(t, p.update(b))
 					if first < 0 && p.ready() {
 						first = i
-						assert.Equal(t, i == k.ready(period), true, "the type is first ready at the documented update")
+						assert.Equal(t, k.ready(period), i, "the type is first ready at the documented update")
 						assert.Equal(t, at <= first, p.gaps().Spans, "%s(%d), gap closing at %d, first ready value at %d", k.name, period, at, first)
 					}
 				}
@@ -428,7 +359,7 @@ func TestGaps_PeriodOneFiniteWindows(t *testing.T) {
 		p := kindNamed(t, name).build(t, 1)
 		bars := walkBars(6, 10, 0)
 		feedAll(t, p, bars[:3])
-		p.note(5)
+		p.note()
 		for i, b := range bars[3:] {
 			require.NoError(t, p.update(b))
 			assert.Equal(t, GapSpan{Since: i}, p.gaps(), "%s(1)", name)
@@ -438,9 +369,9 @@ func TestGaps_PeriodOneFiniteWindows(t *testing.T) {
 		p := kindNamed(t, name).build(t, 1)
 		bars := walkBars(7, 10, 0)
 		feedAll(t, p, bars[:3])
-		p.note(5)
+		p.note()
 		require.NoError(t, p.update(bars[3]))
-		assert.Equal(t, GapSpan{Spans: true, Missing: 5, Since: 0}, p.gaps(), "%s(1) is marked for the one change that crosses the gap", name)
+		assert.Equal(t, GapSpan{Spans: true, Since: 0}, p.gaps(), "%s(1) is marked for the one change that crosses the gap", name)
 		require.NoError(t, p.update(bars[4]))
 		assert.Equal(t, GapSpan{Since: 1}, p.gaps())
 	}
@@ -451,20 +382,50 @@ func TestGaps_PeriodOneFiniteWindows(t *testing.T) {
 // for no Updates or never.
 func TestGaps_AHorizonThatOverflowsSaturates(t *testing.T) {
 	for _, name := range []string{"EMA", "RSI", "WilderATR", "ADX"} {
-		k := kindNamed(t, name)
-		p := k.build(t, math.MaxInt/2)
+		p := kindNamed(t, name).build(t, math.MaxInt/2)
 		bars := walkBars(8, 20, 0)
 		feedAll(t, p, bars[:5])
-		p.note(2)
+		p.note()
 		feedAll(t, p, bars[5:])
-		assert.Equal(t, GapSpan{Spans: true, Missing: 2, Since: 14}, p.gaps(), name)
+		assert.Equal(t, GapSpan{Spans: true, Since: 14}, p.gaps(), name)
 	}
-	e := mustBuild(NewEMA(math.MaxInt))
-	assert.Equal(t, math.MaxInt, e.gaps.reach)
+	assert.Equal(t, math.MaxInt, mustBuild(NewEMA(math.MaxInt)).gaps.reach)
 }
 
-// Update does not allocate, with gaps or without, once the gap list has grown to the
-// size it needs.
+// A copy of an indicator is independent of it: a gap noted or closed on one does not
+// show on the other, either way round. The recursive types hold only values.
+func TestGaps_ACopyOfARecursiveIndicatorIsIndependent(t *testing.T) {
+	for _, name := range []string{"EMA", "RSI", "WilderATR", "ADX"} {
+		t.Run(name, func(t *testing.T) {
+			a := kindNamed(t, name).build(t, 2)
+			bars := walkBars(10, 60, 0)
+			feedAll(t, a, bars[:10])
+			a.note()
+			require.NoError(t, a.update(bars[10]))
+			b := a.clone()
+			require.Equal(t, GapSpan{Spans: true, Since: 0}, b.gaps())
+
+			a.note()
+			require.NoError(t, a.update(bars[11]))
+			assert.Equal(t, GapSpan{Spans: true, Since: 0}, a.gaps())
+			assert.Equal(t, GapSpan{Spans: true, Since: 0}, b.gaps(), "a's new gap is not b's")
+			for i := range 3 {
+				require.NoError(t, b.update(bars[11+i]))
+			}
+			assert.Equal(t, GapSpan{Spans: true, Since: 3}, b.gaps())
+			assert.Equal(t, GapSpan{Spans: true, Since: 0}, a.gaps(), "b's updates do not age a's gap")
+
+			b.note()
+			require.NoError(t, b.update(bars[14]))
+			assert.Equal(t, GapSpan{Spans: true, Since: 0}, a.gaps(), "b's gap is not a's")
+			require.NoError(t, a.update(bars[12]))
+			assert.Equal(t, GapSpan{Spans: true, Since: 1}, a.gaps())
+			assert.Equal(t, GapSpan{Spans: true, Since: 0}, b.gaps())
+		})
+	}
+}
+
+// Update does not allocate, with gaps or without.
 func TestGaps_UpdateDoesNotAllocate(t *testing.T) {
 	forEachKind(t, func(t *testing.T, k gapKind) {
 		const period = 14
@@ -478,12 +439,7 @@ func TestGaps_UpdateDoesNotAllocate(t *testing.T) {
 		}
 		plain := testing.AllocsPerRun(100, func() { _ = p.update(bars[900+i%100]); i++ })
 		assert.Zero(t, plain, "no gap")
-		// A gap before every update fills the list to its largest size first.
-		for i := range 20 * k.reach(period) {
-			p.note(1)
-			_ = p.update(bars[i%1000])
-		}
-		withGaps := testing.AllocsPerRun(100, func() { p.note(1); _ = p.update(bars[900+i%100]); i++ })
+		withGaps := testing.AllocsPerRun(100, func() { p.note(); _ = p.update(bars[900+i%100]); i++; _ = p.gaps() })
 		assert.Zero(t, withGaps, "a gap before every Update")
 	})
 }

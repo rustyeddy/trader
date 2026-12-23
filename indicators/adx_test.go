@@ -130,21 +130,38 @@ func TestADX_MatchesAnIndependentReference(t *testing.T) {
 	}
 }
 
-// A gap is marked for 7*Period Updates from its closing sample, and a finite window
-// proves it: changing only the bars from before the gap changes the value for that
-// long (#843).
+// A gap is marked for 7*Period Updates from its closing sample, a reporting horizon: the
+// marks are those of the tracker, and Update, Ready and Value are as without a note.
 func TestADX_AGapIsMarkedForSevenPeriods(t *testing.T) {
 	checkReach(t, kindNamed(t, "ADX"), 1, 2, 3, 5, 14)
 }
 
-// The design approximated ADX's residual at 7*Period as two cascaded smoothings.
-// This measures it: the value difference at the first unmarked Update after a gap,
-// between two histories that differ before the gap (rising, falling, choppy, wider),
-// for every pair of those and every regime after the gap, with the gap in the seed
-// and after it. The figures are in ADX points, 0 to 100.
-func TestADX_TheHistoryBeforeAGapAtTheHorizon(t *testing.T) {
-	points, ratio := worstRegimeEffect(t, kindNamed(t, "ADX"), []int{2, 3, 5, 14, 30}, 20)
-	assert.Less(t, points, 2.5, "documented: about 2.3 ADX points")
-	assert.Less(t, ratio, 0.07, "documented: under 7% of the difference before the gap")
-	t.Logf("ADX: worst difference at 7*Period %.3f points; worst fraction of the difference before the gap %.3f%%", points, ratio*100)
+// A quiet market after a gap can keep the old value for good: ADX is built from
+// ratios of smoothed moves, and bars that repeat the same prices after a history of
+// rises only leave the smoothed up move above zero against a down move of zero, so the
+// index stays 100, where a flat history gives 0. This pins the limitation the
+// documentation states: the mark is unset after 7*Period Updates and the values
+// still differ by the full range.
+func TestADX_AQuietMarketAfterAGapKeepsTheOldValueAfterTheMarkIsUnset(t *testing.T) {
+	const period = 14
+	rising, flat := mustBuild(NewADX(period)), mustBuild(NewADX(period))
+	const top = 1_000_000 // points: the last bar of both histories
+	for i := range 6 * period {
+		c := int64(top - 1000*(6*period-1-i))
+		require.NoError(t, rising.Update(px(c+50), px(c-50), px(c)))
+		require.NoError(t, flat.Update(px(top+50), px(top-50), px(top)))
+	}
+	rising.NoteGap()
+	flat.NoteGap()
+	for i := range 7*period + 20 {
+		require.NoError(t, rising.Update(px(top+50), px(top-50), px(top)))
+		require.NoError(t, flat.Update(px(top+50), px(top-50), px(top)))
+		if i < 7*period {
+			assert.True(t, rising.Gaps().Spans && flat.Gaps().Spans, "update %d", i)
+		}
+	}
+	assert.False(t, rising.Gaps().Spans)
+	assert.False(t, flat.Gaps().Spans)
+	assert.InDelta(t, 100, rising.Value(), 1e-6)
+	assert.Equal(t, 0.0, flat.Value())
 }

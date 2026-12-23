@@ -164,29 +164,15 @@ func (e *Efficiency) at(i int) float64 {
 	return e.x[(e.next+i)%len(e.x)]
 }
 
-// NoteGap tells an Efficiency that missing observations lie between the last Update
-// and the next, so the next accepted sample closes a gap. It changes no value,
-// never resets the indicator and invents no sample: Update, Ready and Value give
-// the same results whether or not a gap was noted.
-//
-// A gap stays marked for Period Updates from its closing sample: the change from
-// the sample before the gap to the closing one is one of the Period changes the
-// path and the net change are made of, for as long as it is in the window.
-//
-// A call before the first sample, and a missing that is not positive, note nothing.
-// Several calls before one Update are one gap, and their counts add. A sample that
-// Update rejects does not close the gap: it waits for the next accepted one. The
-// gap does not mark the current value, which was computed before it, but the value
-// from the next Update on. Nothing calls NoteGap in a backtest yet (#843).
-func (e *Efficiency) NoteGap(missing int) {
-	e.gaps.note(missing)
+// NoteGap tells an Efficiency that observations are missing between the last Update
+// and the next. The semantics, and what a mark means, are in GapSpan. Reach: Period
+// Updates, while the closing change is in the window.
+func (e *Efficiency) NoteGap() {
+	e.gaps.note()
 }
 
-// Gaps says whether the current value is marked by the gaps noted with NoteGap; see
-// GapSpan. A gap stays marked for Period Updates from its closing sample: the
-// change from the sample before the gap to the closing one is one of the Period
-// changes the path and the net change are made of, for as long as it is in the
-// window.
+// Gaps reports whether the current value is within the reach of a gap, and how long
+// ago the latest closed.
 func (e *Efficiency) Gaps() GapSpan {
 	return e.gaps.span()
 }

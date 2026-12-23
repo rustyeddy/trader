@@ -167,9 +167,8 @@ func TestWilderATR_DependsOnlyOnTheBarsSinceItsStart(t *testing.T) {
 	assert.NotEqual(t, late.Value(), whole.Value())
 }
 
-// A gap is marked for 5*Period Updates from its closing sample, and a finite window
-// proves it: changing only the bars from before the gap changes the value for that
-// long (#843).
+// A gap is marked for 5*Period Updates from its closing sample, a reporting horizon: the
+// marks are those of the tracker, and Update, Ready and Value are as without a note.
 func TestWilderATR_AGapIsMarkedForFivePeriods(t *testing.T) {
 	checkReach(t, kindNamed(t, "WilderATR"), 1, 2, 3, 5, 14)
 }

@@ -57,29 +57,16 @@ func (r *RollingStdDev) Value() float64 {
 	return r.w.stddev()
 }
 
-// NoteGap tells a RollingStdDev that missing observations lie between the last
-// Update and the next, so the next accepted sample closes a gap. It changes no
-// value, never resets the indicator and invents no sample: Update, Ready and Value
-// give the same results whether or not a gap was noted.
-//
-// A gap stays marked for Period-1 Updates from its closing sample: exactly while
-// the closing sample and the one before it are both in the window the value is
-// computed from. With Period 1 the window is one sample and no gap is ever marked.
-//
-// A call before the first sample, and a missing that is not positive, note nothing.
-// Several calls before one Update are one gap, and their counts add. A sample that
-// Update rejects does not close the gap: it waits for the next accepted one. The
-// gap does not mark the current value, which was computed before it, but the value
-// from the next Update on. Nothing calls NoteGap in a backtest yet (#843).
-func (r *RollingStdDev) NoteGap(missing int) {
-	r.w.gaps.note(missing)
+// NoteGap tells a RollingStdDev that observations are missing between the last
+// Update and the next. The semantics, and what a mark means, are in GapSpan. Reach:
+// Period-1 Updates, while the closing transition is inside the window (none for
+// Period 1).
+func (r *RollingStdDev) NoteGap() {
+	r.w.gaps.note()
 }
 
-// Gaps says whether the current value is marked by the gaps noted with NoteGap; see
-// GapSpan. A gap stays marked for Period-1 Updates from its closing sample: exactly
-// while the closing sample and the one before it are both in the window the value
-// is computed from. With Period 1 the window is one sample and no gap is ever
-// marked.
+// Gaps reports whether the current value is within the reach of a gap, and how long
+// ago the latest closed.
 func (r *RollingStdDev) Gaps() GapSpan {
 	return r.w.gaps.span()
 }
