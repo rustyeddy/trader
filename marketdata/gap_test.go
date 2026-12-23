@@ -110,3 +110,21 @@ func TestSeries_GapsIn(t *testing.T) {
 		assert.Equal(t, 2, s.Gaps[0].Bars)
 	})
 }
+
+func TestSeries_GapsIn_AnEmptyOrReversedRangeMatchesNothing(t *testing.T) {
+	s := Series{Gaps: []Gap{{Instrument: "EURUSD", Kind: GapKnownHole, Start: utc(2024, 1, 2, 2), End: utc(2024, 1, 2, 3), Bars: 1}}}
+	half := utc(2024, 1, 2, 2).Add(30 * time.Minute)
+
+	assert.Empty(t, s.GapsIn(half, half), "an empty range inside a gap")
+	assert.Empty(t, s.GapsIn(utc(2024, 1, 2, 2).Add(45*time.Minute), half), "a reversed range inside a gap")
+	assert.Len(t, s.GapsIn(half, time.Time{}), 1, "a zero to is open-ended, not empty")
+}
+
+func TestSeries_GapsIn_ComparesTimeWindowsNotMissingOpens(t *testing.T) {
+	// Cut at From: Start is not a bar's opening time, and no bar of it opens in the
+	// 12:30 to 13:00 selection below, yet the windows overlap.
+	g := Gap{Instrument: "EURUSD", Kind: GapKnownHole, Start: utc(2024, 1, 2, 12).Add(30 * time.Minute), End: utc(2024, 1, 2, 21), Bars: 8}
+	s := Series{Gaps: []Gap{g}}
+
+	assert.Equal(t, []Gap{g}, s.GapsIn(utc(2024, 1, 2, 12).Add(30*time.Minute), utc(2024, 1, 2, 13)))
+}

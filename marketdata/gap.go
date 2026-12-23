@@ -27,18 +27,26 @@ const (
 // It is context that travels beside bars (Series.Gaps), never a bar: nothing is
 // synthesized, carried forward or shifted to fill it.
 //
-// A series is judged only between its first and last bar by the loader, but a
-// Series may also list known holes before its first and after its last bar.
+// Between two bars of a series a gap runs from the opening time of its first missing
+// bar to when the bar after its last missing one would open. A gap at an end of the
+// requested range, before the first bar or after the last, is cut at the request:
+// its Start or End is then the request's From or To, which need not be a bar's
+// opening time, and a gap that straddles From or To is a gap of the range only for
+// the part inside it. Bars is exact either way: it counts the missing bars that open
+// inside [Start, End), so a cut gap counts none of those opening outside the range.
 type Gap struct {
 	// Instrument is the series' instrument. It is set when the gap is attached to a
 	// Series, and Series.Validate requires it to match.
 	Instrument string
 	Kind       GapKind
-	// Start is when the first missing bar opens; End is when the bar after the last
-	// missing one would open. End is not always the opening time of a stored bar: a
-	// weekend or a change of class (a holiday, then a hole) can lie between.
+	// Start is when the first missing bar opens, or the request's From when the gap
+	// is cut there; End is when the bar after the last missing one would open, or the
+	// request's To when it is cut there. Between bars End is not always the opening
+	// time of a stored bar: a weekend (FX) or a non-session day (equity) can lie
+	// between the last missing bar and the next stored one, and a change of class (a
+	// holiday, then a hole) splits a gap where the class changes.
 	Start, End time.Time
-	// Bars counts the missing bars.
+	// Bars counts the missing bars that open inside [Start, End).
 	Bars int
 }
 
@@ -47,12 +55,17 @@ func (g Gap) String() string {
 	return fmt.Sprintf("%s %s %s, %d bars", g.Kind, g.Start.UTC().Format("2006-01-02T15:04Z"), g.End.UTC().Format("2006-01-02T15:04Z"), g.Bars)
 }
 
-// GapsIn returns the gaps of the series that overlap [from, to), in order and as
-// they are: a gap that crosses an end of the range is returned whole, and its Bars
-// is not cut. A zero to leaves the range open-ended. The result shares nothing with
-// the series. A series that was not given its gaps, such as one read through the
+// GapsIn returns the gaps of the series whose time window [Start, End) overlaps
+// [from, to), in order and as they are: a gap that crosses an end of the range is
+// returned whole, and its Bars is not cut. It is the windows that are compared, so a
+// gap is returned even when none of its missing bars opens inside the range. A zero to leaves the range open-ended. The result shares nothing with
+// the series. A nonzero to that is not after from is an empty range and matches
+// nothing. A series that was not given its gaps, such as one read through the
 // REST client, has none, which is not proof that none is missing.
 func (s Series) GapsIn(from, to time.Time) []Gap {
+	if !to.IsZero() && !to.After(from) {
+		return nil
+	}
 	var out []Gap
 	for _, g := range s.Gaps {
 		if g.End.After(from) && (to.IsZero() || g.Start.Before(to)) {
