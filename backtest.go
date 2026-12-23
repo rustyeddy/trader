@@ -74,7 +74,7 @@ func (bt *backtest) runSeriesFrom(ctx context.Context, tr *trader, tradeFrom tim
 		}
 		last = f.bars[len(f.bars)-1]
 
-		warmGaps := reveal.attach(&f, tradeFrom, w != nil)
+		_, warmTold := reveal.attach(&f, tradeFrom, w != nil)
 		if !tradeFrom.IsZero() {
 			var warm []marketdata.Bar
 			live := make([]marketdata.Bar, 0, len(f.bars))
@@ -88,8 +88,8 @@ func (bt *backtest) runSeriesFrom(ctx context.Context, tr *trader, tradeFrom tim
 			if len(warm) > 0 && w != nil {
 				// Warm-up bars are given to the strategy here, not in a frame the
 				// broker sees, so their gaps are told here, before the bars.
-				if ga != nil && len(warmGaps) > 0 {
-					ga.onGaps(warmGaps)
+				if ga != nil && len(warmTold) > 0 {
+					ga.onGaps(warmTold)
 				}
 				if err := w.warm(ctx, warm); err != nil {
 					return fmt.Errorf("warm-up: %w", err)

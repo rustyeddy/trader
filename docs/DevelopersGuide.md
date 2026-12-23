@@ -309,12 +309,14 @@ account and broker (`replay.go`, `backtest.go`):
 - Gaps. `Series.Gaps` reaches the replay through `gapRevealer` (`replay.go`), the one
   place the engine reads it. Its cursor passes over every selected bar of a series,
   warm-up bars included, whatever the strategy, and attaches each gap to the first bar
-  for its instrument with `Time >= End`; a gap before the first selected bar or with no
-  bar after it is never revealed. `frame.gaps` is that record for the live bars, the same
+  for its instrument with `Time >= End`, the first bar included, so a gap before it is
+  attached to it (the entry rule, #849, uses that); a gap with no bar after it is
+  attached to nothing. A gap on a warm-up first bar belongs to that warm-up bar, not to a
+  live frame. `frame.gaps` is that record for the live bars, the same
   for every strategy (it is what #849 and the exposure step read); `frame.told` is the
   part a strategy that implements the unexported optional `gapAware` (`onGaps`) is told:
-  gaps that follow a bar it was given. In `trader.onFrame` the order is: broker, then
-  `onGaps`, then feedback, then the bars. A frame the broker refuses tells it nothing, and
+  gaps that follow a bar it was given (never one before its first bar). In
+  `trader.onFrame` the order is: broker, then `onGaps`, then feedback, then the bars. A frame the broker refuses tells it nothing, and
   the callback cannot influence the frame's execution; it gets borrowed, read-only gaps,
   only updates the strategy's own state and orders come from `onBars`. The gaps of a
   warm-up bar are told before `warm`. EMAX calls `NoteGap` on its EMAs. A strategy that

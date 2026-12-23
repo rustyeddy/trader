@@ -1027,6 +1027,40 @@ func TestBacktestRunSeriesFrom_TheBoundaryGapIsInTheFrameForAStrategyWithoutWarm
 	assert.Empty(t, g.told)
 }
 
+// A gap before an instrument's first bar is attached to that bar like any other, for the
+// engine's own rules (#849), and no strategy is told of it: it follows no bar it was given.
+func TestBacktestRunSeriesFrom_AGapBeforeTheFirstLiveBarIsInTheFrameAndNotTold(t *testing.T) {
+	series := gapped(hSeries("EURUSD", 3, 4), holeBetween("EURUSD", 0, 3))
+	for name, strat := range map[string]strategy{"gapAware": &gapOnly{}, "warmable": &gapSpy{}} {
+		t.Run(name, func(t *testing.T) {
+			frames := tapFrames(t, strat, time.Time{}, series)
+			require.Len(t, frames, 2)
+			assert.Equal(t, []marketdata.Gap{series.Gaps[0]}, frames[0].gaps)
+			assert.Empty(t, frames[0].told)
+			assert.Empty(t, frames[1].gaps)
+		})
+	}
+	g := &gapOnly{}
+	tapFrames(t, g, time.Time{}, series)
+	assert.Empty(t, g.told)
+	s := &gapSpy{}
+	tapFrames(t, s, hour(2), series) // trading from before the first bar: the same
+	assert.NotContains(t, s.kinds(), "gap EURUSD")
+}
+
+// When the first bar is a warm-up bar, the gap before it belongs to that warm-up bar, in
+// no live frame, and is not told.
+func TestBacktestRunSeriesFrom_AGapBeforeAWarmupFirstBarIsInNoLiveFrame(t *testing.T) {
+	series := gapped(hSeries("EURUSD", 3, 8, 9), holeBetween("EURUSD", 0, 3))
+	spy := &gapSpy{}
+	frames := tapFrames(t, spy, hour(6), series)
+	for _, f := range frames {
+		assert.Empty(t, f.gaps)
+		assert.Empty(t, f.told)
+	}
+	assert.NotContains(t, spy.kinds(), "gap EURUSD")
+}
+
 // A remote strategy sees the same bars with gaps listed or not: the wire is unchanged.
 func TestRemoteStrategy_GapsDoNotChangeWhatTheWorkerIsSent(t *testing.T) {
 	run := func(withGaps bool) [][]remotestrat.Event {

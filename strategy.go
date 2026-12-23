@@ -41,7 +41,8 @@ type warmer interface {
 // the closing bar exists when the strategy is told, but its values are given only in
 // onBars. Kind is a classification made afterwards from a reviewed list, not something
 // known at replay time. A strategy is told only of a gap that follows a bar it was given:
-// none before the first bar of an instrument it was given, and none after the last.
+// none before the first bar of an instrument it was given (the engine keeps those, for
+// its own rules), and none after the last.
 // During the warm-up the gaps of the warm-up bars are told before those bars are given
 // to warm. A strategy that does not implement it, a remote one included, is not told and
 // behaves as it always did; the engine's own record of the gaps does not depend on it.

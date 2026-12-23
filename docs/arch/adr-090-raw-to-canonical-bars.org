@@ -507,8 +507,9 @@ service's =Gap= and =GapKind= are aliases. A =Series= has =Gaps=, next to =Bars=
 observed, and a report made after the run may use everything. A gap is revealed in the
 frame that delivers the first bar after it, before that frame's bars (a strategy is told
 after the broker has processed the frame; see the third step below), and never earlier: a late bar and a missing one cannot be told apart until the next one
-arrives. Gaps before the first bar and after the last are never revealed to a strategy
-or an indicator; they are for reports. =Start=, =End= and =Bars= follow from the calendar
+arrives. A strategy and its indicators are not told of a gap before the first bar they
+were given or after the last; the engine keeps the one before the first bar (see the third
+step) for its own rules, and the one after the last is for reports. =Start=, =End= and =Bars= follow from the calendar
 and the bars' times; =Kind= is a classification made afterwards from the reviewed list.
 
 *Rules (decided or approved by the owner, 2026-12-23).*
@@ -574,11 +575,15 @@ bar, the warm-up bars included, whatever the strategy, so the engine's own recor
 gaps (=frame.gaps=, for #849 and the exposure step) is the same for a remote or a
 non-aware strategy as for EMAX. Several gaps can close on one bar, and the bar need not
 be at =End= (a weekend, or a change of class, ends a gap before it). A gap before the
-instrument's first selected bar, or with no selected bar after it, is never revealed: it
-is for reports. What a strategy is told is a separate filter: a gap that follows a bar
+instrument's first selected bar is attached to that bar like any other (the engine's
+record holds it; the entry rule, #849, uses it: the owner decided, on 2026-12-23, that an
+entry waiting before an instrument's first bar is cancelled when known missing
+observations come right before that bar; it is not built here). A gap with no selected bar
+after it is attached to nothing and is for reports. What a strategy is told is a separate
+filter: a gap that follows a bar
 the strategy was given (a strategy that is not a =warmer= is never given the warm-up
 bars, so it is not told of the gap across the boundary, which stays in the engine's
-record). Inside the frame (=trader.onFrame=) the order is: the broker processes the
+record, and no strategy is told of a gap before its first bar). Inside the frame (=trader.onFrame=) the order is: the broker processes the
 frame; then a strategy that implements the optional, unexported =gapAware= (=onGaps=) is
 told of the gaps the frame's bars close; then it is given the feedback; then it sees the
 frame's bars. A frame the broker refuses tells the strategy nothing, and the callback,

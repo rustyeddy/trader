@@ -465,18 +465,18 @@ func TestGapRevealer_NilWithoutGapsAndNeverRevealsAnything(t *testing.T) {
 }
 
 // A gap is closed by the first bar with Time >= End, which need not be at End; one
-// before the first bar or after the last is closed by none.
+// before the first bar is closed by that bar, and one after the last by none.
 func TestGapRevealer_AGapIsClosedByTheFirstBarAtOrAfterItsEnd(t *testing.T) {
 	h := time.Hour
 	s := barSet("EURUSD", h, 2*h, 3*h, 6*h, 9*h, 10*h)
 	s.Gaps = []marketdata.Gap{
-		gapOf("EURUSD", marketdata.GapKnownHole, 0, 2*h, 2),     // head: before the first bar
+		gapOf("EURUSD", marketdata.GapKnownHole, 0, 2*h, 2),     // head: closed by the first bar
 		gapOf("EURUSD", marketdata.GapKnownHole, 4*h, 6*h, 2),   // closed at its End
 		gapOf("EURUSD", marketdata.GapUnexplained, 7*h, 8*h, 1), // closed by the bar after End
 		gapOf("EURUSD", marketdata.GapKnownHole, 11*h, 14*h, 3), // tail: no bar after
 	}
 	got := closedBy(newGapRevealer([]marketdata.Series{s}), s)
-	assert.Equal(t, [][]marketdata.Gap{nil, nil, {s.Gaps[1]}, {s.Gaps[2]}, nil}, got)
+	assert.Equal(t, [][]marketdata.Gap{{s.Gaps[0]}, nil, {s.Gaps[1]}, {s.Gaps[2]}, nil}, got)
 }
 
 func TestGapRevealer_SeveralGapsCloseOnOneBarAndInstrumentsAreSeparate(t *testing.T) {
