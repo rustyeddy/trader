@@ -793,3 +793,22 @@ func TestCatalogFor_ChoosesTheMarketsByTheSource(t *testing.T) {
 		assert.Equal(t, testMarkets().keys(), must1(catalogFor(source)).keys(), source)
 	}
 }
+
+// A gap names its series' instrument, so normalizing the instrument renames the gaps
+// too (or the series would no longer validate), on a copy: the caller's are left alone.
+func TestCatalog_NormalizeRenamesTheGapsOfASeriesOnACopy(t *testing.T) {
+	r := goodRaw("EURUSD")
+	r.symbol = "EUR_USD"
+	c, err := newCatalog(r.config(t))
+	require.NoError(t, err)
+	md := barsOf("EUR_USD", 110000, 110100)
+	md.Source = "test"
+	md.Gaps = []marketdata.Gap{{Instrument: "EUR_USD", Kind: marketdata.GapKnownHole, Start: testStart.AddDate(0, 0, 5), End: testStart.AddDate(0, 0, 6), Bars: 1}}
+	callers := md.Gaps
+
+	require.NoError(t, c.normalize(md))
+
+	assert.Equal(t, "EURUSD", md.Gaps[0].Instrument)
+	assert.Equal(t, "EUR_USD", callers[0].Instrument, "the caller's slice is untouched")
+	assert.NoError(t, md.Validate())
+}

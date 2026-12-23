@@ -170,6 +170,12 @@ func (tr *trader) onFrame(ctx context.Context, f frame) error {
 			return err
 		}
 	}
+	// Gaps this frame's bars close are told first: before the broker processes the
+	// frame and before the strategy sees its bars, and in no earlier frame. This is
+	// also where a rule about pending entries, if there is one, acts (#849).
+	if ga, ok := tr.strategy.(gapAware); ok && len(f.gaps) > 0 {
+		ga.onGaps(f.gaps)
+	}
 	if err := tr.broker.onFrame(ctx, f); err != nil {
 		if len(f.bars) == 1 {
 			b := f.bars[0]

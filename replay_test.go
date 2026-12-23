@@ -441,3 +441,52 @@ func TestDelivery_BarsCanMixMomentsAndFramesCannot(t *testing.T) {
 	assert.Equal(t, []price{px(200000), px(200001), px(200002)}, byBar, "200001 is EUR's 01:00 close beside GBP's 00:00 close")
 	assert.Equal(t, []price{px(200000), px(200002)}, byFrame)
 }
+
+func gapOf(instrument string, kind marketdata.GapKind, from, to time.Duration, bars int) marketdata.Gap {
+	return marketdata.Gap{Instrument: instrument, Kind: kind, Start: mergeStart.Add(from), End: mergeStart.Add(to), Bars: bars}
+}
+
+// closedBy feeds the revealer the series' bars in order and returns the gaps each closes.
+func closedBy(r *gapRevealer, s marketdata.Series) [][]marketdata.Gap {
+	var out [][]marketdata.Gap
+	for _, b := range s.Bars {
+		out = append(out, slices.Clone(r.closing(b)))
+	}
+	return out
+}
+
+func TestGapRevealer_NilWithoutGapsAndNeverRevealsAnything(t *testing.T) {
+	s := barSet("EURUSD", time.Hour, 0, time.Hour)
+	r := newGapRevealer([]marketdata.Series{s})
+	assert.Nil(t, r)
+	assert.Nil(t, r.closing(s.Bars[0]), "a nil revealer is safe to ask")
+}
+
+// A gap is closed by the first bar with Time >= End, which need not be at End; one
+// before the first bar or after the last is closed by none.
+func TestGapRevealer_AGapIsClosedByTheFirstBarAtOrAfterItsEnd(t *testing.T) {
+	h := time.Hour
+	s := barSet("EURUSD", h, 2*h, 3*h, 6*h, 9*h, 10*h)
+	s.Gaps = []marketdata.Gap{
+		gapOf("EURUSD", marketdata.GapKnownHole, 0, 2*h, 2),     // head: before the first bar
+		gapOf("EURUSD", marketdata.GapKnownHole, 4*h, 6*h, 2),   // closed at its End
+		gapOf("EURUSD", marketdata.GapUnexplained, 7*h, 8*h, 1), // closed by the bar after End
+		gapOf("EURUSD", marketdata.GapKnownHole, 11*h, 14*h, 3), // tail: no bar after
+	}
+	got := closedBy(newGapRevealer([]marketdata.Series{s}), s)
+	assert.Equal(t, [][]marketdata.Gap{nil, nil, {s.Gaps[1]}, {s.Gaps[2]}, nil}, got)
+}
+
+func TestGapRevealer_SeveralGapsCloseOnOneBarAndInstrumentsAreSeparate(t *testing.T) {
+	h := time.Hour
+	a := barSet("EURUSD", h, 0, 1*h, 5*h)
+	a.Gaps = []marketdata.Gap{
+		gapOf("EURUSD", marketdata.GapKnownHole, 2*h, 3*h, 1),
+		gapOf("EURUSD", marketdata.GapUnexplained, 3*h, 5*h, 2),
+	}
+	b := barSet("GBPUSD", h, 0, 1*h, 2*h)
+	r := newGapRevealer([]marketdata.Series{a, b})
+
+	assert.Equal(t, [][]marketdata.Gap{nil, nil, a.Gaps}, closedBy(r, a))
+	assert.Equal(t, [][]marketdata.Gap{nil, nil, nil}, closedBy(r, b), "GBPUSD has none")
+}

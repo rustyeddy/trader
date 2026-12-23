@@ -91,9 +91,13 @@ func mergeSeries(series []marketdata.Series) ([]marketdata.Bar, error) {
 // frame is the bars that became available at one moment, one per instrument, in
 // instrument order. It holds only fresh bars: an instrument with no bar at that
 // moment is absent, never represented by an older value.
+//
+// gaps are the known missing observations that the frame's bars close (see
+// gapRevealer): what a gapAware strategy is told, before anything else in the frame.
 type frame struct {
 	availableAt time.Time
 	bars        []marketdata.Bar
+	gaps        []marketdata.Gap
 }
 
 // frames groups the sequence from mergedBars by availableAt. In a replay a frame
@@ -121,4 +125,66 @@ func frames(bars iter.Seq2[marketdata.Bar, error]) iter.Seq2[frame, error] {
 			yield(pending, nil)
 		}
 	}
+}
+
+// gapRevealer attaches each series' gaps to the bar that closes them as the bars are
+// delivered, in delivery order (#843). A gap is closed by the first bar delivered for
+// its instrument with Time >= the gap's End. That bar is not always at End: a weekend,
+// or a change of class, can end a gap before the bar. A gap that no later bar closes
+// is never revealed, and neither is one that lies before the instrument's first
+// delivered bar, since there was no earlier observation for it to follow. Such gaps
+// are for reports. Gaps are read from Series.Gaps here and nowhere else in the engine.
+type gapRevealer struct {
+	cursors map[string]*gapCursor
+}
+
+// gapCursor is one instrument's gaps, in order, and how many have been closed or
+// passed.
+type gapCursor struct {
+	gaps []marketdata.Gap
+	next int
+	seen bool // a bar of the instrument has been delivered
+}
+
+// newGapRevealer is nil when no series has gaps, so a run without them pays one nil
+// check per bar.
+func newGapRevealer(series []marketdata.Series) *gapRevealer {
+	var r *gapRevealer
+	for _, s := range series {
+		if len(s.Gaps) == 0 {
+			continue
+		}
+		if r == nil {
+			r = &gapRevealer{cursors: make(map[string]*gapCursor)}
+		}
+		r.cursors[s.Instrument] = &gapCursor{gaps: s.Gaps}
+	}
+	return r
+}
+
+// closing returns the gaps the bar closes, each once. Call it once for every bar
+// delivered to the strategy, in the order they are delivered.
+func (r *gapRevealer) closing(b marketdata.Bar) []marketdata.Gap {
+	if r == nil {
+		return nil
+	}
+	c := r.cursors[b.Instrument]
+	if c == nil {
+		return nil
+	}
+	if !c.seen { // gaps before the first delivered bar are not revealed
+		c.seen = true
+		for c.next < len(c.gaps) && !c.gaps[c.next].End.After(b.Time) {
+			c.next++
+		}
+		return nil
+	}
+	start := c.next
+	for c.next < len(c.gaps) && !c.gaps[c.next].End.After(b.Time) {
+		c.next++
+	}
+	if c.next == start {
+		return nil
+	}
+	return c.gaps[start:c.next:c.next]
 }

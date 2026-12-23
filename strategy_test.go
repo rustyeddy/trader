@@ -630,3 +630,56 @@ func TestEmaxEach_Feedback_RoutesEventsToTheirInstrument(t *testing.T) {
 	assert.True(t, s.byInstrument["EURUSD"].exited)
 	assert.False(t, s.byInstrument["GBPUSD"].exited)
 }
+
+// EMAX's EMAs are marked from the closing bar for each EMA's horizon (3*Period
+// updates) and not before it, and the other instrument's EMAs are not.
+func TestEmaxEach_TheEMAsAreMarkedFromTheClosingBarForTheirHorizon(t *testing.T) {
+	s := &emaxEach{id: "e", instruments: []string{"EURUSD", "GBPUSD"}, short: 2, long: 4, stopPct: rateOnePercent, markets: testMarkets()}
+	require.NoError(t, s.init())
+	eur, gbp := s.byInstrument["EURUSD"], s.byInstrument["GBPUSD"]
+	const closing = 6 // the bar that closes the gap, counting from 0
+	gap := []marketdata.Gap{holeBetween("EURUSD", 4, closing)}
+	for h := range 30 {
+		if h == closing {
+			assert.Equal(t, indicators.GapSpan{Since: -1}, eur.emaShort.Gaps(), "told before the bar, the value is still the one before the gap")
+			s.onGaps(gap)
+			assert.Equal(t, indicators.GapSpan{Since: -1}, eur.emaShort.Gaps(), "a note marks nothing until the bar is fed")
+		}
+		_, err := s.onBars(context.Background(), []marketdata.Bar{
+			hbar("EURUSD", hour(h), 100000, 100000), hbar("GBPUSD", hour(h), 100000, 100000)})
+		require.NoError(t, err)
+		k := h - closing
+		if h >= closing {
+			assert.Equal(t, indicators.GapSpan{Spans: k < 6, Since: k}, eur.emaShort.Gaps(), "short EMA, %d bars after", k)
+			assert.Equal(t, indicators.GapSpan{Spans: k < 12, Since: k}, eur.emaLong.Gaps(), "long EMA, %d bars after", k)
+		} else {
+			assert.Equal(t, indicators.GapSpan{Since: -1}, eur.emaShort.Gaps())
+		}
+		assert.Equal(t, indicators.GapSpan{Since: -1}, gbp.emaShort.Gaps(), "GBPUSD has no gap")
+	}
+	s.onGaps([]marketdata.Gap{holeBetween("NOPE", 1, 2)}) // an instrument it does not trade
+}
+
+// Through a run: a gap in the warm-up marks the EMAs from its closing warm-up bar, and
+// a gap across the boundary from the first bar of the range.
+func TestEmaxEach_AWarmupGapAndABoundaryGapMarkTheEMAsInARun(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		hole  [2]int
+		since int // the last bar is at hour 9
+	}{
+		{"in the warm-up", [2]int{2, 4}, 9 - 4},
+		{"across the boundary", [2]int{5, 8}, 9 - 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &emaxEach{id: "e", instruments: []string{"EURUSD"}, short: 2, long: 4, stopPct: rateOnePercent, markets: testMarkets()}
+			require.NoError(t, s.init())
+			tr, _ := pairTrader(usd(1000), s)
+			series := withHole(wave("EURUSD", 1, 100000, 100000, 100000, 100000, 100000, 100000, 100000, 100000, 100000, 100000), tc.hole[0], tc.hole[1])
+
+			require.NoError(t, (&backtest{}).runSeriesFrom(context.Background(), tr, hour(6), series))
+
+			assert.Equal(t, indicators.GapSpan{Spans: true, Since: tc.since}, s.byInstrument["EURUSD"].emaShort.Gaps())
+		})
+	}
+}
