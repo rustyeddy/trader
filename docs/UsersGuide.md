@@ -687,8 +687,10 @@ passes with `--allow-missing`.
 For each instrument the report gives a **coverage state**: `complete`, `qualified` (only
 known provider holes are missing), `incomplete`, `invalid` or `unknown`, with the counts
 behind it, such as `coverage state: incomplete, 3 unexplained bars`. The manifest shows the
-same state for each dataset. `--allow-bad` and `--allow-missing` change whether the audit
-passes, not the state. Definitions, precedence and how it differs from `complete` are in
+same state for each dataset, and the REST bars endpoint and Go client give the same state
+as `audit` for the same range, raw cross-check included. `--allow-bad` and
+`--allow-missing` change whether the audit passes, not the state, and `--sample` still
+cross-checks every month for it. Definitions, precedence and how it differs from `complete` are in
 [the REST API guide](rest-api.md#coverage-state).
 
 ### Checking a live account

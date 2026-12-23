@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -1084,4 +1085,80 @@ func TestEndToEnd_TheCoverageStateAgreesThroughRESTAndTheSDK(t *testing.T) {
 	require.Len(t, manifest.Datasets, 1)
 	assert.Equal(t, want, manifest.Datasets[0].Qualification, "manifest")
 	assert.False(t, got.Complete)
+}
+
+// For one selection over two months, the audit, REST, a paginated SDK read and the
+// manifest give one state, raw cross-check included, and complete and the bars
+// are not affected by it (#840).
+func TestEndToEnd_TheRawCrossCheckAgreesAcrossAuditRESTSDKAndManifest(t *testing.T) {
+	from, to := utc(2024, 1, 31, 22), utc(2024, 2, 1, 2)
+	february := oanda.PartitionKey{Symbol: "EURUSD", Interval: oanda.RawH1, Year: 2024, Month: time.February}
+	for name, tt := range map[string]struct {
+		spoil func(t *testing.T, root string)
+		want  marketdata.Qualification
+	}{
+		"raw matches": {func(*testing.T, string) {}, marketdata.Qualification{State: marketdata.CoverageComplete}},
+		"raw of the last month disagrees": {func(t *testing.T, _ string) {
+			require.NoError(t, oanda.WritePartition(context.Background(), february, []oanda.Record{rawRec(utc(2024, 2, 1, 5))}, false))
+		}, marketdata.Qualification{State: marketdata.CoverageInvalid, InvalidMonths: 1}},
+		"raw is absent": {func(t *testing.T, root string) {
+			require.NoError(t, os.RemoveAll(filepath.Join(root, "oanda", "raw")))
+		}, marketdata.Qualification{State: marketdata.CoverageUnknown, UnknownMonths: 2}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := storetest.Root(t)
+			for _, m := range []struct {
+				month time.Month
+				hours []time.Time
+			}{{time.January, []time.Time{from, utc(2024, 1, 31, 23)}}, {time.February, []time.Time{utc(2024, 2, 1, 0), utc(2024, 2, 1, 1)}}} {
+				var recs []oanda.Record
+				for _, h := range m.hours {
+					recs = append(recs, rawRec(h))
+				}
+				require.NoError(t, oanda.WritePartition(context.Background(),
+					oanda.PartitionKey{Symbol: "EURUSD", Interval: oanda.RawH1, Year: 2024, Month: m.month}, recs, true))
+			}
+			require.NoError(t, service.BuildCanonical(context.Background(), nil,
+				service.BuildRequest{Instruments: []string{"EURUSD"}, Interval: "h1", From: utc(2024, 1, 1, 0), To: utc(2024, 3, 1, 0)}, nil))
+			tt.spoil(t, root)
+
+			srv := httptest.NewServer(realHandler())
+			defer srv.Close()
+			paged := &http.Client{Transport: rewriteLimit{"1"}}
+			sdk, err := barclient.Client{BaseURL: srv.URL, HTTP: paged}.Bars(context.Background(),
+				barclient.Request{Instrument: "EURUSD", Interval: "h1", From: from, To: to, Strict: true})
+			require.NoError(t, err, "a raw problem never refuses the bars, even strict")
+			rec := get(t, realHandler(), BarsPath+"?instrument=EURUSD&interval=h1&from="+from.Format(time.RFC3339)+"&to="+to.Format(time.RFC3339))
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			body := decode[barsJSON](t, rec)
+			audit, err := service.Audit(context.Background(), nil, service.AuditRequest{Instruments: []string{"EURUSD"}, Interval: "h1", From: from, To: to})
+			if err != nil {
+				require.ErrorIs(t, err, service.ErrAuditFailed)
+			}
+			manifest, err := service.BuildManifest(context.Background(), nil, utc(2024, 2, 2, 0))
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.want, audit.Instruments[0].Qualification, "audit")
+			assert.Equal(t, tt.want, body.Coverage.Qualification, "REST")
+			assert.Equal(t, tt.want, sdk.Qualification, "SDK")
+			require.Len(t, sdk.Pages, 4)
+			assert.Equal(t, tt.want, sdk.Pages[0].Qualification, "the first page describes the whole range")
+			require.Len(t, manifest.Datasets, 1)
+			assert.Equal(t, tt.want, manifest.Datasets[0].Qualification, "manifest: the same bounds")
+			assert.True(t, sdk.Complete)
+			assert.True(t, body.Coverage.Complete)
+			assert.Len(t, sdk.Bars, 4)
+			assert.Len(t, body.Bars, 4)
+		})
+	}
+}
+
+// rewriteLimit sets the page size of every request, so a short range is paginated.
+type rewriteLimit struct{ limit string }
+
+func (l rewriteLimit) RoundTrip(req *http.Request) (*http.Response, error) {
+	q := req.URL.Query()
+	q.Set("limit", l.limit)
+	req.URL.RawQuery = q.Encode()
+	return http.DefaultTransport.RoundTrip(req)
 }

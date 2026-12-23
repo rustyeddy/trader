@@ -879,32 +879,85 @@ func TestCoverageState_ExcludedBarsAreNotMissing(t *testing.T) {
 	assert.Equal(t, marketdata.CoverageComplete, bars.Coverage.Qualification.State)
 }
 
-// The raw cross-check is evidence the audit and the manifest have: a loaded month
-// that disagrees is invalid, one with no raw is unknown.
+// The raw cross-check is part of the state everywhere: a loaded month that
+// disagrees with its raw, or whose raw cannot be read, is invalid and one with no
+// raw is unknown. The bars, complete and the request's success do not change.
 func TestCoverageState_TheRawCrossCheckIsEvidence(t *testing.T) {
 	from, to := utc(2024, 1, 9, 0), utc(2024, 1, 9, 3)
-	t.Run("disagreement", func(t *testing.T) {
-		storetest.Root(t)
-		buildHours(t, "EURUSD", from, 3)
-		require.NoError(t, oanda.WritePartition(context.Background(),
-			oanda.PartitionKey{Symbol: "EURUSD", Interval: oanda.RawH1, Year: 2024, Month: time.January},
-			[]oanda.Record{rec(utc(2024, 1, 9, 3), true)}, false)) // the raw changed after the build
+	key := oanda.PartitionKey{Symbol: "EURUSD", Interval: oanda.RawH1, Year: 2024, Month: time.January}
+	for name, tt := range map[string]struct {
+		spoil func(t *testing.T, root string)
+		want  marketdata.Qualification
+	}{
+		"matching": {func(*testing.T, string) {}, marketdata.Qualification{State: marketdata.CoverageComplete}},
+		"disagreement": {func(t *testing.T, _ string) {
+			require.NoError(t, oanda.WritePartition(context.Background(), key,
+				[]oanda.Record{rec(utc(2024, 1, 9, 3), true)}, false))
+		}, marketdata.Qualification{State: marketdata.CoverageInvalid, InvalidMonths: 1}},
+		"unreadable raw": {func(t *testing.T, root string) {
+			require.NoError(t, filepath.WalkDir(filepath.Join(root, "oanda", "raw"), func(path string, d os.DirEntry, err error) error {
+				if err != nil || d.IsDir() {
+					return err
+				}
+				return os.WriteFile(path, []byte("garbage\n"), 0o600)
+			}))
+		}, marketdata.Qualification{State: marketdata.CoverageInvalid, InvalidMonths: 1}},
+		"no raw": {func(t *testing.T, root string) {
+			require.NoError(t, os.RemoveAll(filepath.Join(root, "oanda", "raw")))
+		}, marketdata.Qualification{State: marketdata.CoverageUnknown, UnknownMonths: 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := storetest.Root(t)
+			buildHours(t, "EURUSD", from, 3)
+			tt.spoil(t, root)
 
-		_, audit := qualifications(t, from, to)
+			bars, audit := qualifications(t, from, to)
 
-		assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageInvalid, InvalidMonths: 1}, audit.Qualification)
-		assert.Equal(t, audit.Qualification, datasetOf(t, manifestAt(t, manifestNow), "oanda", "EURUSD", "h1").Qualification)
-	})
-	t.Run("no raw", func(t *testing.T) {
-		root := storetest.Root(t)
-		buildHours(t, "EURUSD", from, 3)
-		require.NoError(t, os.RemoveAll(filepath.Join(root, "oanda", "raw")))
+			assert.Equal(t, tt.want, bars.Coverage.Qualification, "bars")
+			assert.Equal(t, tt.want, audit.Qualification, "audit")
+			assert.Equal(t, tt.want, datasetOf(t, manifestAt(t, manifestNow), "oanda", "EURUSD", "h1").Qualification, "manifest")
+			assert.True(t, bars.Coverage.Complete, "complete does not judge raw")
+			assert.Len(t, bars.Bars, 3)
+			strict := barsReq(from, to)
+			strict.Strict = true
+			_, err := ReadBars(context.Background(), nil, strict)
+			assert.NoError(t, err, "a raw problem is reported, not refused")
+		})
+	}
+}
 
-		_, audit := qualifications(t, from, to)
+// A sample limits what the audit reports and fails on, not the state.
+func TestCoverageState_ASampledAuditStillChecksEveryMonth(t *testing.T) {
+	storetest.Root(t)
+	buildHours(t, "EURUSD", utc(2024, 1, 31, 23), 3) // to February 1 01:00
+	// Only January is sampled, and February's raw changed after the build.
+	require.NoError(t, oanda.WritePartition(context.Background(),
+		oanda.PartitionKey{Symbol: "EURUSD", Interval: oanda.RawH1, Year: 2024, Month: time.February},
+		[]oanda.Record{rec(utc(2024, 2, 1, 5), true)}, false))
+	req := auditReq("EURUSD")
+	req.From, req.To, req.Sample = utc(2024, 1, 31, 23), utc(2024, 2, 1, 2), 1
 
-		assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageUnknown, UnknownMonths: 1}, audit.Qualification)
-		assert.Equal(t, audit.Qualification, datasetOf(t, manifestAt(t, manifestNow), "oanda", "EURUSD", "h1").Qualification)
-	})
+	got, err := Audit(context.Background(), nil, req)
+
+	require.NoError(t, err, "the verdict covers the sample only, as before")
+	assert.Len(t, got.Instruments[0].Raw, 1)
+	assert.Equal(t, 1, got.Summary.RawChecked)
+	assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageInvalid, InvalidMonths: 1}, got.Instruments[0].Qualification)
+}
+
+// Freshness is how far a series reaches, reported on its own: the same data gets
+// the same state whether it is current or behind (#840).
+func TestCoverageState_FreshnessDoesNotChangeTheState(t *testing.T) {
+	storetest.Root(t)
+	buildHours(t, "EURUSD", utc(2024, 1, 10, 9), 3) // to 11:00
+
+	current := datasetOf(t, manifestAt(t, manifestNow), "oanda", "EURUSD", "h1")
+	behind := datasetOf(t, manifestAt(t, manifestNow.AddDate(0, 0, 7)), "oanda", "EURUSD", "h1")
+
+	require.Equal(t, FreshCurrent, current.Freshness.State)
+	require.Equal(t, FreshBehind, behind.Freshness.State)
+	assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageComplete}, current.Qualification)
+	assert.Equal(t, current.Qualification, behind.Qualification)
 }
 
 // Trade-price series are judged on the equity calendar by the same rule: a missing

@@ -4,7 +4,8 @@ An HTTP API over Trader's canonical historical bars (#680) and its corpus
 manifest (#806), for programs
 such as `investor` that need the data without reading Trader's files, importing its
 packages or talking to a provider. It is a transport only: the same
-`service.ReadBars` the rest of Trader uses reads the canonical files, and nothing is
+`service.ReadBars` the rest of Trader uses reads the canonical files (and, for the
+[coverage state](#coverage-state), the raw files they were built from), and nothing is
 fetched from a provider when you read bars. Getting new history into Trader is the
 enrolled series' refresh ([below](#enrolled-series-and-refresh), ADR-101), or `trader
 data download` and `build` by hand.
@@ -213,9 +214,9 @@ served, with the same `coverage` in the error.
 
 | `state` | Meaning |
 |---|---|
-| `invalid` | data fails validity requirements: a month with bad records or an unreadable file, months that are not one series, or (audit and manifest) a month that disagrees with its raw |
+| `invalid` | data fails validity requirements: a month with bad records or an unreadable file, months that are not one series, or an OANDA month that disagrees with its raw (or whose raw cannot be read) |
 | `incomplete` | expected bars are missing and nothing explains them |
-| `unknown` | the evidence is insufficient: no data held for the selection, a month whose file is from another build, a date the calendar does not cover, or (audit and manifest) a month with no raw to check it against |
+| `unknown` | the evidence is insufficient: no data held for the selection, a month whose file is from another build, a date the calendar does not cover, or an OANDA month with no raw to check it against |
 | `qualified` | the only expected bars missing are on the reviewed list of known provider holes |
 | `complete` | every expected bar of the selection is present |
 
@@ -238,14 +239,22 @@ what cannot be judged prevents `qualified` and `complete`.
   the last. No bar is judged missing inside a month of another build.
 - **Month granularity.** A month with bad records makes any selection that touches it
   `invalid`, even one that does not include the bad record's time.
-- **Evidence.** This endpoint and `barclient` judge the canonical files. `trader data
-  audit` and the manifest also cross-check OANDA months against raw, so they can report
-  `invalid` or `unknown` where this endpoint reports otherwise. `audit --sample N` checks
-  only N months against raw.
+- **Raw cross-check.** Every report and read checks each loaded OANDA month of the
+  selection against its raw partition (the checks of `trader data verify`), so this
+  endpoint, `barclient`, `trader data audit` and the manifest give the same state for the
+  same selection. A raw problem is reported in the state only: the bars, `complete`,
+  `partial=false` and the response status do not change. `coverage.months` does not name
+  the month that disagrees; `trader data audit` does. `audit --sample N` limits what the
+  audit lists under `raw` and fails on, not the state. Trade-price series have no raw
+  partitions.
+- **Cost.** The cross-check reads and compares the raw and canonical files of every month
+  in the window, on every page: a later page checks the months from its own start to `to`
+  again. For long ranges use a large `limit`, and allow for it in `--request-timeout`.
 - **Freshness and warnings are separate.** How recent a series is (`freshness`) and quality
   warnings such as `spread_shifts` never change the state.
 - **Manifest.** A dataset's state covers the data held, from its first observed bar to its
   last; how far it reaches is `freshness`. A dataset with no readable data is `unknown`.
+  It matches the other interfaces for a selection with those bounds.
 - `--allow-bad` and `--allow-missing` decide whether an audit passes, not what the state is.
 
 Examples, for `EURUSD` `h1` over one Tuesday:

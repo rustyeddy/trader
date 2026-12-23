@@ -45,7 +45,7 @@ For each instrument it combines:
            source (see below)
   state    how qualified the selection is: complete, qualified (known holes only),
            incomplete (unexplained missing bars), invalid or unknown, with the
-           counts behind it; --allow-bad and --allow-missing do not change it
+           counts behind it; --allow-bad, --allow-missing and --sample do not change it
   tail     how many bars the calendar expects after the last observed one, before
            --to and available by now; shown only when there are any
   raw     oanda only: each canonical file against the raw partition it was built
@@ -66,7 +66,7 @@ expects a trading session available by now under its availability policy (unless
 exchange holidays expects none), or a file that disagrees with its raw. --format json
 prints the whole report as one JSON object for tools; the default is text. --sample N
 limits the raw cross-check to N months per instrument; months and gaps always cover
-the whole range. h1 and d1 only. It reads only and needs no token or
+the whole range, and the coverage state still cross-checks every month. h1 and d1 only. It reads only and needs no token or
 network. The data root is --data-root, then ` + envDataRoot + `, then marketdata.root in
 the config file, then the default ` + store.DefaultRoot + `.`,
 		Args: cobra.NoArgs,

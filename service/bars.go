@@ -94,8 +94,8 @@ type BarsCoverage struct {
 	// equals the page's From, so a saved page can show whether it is the whole
 	// range or the tail of a longer read.
 	From time.Time
-	// Qualification is the coverage state of the same window (#840). Complete is
-	// kept as it was and is a different claim: it is true with known holes, and it
+	// Qualification is the coverage state of the same window (#840), the one Audit
+	// gives it, raw cross-check included. Complete is kept as it was and is a different claim: it is true with known holes, and it
 	// does not judge the bars expected before the first observed one.
 	Qualification marketdata.Qualification
 	// Complete is true when no month is bad, missing or stale, no gap is
@@ -146,7 +146,8 @@ type BarsPage struct {
 // ReadBars returns one page of canonical bars for the request, with the coverage of
 // the page's window. The bars are of the regular session unless req.AsRecorded;
 // pages are of the selected bars, so an excluded span neither repeats nor omits one. It reads only what the market-data domain service reads
-// (canonical files; never a provider, never the network) and applies its policy
+// (canonical files, and for the coverage state the OANDA raw partitions they are
+// checked against; never a provider, never the network) and applies its policy
 // without failing on what is missing: bad months contribute their good bars, missing
 // and stale months contribute none (a stale month's bars are never used), and every
 // such month and every gap is reported in the coverage. Strict turns an incomplete
@@ -252,8 +253,11 @@ func ReadBars(ctx context.Context, log *slog.Logger, req BarsRequest) (BarsPage,
 	case !req.After.IsZero():
 		lo = req.After.UTC().Add(time.Nanosecond)
 	}
-	qualification := mdservice.Qualify(mdservice.QualifyRequest{Source: source, Instrument: req.Instrument, Interval: req.Interval,
-		From: start, To: to, AsOf: tailReq.AsOf}, got)
+	qualification, err := qualify(ctx, log, mdservice.QualifyRequest{Source: source, Instrument: req.Instrument, Interval: req.Interval,
+		From: start, To: to, AsOf: tailReq.AsOf}, got, nil)
+	if err != nil {
+		return BarsPage{}, err
+	}
 	// A gap after the last selected bar is bounded only by a bar the session
 	// selection excluded. Nothing selected follows it, so it is the tail's to
 	// report (above), and listing it here would report the same bars twice.
