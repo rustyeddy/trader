@@ -684,3 +684,50 @@ func TestBars_ASessionThatWasNotAskedForIsRefused(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionAndExcludedCountMustAgree(t *testing.T) {
+	for name, tc := range map[string]struct {
+		session  string // "" leaves the field out
+		excluded int
+		ok       bool
+	}{
+		"regular":                          {"regular", 3, true},
+		"regular with nothing excluded":    {"regular", 0, true},
+		"as recorded":                      {"as_recorded", 0, true},
+		"an older response":                {"", 0, true},
+		"an unknown selection":             {"weekend", 0, false},
+		"a negative count":                 {"regular", -1, false},
+		"as recorded that excluded bars":   {"as_recorded", 2, false},
+		"a count without naming a session": {"", 2, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			over := map[string]any{"coverage": map[string]any{"complete": true, "from": t0.Format(time.RFC3339),
+				"summary": map[string]any{"excluded_bars": tc.excluded}}}
+			if tc.session != "" {
+				over["session"] = tc.session
+			}
+			body := mustJSON(t, envelope([]map[string]any{goodBar(t0)}, over))
+			srv := newPagedServer(t, body)
+			req := baseRequest()
+			req.AsRecorded = tc.session == "as_recorded"
+
+			live, lerr := barclient.Client{BaseURL: srv.URL, HTTP: srv.Client()}.Bars(context.Background(), req)
+			saved, serr := barclient.Decode(body)
+			unverified, uerr := barclient.DecodeUnverified(body)
+
+			for _, got := range []struct {
+				res barclient.Result
+				err error
+			}{{live, lerr}, {saved, serr}, {unverified, uerr}} {
+				if tc.ok {
+					require.NoError(t, got.err)
+					assert.Equal(t, tc.session, got.res.Session)
+					assert.Equal(t, tc.excluded, got.res.ExcludedBars)
+					continue
+				}
+				require.ErrorIs(t, got.err, barclient.ErrMismatch)
+				assert.Empty(t, got.res.Bars)
+			}
+		})
+	}
+}

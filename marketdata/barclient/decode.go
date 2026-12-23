@@ -33,8 +33,11 @@ import (
 	"github.com/rustyeddy/trader/marketdata"
 )
 
-// sessionAsRecorded is the API's name for the diagnostic session selection.
-const sessionAsRecorded = "as_recorded"
+// The API's names of the session selections.
+const (
+	sessionRegular    = "regular"
+	sessionAsRecorded = "as_recorded"
+)
 
 // Errors, classifiable with errors.Is.
 var (
@@ -257,6 +260,16 @@ func decodePage(src []byte) (Result, string, error) {
 		if err := json.Unmarshal(p.Coverage, &cov); err != nil {
 			return Result{}, "", fmt.Errorf("barclient: decode coverage: %w", err)
 		}
+	}
+	// The selection and its count must agree. A server from before the selection
+	// says neither, and then nothing was excluded.
+	switch excluded := cov.Summary.ExcludedBars; {
+	case env.Session != "" && env.Session != sessionRegular && env.Session != sessionAsRecorded:
+		return Result{}, "", fmt.Errorf("%w: unknown session", ErrMismatch)
+	case excluded < 0:
+		return Result{}, "", fmt.Errorf("%w: excluded_bars %d is negative", ErrMismatch, excluded)
+	case excluded > 0 && env.Session != sessionRegular:
+		return Result{}, "", fmt.Errorf("%w: excluded_bars %d without the regular session", ErrMismatch, excluded)
 	}
 	p.Complete = cov.Complete
 	if cov.From != nil {
