@@ -987,6 +987,7 @@ func (a *account) applyFill(o *order, p num.Price, at time.Time, others reservat
 			entryTime:  pos.entryTime,
 			exitPrice:  p,
 			exitTime:   at,
+			openOrder:  pos.openOrder,
 			reason:     o.reason,
 			pnl:        pnl,
 		})

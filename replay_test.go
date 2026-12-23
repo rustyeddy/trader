@@ -492,3 +492,21 @@ func TestGapRevealer_SeveralGapsCloseOnOneBarAndInstrumentsAreSeparate(t *testin
 	assert.Equal(t, [][]marketdata.Gap{nil, nil, a.Gaps}, closedBy(r, a))
 	assert.Equal(t, [][]marketdata.Gap{nil, nil, nil}, closedBy(r, b), "GBPUSD has none")
 }
+
+// The gaps no bar closed are the ones after an instrument's last bar, in instrument order,
+// and an instrument whose bars are all before since has none.
+func TestGapRevealer_UnclosedAreTheGapsAfterTheLastBar(t *testing.T) {
+	h := time.Hour
+	eur := barSet("EURUSD", h, 0, h, 2*h)
+	eur.Gaps = []marketdata.Gap{gapOf("EURUSD", marketdata.GapKnownHole, 2*h, 4*h, 2), gapOf("EURUSD", marketdata.GapKnownHole, 6*h, 8*h, 2)}
+	gbp := barSet("GBPUSD", h, 0, h)
+	gbp.Gaps = []marketdata.Gap{gapOf("GBPUSD", marketdata.GapKnownHole, 3*h, 5*h, 2)}
+	r := newGapRevealer([]marketdata.Series{gbp, eur})
+	assert.Empty(t, r.unclosed(time.Time{}), "no bar has been passed")
+	closedBy(r, eur)
+	closedBy(r, gbp)
+
+	assert.Equal(t, []marketdata.Gap{eur.Gaps[0], eur.Gaps[1], gbp.Gaps[0]}, r.unclosed(time.Time{}))
+	assert.Equal(t, []marketdata.Gap{eur.Gaps[0], eur.Gaps[1]}, r.unclosed(mergeStart.Add(2*h)), "GBPUSD ended before since")
+	assert.Nil(t, (*gapRevealer)(nil).unclosed(time.Time{}))
+}

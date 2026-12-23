@@ -37,6 +37,9 @@ type trade struct {
 	entryTime  time.Time
 	exitPrice  num.Price
 	exitTime   time.Time
-	reason     orderReason // what closed it
-	pnl        num.Money   // realized, exact; floored to cents only when printed
+	// openOrder is the id of the open that made the trade, to find its decision time
+	// and signal (see exposure.go). It only identifies.
+	openOrder string
+	reason    orderReason // what closed it
+	pnl       num.Money   // realized, exact; floored to cents only when printed
 }

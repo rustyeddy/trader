@@ -273,6 +273,8 @@ func (e *emax) openOrder(b marketdata.Bar, d direction) *order {
 		orderType:  marketOrder,
 		direction:  d,
 		Time:       b.Time,
+		// The signal rests on the EMAs as they stand at this decision.
+		gapSignal: e.emaShort.Gaps().Spans || e.emaLong.Gaps().Spans,
 	}
 }
 

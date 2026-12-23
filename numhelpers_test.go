@@ -148,11 +148,13 @@ func presentCeil(m num.Money) num.Money {
 	return cents(-c)
 }
 
-// presentTrades is trades with each P/L floored to cents.
+// presentTrades is trades with each P/L floored to cents and without the id of the open
+// order, which only identifies the trade for the exposure report.
 func presentTrades(trades []trade) []trade {
 	out := make([]trade, len(trades))
 	for i, tr := range trades {
 		tr.pnl = presentFloor(tr.pnl)
+		tr.openOrder = ""
 		out[i] = tr
 	}
 	return out

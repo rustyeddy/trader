@@ -683,3 +683,26 @@ func TestEmaxEach_AWarmupGapAndABoundaryGapMarkTheEMAsInARun(t *testing.T) {
 		})
 	}
 }
+
+// An open is marked when an EMA it was decided on spanned a gap, and not otherwise.
+func TestEmax_AnOpenCarriesWhetherAnEMASpannedAGap(t *testing.T) {
+	for _, gap := range []bool{false, true} {
+		e := &emax{short: 2, long: 4, stopPct: rateOnePercent, tick: px(1)}
+		require.NoError(t, e.init())
+		for h := range 3 {
+			_, _ = emaOnBar(e.emaShort, hbar("EURUSD", hour(h), 100000, 100000))
+			_, _ = emaOnBar(e.emaLong, hbar("EURUSD", hour(h), 100000, 100000))
+		}
+		if gap {
+			e.emaShort.NoteGap()
+		}
+		b := hbar("EURUSD", hour(4), 100000, 100000)
+		_, _ = emaOnBar(e.emaShort, b)
+		_, _ = emaOnBar(e.emaLong, b)
+
+		o := e.openOrder(b, long)
+
+		require.NotNil(t, o)
+		assert.Equal(t, gap, o.gapSignal)
+	}
+}

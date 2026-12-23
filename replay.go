@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"iter"
+	"maps"
 	"slices"
 	"time"
 
@@ -189,6 +190,25 @@ func (r *gapRevealer) closing(b marketdata.Bar) ([]marketdata.Gap, time.Time) {
 		return nil, time.Time{}
 	}
 	return c.gaps[start:c.next:c.next], prev
+}
+
+// unclosed returns the gaps no bar closed: those after the last bar of an instrument
+// that had a selected bar at or after since (any bar when since is zero), in instrument
+// order, then time. A gap after the last bar is attached to nothing, and this is the one
+// place it is read, so the report of a run can say that it ended inside one.
+func (r *gapRevealer) unclosed(since time.Time) []marketdata.Gap {
+	if r == nil {
+		return nil
+	}
+	var out []marketdata.Gap
+	for _, name := range slices.Sorted(maps.Keys(r.cursors)) {
+		c := r.cursors[name]
+		if c.last.IsZero() || c.last.Before(since) {
+			continue
+		}
+		out = append(out, c.gaps[c.next:]...)
+	}
+	return out
 }
 
 // attach sets the frame's gaps from its live bars and returns the gaps of its warm-up

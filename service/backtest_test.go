@@ -1678,6 +1678,35 @@ func TestRunBacktest_AnAllowedUnexplainedGapAndAKnownHoleAreWarningsOfTheirInstr
 	assert.Equal(t, "unexplained", w[1].(map[string]any)["kind"])
 }
 
+// run.json's result reports what the run did not observe when its range has gaps, an
+// allowed unexplained gap included, and has no "missing" key for a run without any.
+func TestRunBacktest_TheResultReportsMissingObservationsOnlyForARunWithGaps(t *testing.T) {
+	storetest.Root(t)
+	holes2007(t)
+	req := BacktestRequest{Instruments: []string{"EURUSD", "GBPUSD"}, Interval: "h1",
+		From: utc(2007, 1, 8, 0), To: utc(2007, 1, 10, 0), AllowMissing: true, ResultsRoot: t.TempDir()}
+
+	res, err := RunBacktest(context.Background(), nil, req)
+
+	require.NoError(t, err)
+	result := readRunDir(t, res.Dir).rec["result"].(map[string]any)
+	missing, ok := result["missing"].(map[string]any)
+	require.True(t, ok, "a run with gaps has a missing object")
+	assert.Equal(t, float64(2), missing["gaps"], "the known hole and the allowed unexplained gap")
+	assert.Equal(t, float64(24), missing["missing_bars"])
+	assert.Equal(t, true, missing["signal_known"])
+
+	storetest.Root(t)
+	spyFebruary2011(t, "")
+	spy := BacktestRequest{Source: SourceStooq, Instruments: []string{"SPY"}, Interval: "d1",
+		From: utc(2011, 2, 1, 0), To: utc(2011, 3, 1, 0), ResearchOnly: true, ResultsRoot: t.TempDir()}
+	res, err = RunBacktest(context.Background(), nil, spy)
+	require.NoError(t, err)
+	result = readRunDir(t, res.Dir).rec["result"].(map[string]any)
+	_, ok = result["missing"]
+	assert.False(t, ok, "no gap: no key")
+}
+
 // A year-end closure and a weekend are never warnings, with missing data allowed or not.
 func TestRunBacktest_AClosureAndAWeekendAreNoWarnings(t *testing.T) {
 	storetest.Root(t)
