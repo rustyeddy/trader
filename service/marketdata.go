@@ -370,9 +370,10 @@ type SeriesResult struct {
 	// Months is the status of every month the range touches, in order, even when
 	// the load failed.
 	Months []MonthStatus
-	// Gaps are the interior gaps of the series: holiday closures and unexplained
-	// gaps, never the weekly close. Present when the months loaded, whether or not
-	// the gaps failed the load.
+	// Gaps are the interior gaps of the series: holiday closures, known holes and
+	// unexplained gaps, never the weekly close. Present when the months loaded,
+	// whether or not the gaps failed the load. Series.Gaps is what a consumer of the
+	// bars gets (the missing ones only, with the known holes at either end too).
 	Gaps []Gap
 	// FirstBar and LastBar are when the first and last bar read in the range open,
 	// zero when none was: the observed coverage, set also when Err is (see
