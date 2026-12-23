@@ -443,7 +443,7 @@ the first bar after a gap; apply the same rules to unexplained gaps a run allows
 public =marketdata.Gap= and the optional =gapAware= strategy method; and per-type
 indicator horizons. How gaps are cut, joined and listed below is implementation detail.
 This section builds on sections 7 and 10 and changes none of their rules: what fails a
-load is as before. *Only the first two steps are built* (see "Built and not built").
+load is as before. *Only the first three steps are built* (see "Built and not built").
 
 *The gap, beside the bars.* =marketdata.Gap= (=Instrument=, =Kind=, =Start=, =End=,
 =Bars=; =[Start, End)=, UTC) and =marketdata.GapKind= are public models; the
@@ -559,13 +559,35 @@ and the bars' times; =Kind= is a classification made afterwards from the reviewe
    ready value. A gap noted before the first sample is ignored; notes before one update
    are one gap; a sample that an update rejects does not close it; the mark does not
    show before the update that closes the gap, since the value was computed before it.
-   A type made of others (Wilder ATR, ADX) notes a gap once. *Nothing calls =NoteGap=
-   in a backtest until the replay delivers gaps, the next step of #843*; today an
-   indicator inside a strategy reports no gap.
+   A type made of others (Wilder ATR, ADX) notes a gap once. In a backtest
+   the replay calls =NoteGap= for the built-in EMAX only (step 3, below); an indicator
+   in a remote strategy, a scanner or a study is not told of gaps and reports none.
 
    The owner approved, on 2026-12-23, that indicators drop the missing-bar count
    (=NoteGap= takes no argument and =GapSpan= has only =Spans= and =Since=) and that the
    approved horizons stay, ADX's 7 periods included, as reporting cutoffs.
+
+*The replay (third step, built).* The engine reads =Series.Gaps= in one place
+(=gapRevealer=, =replay.go=) and attaches each gap to its closing bar: the first bar
+delivered for that instrument with =Time >= End=. Several gaps can close on one bar, and
+the bar need not be at =End= (a weekend, or a change of class, ends a gap before it). A
+gap before the instrument's first delivered bar, or with no delivered bar after it, is
+never revealed: it is for reports. Inside the frame (=trader.onFrame=) the order is: the
+strategy is told of the frame's gaps if it implements the optional, unexported
+=gapAware= (=onGaps=); the broker processes the frame; the strategy is given the
+feedback and then sees the frame's bars. The point between the telling and the broker is
+where a rule about pending entries acts (#849); no hook is added for it. Warm-up works
+the same way: a gap closing on a warm-up bar is told before the strategy is given it
+(=warm=), and a gap across the warm-up boundary with the first bar of the range. Only
+bars delivered to the strategy reveal gaps: a strategy that is not a =warmer= is never
+given the warm-up bars, so the first bar it sees is its first. EMAX calls =NoteGap= on
+both EMAs of the instrument before the bar that closes the gap is fed, so its signals,
+orders and every written file are unchanged. A strategy that does not implement =gapAware=,
+a remote one included, is exactly as before; the wire protocol is #850. The scanner
+(=runEMAScan=), the ATR study (=runATRStudy=) and the single-bar =backtest.run= take a bare
+bar sequence with no gaps and are not told of any. Marking an order whose signal came from
+a marked EMA is left to the exposure step: EMAX can read =Gaps().Spans= when it decides,
+but nothing would use it yet.
 
 *Reports (design; details may change when built).* A run's summary gains an optional =missing= object, absent
 when the run has no gap: the trades whose holding or exit lies across a gap (the exit
@@ -588,8 +610,8 @@ reported, not judged.
 | Step                                                         | State                      |
 |--------------------------------------------------------------+----------------------------|
 | =marketdata.Gap=, =Series.Gaps=, validation, =GapsIn=, filled by the load, run warnings over warm-up, boundary and range, with unexplained gaps | built (#843, first step) |
-| Indicator gap tracking (=NoteGap=, =Gaps()=); no caller yet  | built (#843, second step)  |
-| The replay reveals gaps to strategies (=gapAware=)           | not built (#843)           |
+| Indicator gap tracking (=NoteGap=, =Gaps()=)                 | built (#843, second step)  |
+| The replay reveals gaps to strategies (=gapAware=), EMAX notes them | built (#843, third step) |
 | Trade exposure and summary =missing=                         | not built (#843)           |
 | Do not enter across missing observations                     | not built (#849)           |
 | Strategy protocol: opt-in gaps for remote workers            | not built (#850)           |

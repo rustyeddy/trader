@@ -306,6 +306,16 @@ account and broker (`replay.go`, `backtest.go`):
   warm-up group is sent over the same connection as `{"bars":..., "events":[],
   "warmup":true}` (`Client.Warm`), the client's `strategy.WithWarmup` function learns
   from it, and it answers with no orders; an order in that answer fails the run.
+- Gaps. `Series.Gaps` reaches the replay through `gapRevealer` (`replay.go`), the one
+  place the engine reads it: each gap is attached to the first bar delivered for its
+  instrument with `Time >= End`, and one before the first delivered bar or with no bar
+  after it is never revealed. A strategy that implements the unexported optional
+  `gapAware` (`onGaps`) is told in that bar's frame, in `trader.onFrame`, before the
+  broker processes the frame and before the strategy sees the bars; the gaps of a
+  warm-up bar are told before `warm`. EMAX calls `NoteGap` on its EMAs. A strategy
+  that does not implement it, a remote one included, is as before (the wire is #850),
+  and the scanner, the ATR study and `backtest.run` take bare bars and are not told.
+  Nothing it writes changes. Do not read `Series.Gaps` elsewhere in the engine.
 
 ## Tests
 

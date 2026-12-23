@@ -747,7 +747,11 @@ Bars are loaded as `trader data status` describes, with the same options and the
 `--allow-bad` and `--allow-missing`; by default a stale, missing or bad month, or an
 unexplained gap inside the series, fails the run, and nothing is replayed unless every instrument loaded. Every bar available
 at the same instant reaches the strategy together; an instrument with no bar at that
-instant is absent, never carried forward.
+instant is absent, never carried forward. When a series has known holes or allowed
+unexplained gaps, EMAX is told of each one with the first bar after it, never earlier, and
+its EMAs report that they span it; its orders, fills, summary and files are the same as
+without. A strategy client is not told of gaps yet, and neither are the scanner and the
+ATR study.
 
 The strategy and account are fixed, the ones the EMAX scenarios use: EMAX (windows 2
 and 4, a 1% stop) on each instrument and a 10,000 USD account. The engine trades the

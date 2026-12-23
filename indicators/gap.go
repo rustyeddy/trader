@@ -15,7 +15,8 @@ import "math"
 // the next accepted one does. Gaps does not show the gap until the Update that closes
 // it, since the current value was computed before it. How many observations are
 // missing is not kept here: the run's gap list (marketdata.Series.Gaps) has the counts.
-// Nothing calls NoteGap in a backtest yet.
+// In a backtest the replay tells the built-in EMAX of gaps, which calls NoteGap; any
+// other caller notes its own.
 //
 // What a mark means. Every gap on one indicator has the same reach, a number of
 // Updates counted from the closing sample (the closing sample is the first), given
