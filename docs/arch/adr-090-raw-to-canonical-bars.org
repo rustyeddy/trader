@@ -826,7 +826,9 @@ and 45 of those 61 are CHF crosses; EURCHF in 2012, at the franc floor, has 52 r
 pair (48 bars). Without that event and EURCHF 2012, 75 regular flags remain in 22 years.
 The 17:00 New York hour, the daily rollover, holds 145 of the 488 few-quote bars: 20 with
 context =regular=, 76 =week_open= (the Sunday open is that hour) and 49 =year_end=. Among the 138
-=regular= few-quote bars, 20 are in that hour: no concentration at the rollover itself.
+=regular= few-quote bars, 20 (14%) are in that hour, which holds 3.4% of the =regular= bars. Without
+the 48 bars of 2019-10-20/21 it is 20 of 90, the most of any hour. So few-quote bars do
+concentrate at the rollover, and such a bar is still labelled =regular=.
 
 *Evidence for a flag* (measured against the local Dukascopy tick files, which cover 10 of
 the 26 pairs): of the 261 bars outside year-end windows, 57 are in those pairs; 23 have a
