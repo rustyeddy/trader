@@ -84,6 +84,13 @@ const (
 	equityLastYear  = 2028
 )
 
+// USEquityCalendarSpan returns the opening times CalendarUSEquityV3 can judge, as
+// [from, to): a session of a date it covers opens on that UTC date.
+func USEquityCalendarSpan() (from, to time.Time) {
+	return time.Date(equityFirstYear, time.January, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(equityLastYear+1, time.January, 1, 0, 0, 0, 0, time.UTC)
+}
+
 var (
 	// ErrOutsideCalendar reports a date the calendar does not cover.
 	ErrOutsideCalendar = errors.New("canonical: date is outside the calendar")

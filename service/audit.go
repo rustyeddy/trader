@@ -92,6 +92,9 @@ type AuditPartition struct {
 	Findings  []AuditFinding `json:"findings,omitempty"`
 	Omitted   int            `json:"omitted_findings,omitempty"`
 	Error     string         `json:"error,omitempty"`
+	// digest identifies the canonical file that was checked, so the evidence is
+	// used only for that file (qualify).
+	digest string
 }
 
 // InstrumentAudit is everything found for one instrument: its load, as Status
@@ -342,7 +345,7 @@ func crossCheck(ctx context.Context, log *slog.Logger, req AuditRequest, r Serie
 
 func auditPartition(p PartitionVerification) AuditPartition {
 	ap := AuditPartition{Year: p.Year, Month: int(p.Month), Path: p.Path, State: p.State, RawRows: p.RawRows,
-		Bars: p.Bars, Bad: p.Bad, Explained: p.Explained, Omitted: p.Omitted}
+		Bars: p.Bars, Bad: p.Bad, Explained: p.Explained, Omitted: p.Omitted, digest: p.Digest}
 	if p.Err != nil {
 		ap.Error = p.Err.Error()
 	}

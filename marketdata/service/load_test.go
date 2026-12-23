@@ -132,7 +132,9 @@ func TestLoad_ReportsEveryMonthWithItsCounts(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Len(t, got.Months, 2)
-	assert.Equal(t, MonthStatus{Year: 2024, Month: time.January, State: Loaded, Path: "oanda/canonical/EURUSD/2024/01/EURUSD-2024-01-h1.csv", Good: 2}, got.Months[0])
+	assert.Equal(t, MonthStatus{Year: 2024, Month: time.January, State: Loaded, Path: "oanda/canonical/EURUSD/2024/01/EURUSD-2024-01-h1.csv", Good: 2,
+		Digest: got.Months[0].Digest}, got.Months[0])
+	assert.Contains(t, got.Months[0].Digest, "sha256:")
 	assert.Equal(t, MonthStatus{Year: 2024, Month: time.February, State: Missing, Path: "oanda/canonical/EURUSD/2024/02/EURUSD-2024-02-h1.csv"}, got.Months[1])
 }
 
@@ -176,7 +178,7 @@ func TestLoad_ABadMonthFailsUnlessAllowedAndIsStillReportedBad(t *testing.T) {
 	require.NoError(t, aerr)
 	assert.Len(t, allowed.Series.Bars, 1, "the good bar of a known-bad month")
 	assert.Equal(t, MonthStatus{Year: 2024, Month: time.January, State: Bad, Path: allowed.Months[0].Path, Good: 1, Bad: 1, Reason: "1 bad records",
-		BadReasons: map[string]int{"incomplete": 1}}, allowed.Months[0], "the bad records are counted by reason")
+		BadReasons: map[string]int{"incomplete": 1}, Digest: allowed.Months[0].Digest}, allowed.Months[0], "the bad records are counted by reason")
 }
 
 func TestLoad_AStaleMonthIsNeverUsed(t *testing.T) {
@@ -813,4 +815,24 @@ func TestLoad_TheRegularSessionKeepsAWeekdayHolidayBar(t *testing.T) {
 	require.Len(t, got.Series.Bars, 1)
 	assert.Equal(t, christmas, got.Series.Bars[0].Time)
 	assert.Empty(t, got.Excluded)
+}
+
+// A stale month keeps the evidence that it has bad records, which its state alone
+// does not say: the selection is invalid, not merely unknown (#840).
+func TestLoad_AStaleMonthWithBadRecordsQualifiesAsInvalid(t *testing.T) {
+	storetest.Root(t)
+	bad := row(2, utc(2024, 1, 2, 1))
+	bad.Complete = false
+	_, err := Build(context.Background(), h1Source(row(1, utc(2024, 1, 2, 0)), bad), builtAt)
+	require.NoError(t, err)
+	rewriteMeta(t, 2024, time.January, func(m *canonical.Meta) { m.BuilderVersion = "builder-v0" })
+	from, to := utc(2024, 1, 2, 0), utc(2024, 1, 2, 2)
+
+	got, err := Load(context.Background(), LoadRequest{Source: "oanda", Instrument: "EURUSD", Interval: "h1", From: from, To: to,
+		AllowBad: true, AllowMissing: true, SkipStale: true})
+
+	require.NoError(t, err)
+	require.Equal(t, Stale, got.Months[0].State)
+	assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageInvalid, InvalidMonths: 1},
+		Qualify(QualifyRequest{Source: "oanda", Instrument: "EURUSD", Interval: "h1", From: from, To: to, AsOf: to}, got))
 }

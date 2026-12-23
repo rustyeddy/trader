@@ -65,7 +65,9 @@ type ManifestDataset struct {
 	Data *SeriesData `json:"data,omitempty"`
 	// Qualification is the coverage state of the data held, from its first observed
 	// bar to its last (#840); how far it reaches is Freshness. It is unknown for a
-	// dataset that holds no readable data or could not be audited.
+	// dataset with no bar to judge, unless a month it holds fails validity (only bad
+	// records, or an unreadable file), which is invalid; and unknown for one that
+	// could not be audited.
 	Qualification marketdata.Qualification `json:"qualification"`
 	// Coverage is what the canonical bars cover; absent when there are none.
 	Coverage  *ManifestCoverage `json:"coverage,omitempty"`
@@ -335,7 +337,7 @@ func manifestDataset(ctx context.Context, log *slog.Logger, s mdservice.SeriesIn
 	for attempt := 1; ; attempt++ {
 		d := ManifestDataset{Source: s.Source, Instrument: s.Instrument, Interval: s.Interval, State: s.State,
 			Reason: s.Reason, Freshness: freshness(s), Qualification: unknownCoverage()}
-		if s.Months == 0 || s.FirstBar.IsZero() {
+		if s.Months == 0 {
 			return d, nil
 		}
 		if err := auditDataset(ctx, log, s, &d, audit); err != nil {
@@ -351,6 +353,9 @@ func manifestDataset(ctx context.Context, log *slog.Logger, s mdservice.SeriesIn
 		log.Info("series republished while the manifest read it", "source", s.Source, "instrument", s.Instrument,
 			"interval", s.Interval, "attempt", attempt)
 		if attempt == manifestAttempts {
+			if d.Validation == nil {
+				d.Validation = &ManifestValidation{}
+			}
 			d.Validation.OK = false
 			d.Qualification = unknownCoverage()
 			d.Validation.LoadError = fmt.Sprintf("the series was republished while it was read, %d times; read the manifest again", attempt)
@@ -381,14 +386,20 @@ func freshness(s mdservice.SeriesInventory) Freshness {
 }
 
 // auditDataset audits s over its canonical months and fills d's data, coverage
-// and validation from the report. Only cancellation is an error.
+// and validation from the report. Of a series with no readable bar it fills only
+// the coverage state, which its bad or unreadable months decide. Only cancellation
+// is an error.
 func auditDataset(ctx context.Context, log *slog.Logger, s mdservice.SeriesInventory, d *ManifestDataset, audit auditFunc) error {
-	from := monthStart(s.FirstBar)
-	to := monthStart(s.LastBar).AddDate(0, 1, 0)
 	report, err := audit(ctx, log, AuditRequest{Source: s.Source, Instruments: []string{s.Instrument}, Interval: s.Interval,
-		From: from, To: to, AllowBad: true, AllowMissing: true, observedOnly: true})
+		From: s.FirstMonth, To: s.LastMonth.AddDate(0, 1, 0), AllowBad: true, AllowMissing: true, observedOnly: true})
 	if cerr := ctx.Err(); cerr != nil {
 		return cerr
+	}
+	if s.FirstBar.IsZero() {
+		if len(report.Instruments) > 0 {
+			d.Qualification = report.Instruments[0].Qualification
+		}
+		return nil
 	}
 	if len(report.Instruments) == 0 { // the audit could not run at all
 		d.Validation = &ManifestValidation{LoadError: "the series cannot be audited"}

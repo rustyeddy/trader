@@ -59,6 +59,9 @@ type PartitionVerification struct {
 	// Path is the canonical file's path relative to the data root.
 	Path  string
 	State string
+	// Digest identifies the canonical file that was checked (MonthStatus.Digest);
+	// empty when none was read.
+	Digest string
 	// RawRows, Bars and Bad count the raw rows and the file's bars and bad records.
 	RawRows, Bars, Bad int
 	// Explained counts the bad records the raw bears out, by reason: the expected
@@ -139,7 +142,7 @@ func verifyMonth(ctx context.Context, log *slog.Logger, symbol string, interval 
 		log.Error("partition not verified", "symbol", symbol, "year", res.Year, "month", int(res.Month), "error", err)
 		return res
 	}
-	res.Path, res.RawRows, res.Bars, res.Bad = v.Path, v.RawRows, v.Bars, v.Bad
+	res.Path, res.RawRows, res.Bars, res.Bad, res.Digest = v.Path, v.RawRows, v.Bars, v.Bad, v.Digest
 	res.Explained, res.Findings, res.Omitted = v.Explained, v.Findings, v.Omitted
 	switch v.State {
 	case mdservice.Verified:

@@ -199,6 +199,7 @@ func (s Series) Read(ctx context.Context, k Key) (File, error) {
 	if f.Key != k {
 		return File{}, fmt.Errorf("%w: %s: header names %+v, the path names %+v", ErrMalformedData, path, f.Key, k)
 	}
+	f.Digest = Fingerprint(data)
 	return f, nil
 }
 

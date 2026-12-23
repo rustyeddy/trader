@@ -37,7 +37,7 @@ func TestDataManifest_PrintsOneRowPerDatasetWithoutAToken(t *testing.T) {
 		"oanda      -     EURUSD      m1        raw_only         unknown    -                  -                  -                  -     -                 -            -      not_enrolled  -             unknown",
 		"oanda      -     EURUSD      h1        current          current    2024-01-10T10:00Z  2024-01-10T11:00Z  2024-01-10T11:00Z  2     0                 0            OK     not_enrolled  -             complete",
 		"oanda      -     GBPUSD      h1        raw_only         unknown    -                  -                  -                  -     -                 -            -      not_enrolled  -             unknown",
-		"oanda      -     USDJPY      h1        needs_attention  unknown    -                  -                  -                  -     -                 -            -      not_enrolled  -             unknown",
+		"oanda      -     USDJPY      h1        needs_attention  unknown    -                  -                  -                  -     -                 -            -      not_enrolled  -             invalid",
 		"",
 	}, "\n"), out)
 }

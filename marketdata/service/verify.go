@@ -85,6 +85,9 @@ type Verification struct {
 	// Path is the canonical file's path relative to the data root.
 	Path  string
 	State VerifyState
+	// Digest identifies the bytes of the canonical file that was checked
+	// (MonthStatus.Digest); empty when none could be read.
+	Digest string
 	// RawRows, Bars and Bad count the raw rows and the file's bars and bad
 	// records.
 	RawRows, Bars, Bad int
@@ -158,7 +161,7 @@ func Verify(ctx context.Context, p marketdata.SourcePartition) (Verification, er
 	case err != nil:
 		return Verification{}, err
 	}
-	v.Bars, v.Bad = len(f.Bars), len(f.Bad)
+	v.Bars, v.Bad, v.Digest = len(f.Bars), len(f.Bad), f.Digest
 
 	if f.Meta.RawFingerprint != p.Fingerprint {
 		v.add(Finding{Kind: FindFingerprint, Detail: fmt.Sprintf("built from %s, the raw partition is %s", f.Meta.RawFingerprint, p.Fingerprint)})

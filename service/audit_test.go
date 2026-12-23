@@ -406,10 +406,10 @@ func TestAudit_SteadySpreadsHaveNoSpreadShifts(t *testing.T) {
 	assert.NotContains(t, string(data), "spread_shifts", "the report is unchanged when there is none")
 }
 
-// Months that are not one series fail validity: the audit cannot load them and
-// the data is invalid, not merely unjudged (#840). Only a series read where it
-// was before versions can mix them.
-func TestAudit_AMixedSeriesIsInvalid(t *testing.T) {
+// mixSPY publishes SPY sessions of March 28 and April 1 2024 as two months of
+// different snapshots.
+func mixSPY(t *testing.T) {
+	t.Helper()
 	root := storetest.Root(t)
 	ctx := context.Background()
 	buildSPY(t, stooqRow("20240328", "10"), stooqRow("20240401", "20"))
@@ -432,6 +432,14 @@ func TestAudit_AMixedSeriesIsInvalid(t *testing.T) {
 		}
 		require.NoError(t, store.Write(ctx, path, file))
 	}
+}
+
+// Months that are not one series fail validity: the audit cannot load them and
+// the data is invalid, not merely unjudged (#840). Only a series read where it
+// was before versions can mix them.
+func TestAudit_AMixedSeriesIsInvalid(t *testing.T) {
+	mixSPY(t)
+	ctx := context.Background()
 	req := AuditRequest{Source: SourceStooq, Instruments: []string{"SPY"}, Interval: "d1", From: utc(2024, 3, 28, 0), To: utc(2024, 4, 2, 0)}
 
 	got, err := Audit(ctx, nil, req)

@@ -77,6 +77,15 @@ func CountUSEquityExpected(policy string, from, to, now time.Time, known func(op
 	// A date that starts after now has no bar available, so the calendar is not
 	// asked about it.
 	for day := time.Date(y, m, d, 0, 0, 0, 0, ny); day.Before(to) && !day.After(now); day = day.AddDate(0, 0, 1) {
+		// The calendar is asked only about dates whose session would open in the
+		// range, so a range at the edge of what it covers is counted.
+		open := time.Date(day.Year(), day.Month(), day.Day(), 9, 30, 0, 0, ny)
+		if open.Before(from) {
+			continue
+		}
+		if !open.Before(to) {
+			break
+		}
 		s, err := USEquitySession(day.Year(), day.Month(), day.Day())
 		if errors.Is(err, ErrNonSession) {
 			continue
@@ -84,14 +93,11 @@ func CountUSEquityExpected(policy string, from, to, now time.Time, known func(op
 		if err != nil {
 			return 0, err
 		}
-		if s.Open.Before(from) {
-			continue
-		}
 		available, err := TradeAvailable(policy, s)
 		if err != nil {
 			return 0, err
 		}
-		if !s.Open.Before(to) || available.After(now) {
+		if available.After(now) {
 			break
 		}
 		if known != nil {

@@ -461,3 +461,35 @@ func TestBuildManifest_ARecordThatNeverMatchesTheDataFailsValidation(t *testing.
 	assert.Contains(t, d.Validation.LoadError, "the last refresh reached 2024-01-10T13:00:00Z but the data read ends earlier")
 	assert.Equal(t, marketdata.CoverageUnknown, d.Qualification.State)
 }
+
+// A month that holds only bad records is evidence of invalid data although no bar
+// can be read from it, alone or beside a sound month (#840).
+func TestBuildManifest_AMonthOfOnlyBadRecordsIsInvalid(t *testing.T) {
+	build := func(t *testing.T) {
+		require.NoError(t, BuildCanonical(context.Background(), nil, janToMar("EURUSD"), nil))
+	}
+	t.Run("alone", func(t *testing.T) {
+		storetest.Root(t)
+		putRaw(t, "EURUSD", 2024, time.January, rec(utc(2024, 1, 9, 0), false))
+		build(t)
+
+		d := datasetOf(t, manifestAt(t, manifestNow), "oanda", "EURUSD", "h1")
+
+		assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageInvalid, InvalidMonths: 1}, d.Qualification)
+		assert.Nil(t, d.Coverage, "absent with no bar, as before")
+		assert.Nil(t, d.Validation)
+	})
+	t.Run("after a sound month", func(t *testing.T) {
+		storetest.Root(t)
+		putRaw(t, "EURUSD", 2024, time.January, rec(utc(2024, 1, 31, 23), true))
+		putRaw(t, "EURUSD", 2024, time.February, rec(utc(2024, 2, 1, 0), false))
+		build(t)
+
+		d := datasetOf(t, manifestAt(t, manifestNow), "oanda", "EURUSD", "h1")
+
+		assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageInvalid, InvalidMonths: 1}, d.Qualification)
+		assert.False(t, d.Validation.OK)
+		assert.Equal(t, 1, d.Validation.MonthsBad)
+		assert.Equal(t, 1, d.Validation.BadRecords)
+	})
+}

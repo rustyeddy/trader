@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/rustyeddy/trader/marketdata"
+	"github.com/rustyeddy/trader/marketdata/internal/canonical"
 )
 
 // QualifyRequest names the selection a LoadResult is judged for.
@@ -25,9 +26,10 @@ type QualifyRequest struct {
 // nothing out for being incomplete: AllowBad, AllowMissing and SkipStale, or a
 // stricter load that succeeded. It uses the rules Load uses and reads no file:
 //
-//   - a month with bad records, or whose file cannot be read, is invalid;
-//   - a month whose file is from another build is unknown, and no bar is judged
-//     missing inside it;
+//   - a month with bad records, or whose file cannot be read, is invalid, even
+//     when the file is also from another build;
+//   - any other month whose file is from another build is unknown. No bar is judged
+//     missing, or a known hole, inside a month of another build;
 //   - a selection with no month read is unknown;
 //   - an unexplained gap, and a bar the calendar expects before the first observed
 //     bar or after the last, is unexplained;
@@ -35,7 +37,9 @@ type QualifyRequest struct {
 //   - weekends, holiday closures and bars the regular session leaves out are
 //     not missing.
 //
-// A selection the calendar cannot judge is unknown. A bar is never created, moved
+// Both kinds of missing bar are counted by one rule: outside the observed bars, only
+// once available at AsOf. A month the calendar does not cover is unknown, and the
+// rest of the selection is still judged. A bar is never created, moved
 // or filled.
 func Qualify(req QualifyRequest, got LoadResult) marketdata.Qualification {
 	var q marketdata.Qualification
@@ -50,7 +54,7 @@ func Qualify(req QualifyRequest, got LoadResult) marketdata.Qualification {
 			read = true
 		case Stale:
 			stale = append(stale, time.Date(m.Year, m.Month, 1, 0, 0, 0, 0, time.UTC))
-			if m.Unreadable {
+			if m.Unreadable || m.Bad > 0 {
 				q.InvalidMonths++
 			} else {
 				q.UnknownMonths++
@@ -58,9 +62,9 @@ func Qualify(req QualifyRequest, got LoadResult) marketdata.Qualification {
 		}
 	}
 	if !read || (req.ObservedOnly && got.FirstBar.IsZero()) {
-		// Nothing to judge from. A stale month is already counted.
+		// Nothing to judge from. A stale or bad month is already counted.
 		for _, m := range got.Months {
-			if m.State != Stale {
+			if m.State != Stale && m.State != Bad {
 				q.UnknownMonths++
 			}
 		}
@@ -75,18 +79,28 @@ func Qualify(req QualifyRequest, got LoadResult) marketdata.Qualification {
 	return q.Classify()
 }
 
-// countHoles adds to q the expected bars of the selection that got does not hold:
-// the unexplained ones and the known provider holes. stale are the months in which
-// no bar is judged missing.
+// allDue is an instant by which every bar between two observed ones is available.
+var allDue = time.Date(9999, time.January, 1, 0, 0, 0, 0, time.UTC)
+
+// countHoles adds to q the expected bars of the selection that got does not hold,
+// the unexplained ones and the known provider holes, and the months the calendar
+// does not cover. stale are the months in which no bar is judged missing.
 func countHoles(q *marketdata.Qualification, req QualifyRequest, got LoadResult, stale []time.Time) error {
-	missing := func(from, to time.Time) error {
+	uncovered := map[time.Time]bool{}
+	count := func(from, to, asOf time.Time) error {
+		if got.Data != nil {
+			first, end := canonical.USEquityCalendarSpan()
+			markMonths(uncovered, outside(from, minTime(to, first), stale))
+			markMonths(uncovered, outside(maxTime(from, end), to, stale))
+			from, to = maxTime(from, first), minTime(to, end)
+		}
 		for _, part := range outside(from, to, stale) {
-			n, err := MissingTail(MissingTailRequest{Source: req.Source, Instrument: req.Instrument, Interval: req.Interval,
-				Data: got.Data, From: part[0], To: part[1], AsOf: req.AsOf})
+			unexplained, known, err := missingBars(req, got.Data, part[0], part[1], asOf)
 			if err != nil {
 				return err
 			}
-			q.UnexplainedBars += n
+			q.UnexplainedBars += unexplained
+			q.KnownHoleBars += known
 		}
 		return nil
 	}
@@ -96,14 +110,15 @@ func countHoles(q *marketdata.Qualification, req QualifyRequest, got LoadResult,
 		if g.Start.Before(got.FirstBar) || g.Start.After(got.LastBar) {
 			continue
 		}
+		whole := slices.Equal(outside(g.Start, g.End, stale), [][2]time.Time{{g.Start, g.End}})
 		switch {
-		case g.Kind == KnownHole:
+		case g.Kind != KnownHole && g.Kind != Unexplained:
+		case whole && g.Kind == KnownHole:
 			q.KnownHoleBars += g.Bars
-		case g.Kind != Unexplained:
-		case slices.Equal(outside(g.Start, g.End, stale), [][2]time.Time{{g.Start, g.End}}):
+		case whole:
 			q.UnexplainedBars += g.Bars
 		default:
-			if err := missing(g.Start, g.End); err != nil {
+			if err := count(g.Start, g.End, allDue); err != nil {
 				return err
 			}
 		}
@@ -116,25 +131,56 @@ func countHoles(q *marketdata.Qualification, req QualifyRequest, got LoadResult,
 		ends = [][2]time.Time{{req.From, got.FirstBar}, {got.LastBar.Add(time.Nanosecond), req.To}}
 	}
 	for _, end := range ends {
-		from, to := end[0], end[1]
-		if req.AsOf.Before(to) {
-			to = req.AsOf
-		}
-		if !from.Before(to) {
-			continue
-		}
-		if err := missing(from, to); err != nil {
+		if err := count(end[0], minTime(end[1], req.AsOf), req.AsOf); err != nil {
 			return err
-		}
-		holes, err := KnownHolesIn(req.Source, req.Instrument, req.Interval, got.Data != nil, from, to)
-		if err != nil {
-			return err
-		}
-		for _, h := range holes {
-			q.KnownHoleBars += h.Bars
 		}
 	}
+	q.UnknownMonths += len(uncovered)
 	return nil
+}
+
+// missingBars counts the bars the calendar expects to open in [from, to) and to be
+// available at asOf, in a span that holds none: the unexplained ones, and those on
+// the list of known provider holes.
+func missingBars(req QualifyRequest, data *DataInfo, from, to, asOf time.Time) (unexplained, known int, err error) {
+	interval := canonical.Interval(req.Interval)
+	hole := func(open time.Time) (bool, error) {
+		in, err := canonical.InKnownHole(req.Source, req.Instrument, interval, open)
+		if in {
+			known++
+		}
+		return in, err
+	}
+	if data != nil {
+		unexplained, err = canonical.CountUSEquityExpected(data.AvailabilityPolicy, from, to, asOf, hole)
+	} else {
+		unexplained, err = canonical.CountExpected(interval, from, to, asOf, hole)
+	}
+	return unexplained, known, err
+}
+
+// markMonths adds to months the first instant of each UTC month the parts touch.
+func markMonths(months map[time.Time]bool, parts [][2]time.Time) {
+	for _, p := range parts {
+		from := p[0].UTC()
+		for m := time.Date(from.Year(), from.Month(), 1, 0, 0, 0, 0, time.UTC); m.Before(p[1]); m = m.AddDate(0, 1, 0) {
+			months[m] = true
+		}
+	}
+}
+
+func minTime(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
 }
 
 // outside is [from, to) without the months starting at the given instants, which
