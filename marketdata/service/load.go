@@ -422,7 +422,7 @@ func regularSession(interval canonical.Interval, bars []marketdata.Bar) ([]marke
 		if err != nil {
 			return nil, nil, err
 		}
-		if c == canonical.Weekend {
+		if !inRegularSession(c) {
 			excluded = append(excluded, b.Time)
 			continue
 		}
@@ -430,6 +430,12 @@ func regularSession(interval canonical.Interval, bars []marketdata.Bar) ([]marke
 	}
 	return kept, excluded, nil
 }
+
+// inRegularSession reports whether a bar whose calendar closure is c belongs to
+// the regular session: every bar except one opening in the weekly close. A bar in
+// a year-end holiday window is in it. regularSession and Suspects both use it, so
+// the two cannot disagree about which bars are judged.
+func inRegularSession(c canonical.Closure) bool { return c != canonical.Weekend }
 
 // FirstExpectedSession returns when the first US equity session whose daily bar
 // opens in [from, to) and is available at now opens, and false when the range
