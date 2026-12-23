@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"math/rand/v2"
 	"net"
@@ -1545,10 +1546,13 @@ func TestRunBacktest_CountsNotMeasuredAreAbsentAndAMeasuredZeroStays(t *testing.
 
 // spyFebMarch2011 builds Stooq SPY d1 for February and March 2011 without the session
 // on skip (YYYYMMDD). The 21st of February is Washington's Birthday, a closure.
-func spyFebMarch2011(t *testing.T, skip string) {
+func spyFebMarch2011(t *testing.T, skip string) { spyFebMarch2011From(t, skip, 500) }
+
+// spyFebMarch2011From is spyFebMarch2011 with closes that start at base.
+func spyFebMarch2011From(t *testing.T, skip string, base int) {
 	t.Helper()
 	var rows []string
-	c := 500
+	c := base
 	for d := utc(2011, 2, 1, 0); d.Before(utc(2011, 4, 1, 0)); d = d.AddDate(0, 0, 1) {
 		date := d.Format("20060102")
 		if d.Weekday() == time.Saturday || d.Weekday() == time.Sunday || date == "20110221" || date == skip {
@@ -1698,4 +1702,167 @@ func TestRunBacktest_AClosureAndAWeekendAreNoWarnings(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, res.Warnings)
 	}
+}
+
+// The sessions around the weekly close of January 5 to 7 2024: 21:00 Friday, the
+// Saturday 12:00 bar the regular session excludes, and the Sunday 23:00 bar after the
+// missing 22:00 reopening bar.
+func edgeWeekend(t *testing.T, hours ...time.Time) {
+	t.Helper()
+	var rows []oanda.Record
+	for _, at := range hours {
+		rows = append(rows, quote(at, "1.10000", 2))
+	}
+	putRaw(t, "EURUSD", 2024, time.January, rows...)
+	buildCanonical(t, janToMar("EURUSD"))
+}
+
+func loadForJoin(t *testing.T, from, to time.Time) SeriesResult {
+	t.Helper()
+	got, err := LoadSeries(context.Background(), nil, LoadRequest{Instruments: []string{"EURUSD"}, Interval: "h1", From: from, To: to, AllowMissing: true})
+	require.NoError(t, err)
+	return got[0]
+}
+
+// An unexplained gap that a load classified, bounded by an excluded bar, survives the
+// join at either side of the boundary between warm-up and range; the unjudged
+// stretch between the two loads gets no unexplained gap of its own.
+func TestRunGaps_AnUnexplainedGapBoundedByAnExcludedBarIsKept(t *testing.T) {
+	t.Run("before the range's first bar", func(t *testing.T) {
+		storetest.Root(t)
+		edgeWeekend(t, utc(2024, 1, 5, 21), utc(2024, 1, 6, 12), utc(2024, 1, 7, 23))
+		from := utc(2024, 1, 6, 12)
+		r, w := loadForJoin(t, from, utc(2024, 1, 8, 0)), loadForJoin(t, from.AddDate(0, -1, 0), from)
+		require.Equal(t, utc(2024, 1, 7, 23), r.FirstBar)
+
+		got, err := runGaps(SourceOANDA, "h1", r, &w)
+
+		require.NoError(t, err)
+		assert.Equal(t, []marketdata.Gap{{Instrument: "EURUSD", Kind: GapUnexplained, Start: utc(2024, 1, 7, 22), End: utc(2024, 1, 7, 23), Bars: 1}}, got)
+	})
+	t.Run("after the warm-up's last bar", func(t *testing.T) {
+		storetest.Root(t)
+		edgeWeekend(t, utc(2024, 1, 5, 19), utc(2024, 1, 6, 12), utc(2024, 1, 7, 22), utc(2024, 1, 7, 23))
+		from := utc(2024, 1, 6, 13)
+		r, w := loadForJoin(t, from, utc(2024, 1, 8, 0)), loadForJoin(t, from.AddDate(0, -1, 0), from)
+		require.Equal(t, utc(2024, 1, 5, 19), w.LastBar)
+
+		got, err := runGaps(SourceOANDA, "h1", r, &w)
+
+		require.NoError(t, err)
+		assert.Equal(t, []marketdata.Gap{{Instrument: "EURUSD", Kind: GapUnexplained, Start: utc(2024, 1, 5, 20), End: utc(2024, 1, 5, 22), Bars: 2}}, got)
+	})
+	t.Run("a run with missing data allowed replays and says so", func(t *testing.T) {
+		storetest.Root(t)
+		edgeWeekend(t, utc(2024, 1, 5, 21), utc(2024, 1, 6, 12), utc(2024, 1, 7, 23))
+		req := BacktestRequest{Instruments: []string{"EURUSD"}, Interval: "h1", From: utc(2024, 1, 6, 12), To: utc(2024, 1, 8, 0),
+			AllowMissing: true, ResultsRoot: t.TempDir()}
+
+		res, err := RunBacktest(context.Background(), nil, req)
+
+		require.NoError(t, err)
+		assert.Equal(t, []RunWarning{{Instrument: "EURUSD", Kind: GapUnexplained, Start: utc(2024, 1, 7, 22), End: utc(2024, 1, 7, 23), Bars: 1}}, res.Warnings)
+		req.AllowMissing = false
+		_, err = RunBacktest(context.Background(), nil, req)
+		assert.ErrorIs(t, err, ErrNotLoadable, "strictness is as before")
+	})
+}
+
+// Whatever of the two loads is empty, what the other has is kept.
+func TestRunGaps_AnEmptyWarmupOrRangeKeepsTheOthersGaps(t *testing.T) {
+	storetest.Root(t)
+	holes2007(t)
+	load := func(inst string, from, to time.Time) SeriesResult {
+		got, err := LoadSeries(context.Background(), nil, LoadRequest{Instruments: []string{inst}, Interval: "h1", From: from, To: to, AllowMissing: true})
+		require.NoError(t, err)
+		return got[0]
+	}
+	from := utc(2007, 1, 9, 12)
+	rangeOf := load("GBPUSD", from, utc(2007, 1, 10, 0)) // no bar
+	warm := load("GBPUSD", from.AddDate(0, -1, 0), from) // bars on both sides of 00:00-02:00 on the 9th
+	full := load("EURUSD", from, utc(2007, 1, 10, 0))
+	require.Empty(t, rangeOf.Series.Bars)
+	require.NotEmpty(t, warm.Series.Gaps)
+	want := []marketdata.Gap{{Instrument: "GBPUSD", Kind: GapUnexplained, Start: utc(2007, 1, 9, 0), End: utc(2007, 1, 9, 2), Bars: 2}}
+
+	t.Run("no range bar: the warm-up's gaps", func(t *testing.T) {
+		got, err := runGaps(SourceOANDA, "h1", rangeOf, &warm)
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	})
+	t.Run("no warm-up bar: the range's gaps", func(t *testing.T) {
+		for _, w := range []*SeriesResult{nil, {}} {
+			got, err := runGaps(SourceOANDA, "h1", full, w)
+			require.NoError(t, err)
+			assert.Equal(t, full.Series.Gaps, got)
+		}
+	})
+	t.Run("neither", func(t *testing.T) {
+		got, err := runGaps(SourceOANDA, "h1", rangeOf, &SeriesResult{})
+		require.NoError(t, err)
+		assert.Empty(t, got)
+		got, err = runGaps(SourceOANDA, "h1", rangeOf, nil)
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+}
+
+// An instrument that has only warm-up bars still has the gaps of them in a run.
+func TestRunBacktest_AnInstrumentWithOnlyWarmupBarsKeepsItsGapWarnings(t *testing.T) {
+	storetest.Root(t)
+	holes2007(t)
+	req := BacktestRequest{Instruments: []string{"EURUSD", "GBPUSD"}, Interval: "h1",
+		From: utc(2007, 1, 9, 12), To: utc(2007, 1, 10, 0), AllowMissing: true, ResultsRoot: t.TempDir()}
+
+	res, err := RunBacktest(context.Background(), nil, req)
+
+	require.NoError(t, err)
+	assert.Equal(t, []RunWarning{
+		{Instrument: "EURUSD", Kind: GapKnownHole, Start: utc(2007, 1, 8, 23), End: utc(2007, 1, 9, 21), Bars: 22},
+		{Instrument: "GBPUSD", Kind: GapUnexplained, Start: utc(2007, 1, 9, 0), End: utc(2007, 1, 9, 2), Bars: 2},
+	}, res.Warnings)
+}
+
+func warnLines(buf *bytes.Buffer) (n int) {
+	for _, l := range bytes.Split(buf.Bytes(), []byte("\n")) {
+		if bytes.Contains(l, []byte("known_hole")) || bytes.Contains(l, []byte("unexplained")) {
+			n++
+		}
+	}
+	return n
+}
+
+// A hole across the start of the range is logged once, as the joined gap.
+func TestRunBacktest_AHoleAcrossTheStartOfTheRangeIsLoggedOnce(t *testing.T) {
+	storetest.Root(t)
+	holes2007(t)
+	var buf bytes.Buffer
+	req := BacktestRequest{Instruments: []string{"EURUSD"}, Interval: "h1",
+		From: utc(2007, 1, 9, 12), To: utc(2007, 1, 10, 0), ResultsRoot: t.TempDir()}
+
+	res, err := RunBacktest(context.Background(), slog.New(slog.NewTextHandler(&buf, nil)), req)
+
+	require.NoError(t, err)
+	require.Len(t, res.Warnings, 1)
+	assert.Equal(t, 22, res.Warnings[0].Bars)
+	assert.Equal(t, 1, warnLines(&buf), "one line, not the range's cut piece and then the whole")
+	assert.Contains(t, buf.String(), "22 bars missing")
+}
+
+// Before the join is complete the range-only warnings are the ones returned and
+// logged: here the warm-up's data changed under the run.
+func TestRunBacktest_AFailureBeforeTheJoinReturnsAndLogsTheRangeWarnings(t *testing.T) {
+	storetest.Root(t)
+	spyFebMarch2011From(t, "20110217", 500)
+	betweenLoads = func() { spyFebMarch2011From(t, "20110217", 520) }
+	t.Cleanup(func() { betweenLoads = nil })
+	var buf bytes.Buffer
+	req := spyMarch2011(t)
+	req.From, req.To = utc(2011, 2, 10, 0), utc(2011, 3, 1, 0)
+
+	res, err := RunBacktest(context.Background(), slog.New(slog.NewTextHandler(&buf, nil)), req)
+
+	require.ErrorIs(t, err, ErrDataChanged)
+	assert.Equal(t, []RunWarning{spyHole}, res.Warnings)
+	assert.Equal(t, 1, warnLines(&buf))
 }
