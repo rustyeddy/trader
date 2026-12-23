@@ -14,19 +14,20 @@ const suspectRowsShown = 10
 
 // writeSuspectText prints one instrument's suspect observations: a line that is
 // always there when something is not as complete as it looks (a flag, a bar whose
-// prices could not be judged, a month not loaded in full) or the check did not
-// run, nothing for a clean and complete report, and, when list is set, the first
-// of the flagged bars, regular ones before the quiet-hour ones.
+// prices could not be judged, a month allowed to be missing or bad, no bar checked
+// at all) or the check did not run, nothing for a clean report of checked bars, and,
+// when list is set, the first of the flagged bars, regular ones before the
+// quiet-hour ones. The counts are of the checked bars, not of the requested range.
 func writeSuspectText(say func(string, ...any), ia service.InstrumentAudit, list bool) {
 	if ia.SuspectNotJudged != "" {
 		say("  suspect observations: not judged: %s\n", ia.SuspectNotJudged)
 		return
 	}
 	s := ia.Suspect
-	if s == nil || (s.Flagged == 0 && s.Unjudged == 0 && s.PartialMonths == 0) {
+	if s == nil || (s.Checked > 0 && s.Flagged == 0 && s.Unjudged == 0 && s.PartialMonths == 0) {
 		return
 	}
-	say("  suspect observations: %d of %d bars flagged%s\n", s.Flagged, s.Checked, suspectDetail(s.ByContext, s.ByReason, s.Unjudged, s.PartialMonths))
+	say("  suspect observations: %s\n", suspectCounts(s.Checked, s.Flagged, "", s.ByContext, s.ByReason, s.Unjudged, s.PartialMonths))
 	if !list {
 		return
 	}
@@ -34,10 +35,10 @@ func writeSuspectText(say func(string, ...any), ia service.InstrumentAudit, list
 		if i == suspectRowsShown {
 			break
 		}
-		say("    %s  %s  %s%s\n", b.Time.Format("2006-01-02T15:04:05Z"), plural(int(b.Quotes), "quote"), suspectReasonsText(b.Reasons), suspectContextText(b.Context))
+		say("    %s  %s  %s%s\n", b.Time.Format("2006-01-02T15:04:05Z"), plural(b.Quotes, "quote"), suspectReasonsText(b.Reasons), suspectContextText(b.Context))
 	}
 	if more := s.Flagged - min(len(s.Bars), suspectRowsShown); more > 0 {
-		say("    and %d more not shown (--format json lists the first %d)\n", more, service.AuditSuspectLimit)
+		say("    and %d more not shown (--format json lists up to %d)\n", more, service.AuditSuspectLimit)
 	}
 }
 
@@ -52,8 +53,12 @@ func writeSuspectTotal(say func(string, ...any), r service.AuditReport) {
 	if s == nil {
 		return
 	}
-	line := fmt.Sprintf("suspect observations: %d of %d bars flagged in %s%s", s.Flagged, s.Checked, plural(s.Judged, "instrument"),
-		suspectDetail(s.ByContext, service.SuspectReasonCounts{}, s.Unjudged, s.PartialMonths))
+	if s.Judged == 0 {
+		say("suspect observations: %s not judged\n", plural(s.NotJudged, "instrument"))
+		say("note: suspect observations are heuristics for review, not proof of a bad price; they change no bar, verdict or exit code\n")
+		return
+	}
+	line := "suspect observations: " + suspectCounts(s.Checked, s.Flagged, " in "+plural(s.Judged, "instrument"), s.ByContext, service.SuspectReasonCounts{}, s.Unjudged, s.PartialMonths)
 	if s.NotJudged > 0 {
 		line += fmt.Sprintf("; %s not judged", plural(s.NotJudged, "instrument"))
 	}
@@ -64,15 +69,28 @@ func writeSuspectTotal(say func(string, ...any), r service.AuditReport) {
 	say("note: suspect observations are heuristics for review, not proof of a bad price; they change no bar, verdict or exit code\n")
 }
 
-// suspectDetail is the part of a line after the counts: the context split, regular
-// first, the reasons when given, and what was not judged or not loaded in full.
-func suspectDetail(c service.SuspectContextCounts, r service.SuspectReasonCounts, unjudged, partial int) string {
-	s := fmt.Sprintf(" (regular %d, week edge %d, year end %d)", c.Regular, c.WeekOpen+c.WeekClose, c.YearEnd)
+// suspectCounts is the text of a suspect line after its label: how many of the
+// checked bars are flagged (or that none was checked, which is not a clean result),
+// then the context split, the reasons when given, and what was not judged or not
+// loaded in full. in names the instruments, for the total.
+func suspectCounts(checked, flagged int, in string, c service.SuspectContextCounts, r service.SuspectReasonCounts, unjudged, partial int) string {
+	if checked == 0 {
+		return "no regular-session bars checked" + in + suspectIncomplete(unjudged, partial)
+	}
+	s := fmt.Sprintf("%d of %s flagged%s (regular %d, week edge %d, year end %d)", flagged, plural(checked, "checked bar"), in, c.Regular, c.WeekOpen+c.WeekClose, c.YearEnd)
 	if r != (service.SuspectReasonCounts{}) {
 		s += fmt.Sprintf("; few quotes %d, flat bid and ask %d, repeated bid and ask %d", r.FewQuotes, r.FlatBidAsk, r.RepeatedBidAsk)
 	}
+	return s + suspectIncomplete(unjudged, partial)
+}
+
+// suspectIncomplete says what the counts leave out: bars with a bid or ask missing,
+// and canonical months allowed to be bad or missing. It says nothing of gaps, a
+// missing tail or known holes; the coverage state does.
+func suspectIncomplete(unjudged, partial int) string {
+	var s string
 	if unjudged > 0 {
-		s += fmt.Sprintf("; %s with no bid or ask, their prices not judged", plural(unjudged, "bar"))
+		s += fmt.Sprintf("; %s with a bid or ask missing, their prices not judged", plural(unjudged, "bar"))
 	}
 	if partial > 0 {
 		s += fmt.Sprintf("; %s not loaded in full, so not all judged", plural(partial, "month"))
@@ -111,7 +129,7 @@ func suspectContextText(c service.SuspectContext) string {
 	return "  [" + string(c) + "]"
 }
 
-func plural(n int, noun string) string {
+func plural[N ~int | ~int64](n N, noun string) string {
 	if n == 1 {
 		return fmt.Sprintf("%d %s", n, noun)
 	}

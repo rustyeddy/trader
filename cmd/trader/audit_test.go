@@ -427,9 +427,9 @@ func TestDataAudit_SuspectObservationsAreShownAndTheVerdictAndExitCodeAreTheSame
 
 	require.NoError(t, ferr)
 	require.NoError(t, cerr, "the same exit code")
-	assert.Contains(t, flagged, "  suspect observations: 1 of 6 bars flagged (regular 1, week edge 0, year end 0); few quotes 1, flat bid and ask 0, repeated bid and ask 0\n")
+	assert.Contains(t, flagged, "  suspect observations: 1 of 6 checked bars flagged (regular 1, week edge 0, year end 0); few quotes 1, flat bid and ask 0, repeated bid and ask 0\n")
 	assert.Contains(t, flagged, "    2024-01-09T13:00:00Z  1 quote  few quotes\n")
-	assert.Contains(t, flagged, "suspect observations: 1 of 6 bars flagged in 1 instrument")
+	assert.Contains(t, flagged, "suspect observations: 1 of 6 checked bars flagged in 1 instrument")
 	assert.True(t, strings.HasSuffix(flagged, "audit: OK\n"))
 	assert.True(t, strings.HasSuffix(clean, "audit: OK\n"))
 
@@ -461,9 +461,9 @@ func TestDataAudit_SeveralInstrumentsGiveALineEachAndJSONCarriesTheBars(t *testi
 
 	text, _, err := runData(t, nil, suspectAuditArgs(t, root, symbols)...)
 	require.NoError(t, err)
-	assert.Equal(t, 2, strings.Count(text, "  suspect observations: 1 of 6 bars flagged"))
+	assert.Equal(t, 2, strings.Count(text, "  suspect observations: 1 of 6 checked bars flagged"))
 	assert.NotContains(t, text, "    2024-01-09T13:00:00Z", "rows only for one instrument")
-	assert.Contains(t, text, "suspect observations: 2 of 12 bars flagged in 2 instruments (regular 2, week edge 0, year end 0); audit one instrument to list its bars\n")
+	assert.Contains(t, text, "suspect observations: 2 of 12 checked bars flagged in 2 instruments (regular 2, week edge 0, year end 0); audit one instrument to list its bars\n")
 
 	js, _, err := runData(t, nil, suspectAuditArgs(t, root, symbols, "--format", "json")...)
 	require.NoError(t, err)

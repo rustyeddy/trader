@@ -49,9 +49,14 @@ For each instrument it combines:
   tail     how many bars the calendar expects after the last observed one, before
            --to and available by now; shown only when there are any
   suspect oanda quotes only: bars of the regular session with few quotes (3 or
-           fewer), a flat bid and ask, or the bid and ask of the bar before. A
-           heuristic for review, not proof of a bad price: quiet markets make
-           the same bars, so each flag says where in the week or year it lies.
+           fewer), a flat bid and ask, or the same bid and ask as the bar exactly
+           one interval earlier (both sides in both bars; never compared across
+           a missing bar or the weekly close). A flag is labelled where it lies:
+           week open and week close are the scheduled h1 hours (Sunday 17:00 and
+           Friday 16:00 New York; d1 has none), and year end. A heuristic for
+           review, not proof of a bad price. Counts are of the checked bars, not
+           of the range: months not loaded in full counts only the bad or missing
+           months you allowed, and the coverage state says what else is missing.
            It lists bars for one instrument, counts for several, and changes
            neither the verdict nor the exit code
   raw     oanda only: each canonical file against the raw partition it was built
