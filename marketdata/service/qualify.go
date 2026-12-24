@@ -16,10 +16,23 @@ type QualifyRequest struct {
 	// AsOf is the instant a bar must be available by to be expected before the
 	// first observed bar or after the last one, as for MissingTail.
 	AsOf time.Time
+	// Replay marks AsOf as an instant in the past that the state is judged at
+	// (#848): only what was due by it is judged. A missing bar between two
+	// observed ones counts only once available at AsOf, as at the ends, and a
+	// month starting after AsOf is left out, whatever its state (Ignores). Bad
+	// records still count by whole month, and the files held now are judged.
+	// False judges every gap and month of the load.
+	Replay bool
 	// ObservedOnly judges the data held and not how far it reaches: nothing before
 	// the first observed bar or after the last is expected. A report that states
 	// freshness on its own uses it.
 	ObservedOnly bool
+}
+
+// Ignores reports whether the state leaves the month m out: in a replay, one that
+// starts after AsOf.
+func (r QualifyRequest) Ignores(m MonthStatus) bool {
+	return r.Replay && time.Date(m.Year, m.Month, 1, 0, 0, 0, 0, time.UTC).After(r.AsOf)
 }
 
 // Qualify is the coverage state of a selection (#840), from a load of it that left
@@ -37,11 +50,15 @@ type QualifyRequest struct {
 //   - weekends, holiday closures and bars the regular session leaves out are
 //     not missing.
 //
-// Both kinds of missing bar are counted by one rule: outside the observed bars, only
-// once available at AsOf. A month the calendar does not cover is unknown, and the
-// rest of the selection is still judged. A bar is never created, moved
-// or filled.
+// Both kinds of missing bar are counted by one rule: outside the observed bars, and
+// in a Replay between them too, only once available at AsOf. A Replay also leaves
+// out the months starting after AsOf. A month the calendar does not cover is
+// unknown, and the rest of the selection is still judged. A bar is never created,
+// moved or filled.
 func Qualify(req QualifyRequest, got LoadResult) marketdata.Qualification {
+	if req.Replay {
+		got.Months = slices.DeleteFunc(slices.Clone(got.Months), req.Ignores)
+	}
 	var q marketdata.Qualification
 	var stale []time.Time // the first instant of each month no bar is judged in
 	read := false
@@ -79,7 +96,8 @@ func Qualify(req QualifyRequest, got LoadResult) marketdata.Qualification {
 	return q.Classify()
 }
 
-// allDue is an instant by which every bar between two observed ones is available.
+// allDue is an instant by which every bar between two observed ones is available,
+// for a selection that is not a Replay.
 var allDue = time.Date(9999, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 // countHoles adds to q the expected bars of the selection that got does not hold,
@@ -106,13 +124,18 @@ func countHoles(q *marketdata.Qualification, req QualifyRequest, got LoadResult,
 		}
 		return nil
 	}
+	due := allDue
+	if req.Replay {
+		due = req.AsOf
+	}
 	for _, g := range got.Gaps {
 		// A gap outside the observed bars is bounded by a bar the regular session
 		// left out; the head or the tail below counts it.
 		if g.Start.Before(got.FirstBar) || g.Start.After(got.LastBar) {
 			continue
 		}
-		whole := slices.Equal(outside(g.Start, g.End, stale), [][2]time.Time{{g.Start, g.End}})
+		// In a replay a gap is recounted: not all of it may have been due.
+		whole := !req.Replay && slices.Equal(outside(g.Start, g.End, stale), [][2]time.Time{{g.Start, g.End}})
 		switch {
 		case g.Kind != KnownHole && g.Kind != Unexplained:
 		case whole && g.Kind == KnownHole:
@@ -120,7 +143,7 @@ func countHoles(q *marketdata.Qualification, req QualifyRequest, got LoadResult,
 		case whole:
 			q.UnexplainedBars += g.Bars
 		default:
-			if err := count(g.Start, g.End, allDue); err != nil {
+			if err := count(g.Start, minTime(g.End, due), due); err != nil {
 				return err
 			}
 		}

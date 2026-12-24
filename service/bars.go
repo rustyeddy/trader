@@ -54,7 +54,9 @@ type BarsRequest struct {
 	// exclusive.
 	From, To time.Time
 	// AsOf, when not zero, keeps only the bars a consumer could have used at that
-	// instant (AvailableAt not after it), so a replay sees no look-ahead.
+	// instant (AvailableAt not after it), so a replay sees no look-ahead. When
+	// earlier than now, Coverage.Qualification judges only what was due by it
+	// too (BarsCoverage.Qualification); the rest of the coverage does not change.
 	AsOf time.Time
 	// After, when not zero, continues a previous page: the opening time of its last
 	// bar, which must lie in [From, To). The page starts with the first bar opening
@@ -96,15 +98,26 @@ type BarsCoverage struct {
 	// range or the tail of a longer read.
 	From time.Time
 	// Qualification is the coverage state of the same window (#840), the one Audit
-	// gives it, raw cross-check included. Complete is kept as it was and is a different claim: it is true with known holes, and it
-	// does not judge the bars expected before the first observed one.
+	// gives it, raw cross-check included.
+	//
+	// With a request AsOf earlier than now it judges only what was due by AsOf
+	// (#848): a missing bar, unexplained or a known hole, counts only if it would
+	// have been available by then, wherever it lies, and months starting after
+	// AsOf are ignored. Two limits: bad records count by month, so one later in
+	// AsOf's month still makes the state invalid; and the files held now are
+	// judged, as no history of the archive is kept, so it is not necessarily the
+	// state reported on that date.
+	//
+	// Complete is kept as it was and is a different claim: it is true with known
+	// holes, and it does not judge the bars expected before the first observed one.
 	Qualification marketdata.Qualification
 	// Complete is true when no month is bad, missing or stale, no gap is
 	// unexplained and no expected bar is missing after the last observed one, over the range from the start of the page (the gap just before
 	// the page's first bar included) to the end of the range: the first page
 	// describes the whole range, a later page only what remains. Known closures and known provider holes are reported and still
 	// complete. False too when the calendar does not reach the bars expected after
-	// the last observed one.
+	// the last observed one. Unlike Qualification, it and a strict read still count
+	// gaps and months later than AsOf.
 	Complete bool
 	Summary  CoverageSummary
 	// Months are the months overlapping this page's window that are not loaded
@@ -204,7 +217,8 @@ func ReadBars(ctx context.Context, log *slog.Logger, req BarsRequest) (BarsPage,
 	// the page continues from.
 	tailReq := mdservice.MissingTailRequest{Source: source, Instrument: req.Instrument, Interval: req.Interval,
 		Data: got.Data, From: from, To: to, AsOf: clock.Clock()}
-	if !req.AsOf.IsZero() && req.AsOf.Before(tailReq.AsOf) {
+	replay := !req.AsOf.IsZero() && req.AsOf.Before(tailReq.AsOf)
+	if replay {
 		tailReq.AsOf = req.AsOf.UTC()
 	}
 	if !req.After.IsZero() {
@@ -262,7 +276,7 @@ func ReadBars(ctx context.Context, log *slog.Logger, req BarsRequest) (BarsPage,
 		lo = req.After.UTC().Add(time.Nanosecond)
 	}
 	qualification, err := qualify(ctx, log, mdservice.QualifyRequest{Source: source, Instrument: req.Instrument, Interval: req.Interval,
-		From: start, To: to, AsOf: tailReq.AsOf}, got, nil)
+		From: start, To: to, AsOf: tailReq.AsOf, Replay: replay}, got, nil)
 	if err != nil {
 		return BarsPage{}, err
 	}
