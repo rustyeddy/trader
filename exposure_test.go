@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -60,21 +59,33 @@ func flags(t *testing.T, m *MissingObservations) (entry, holding, exit bool) {
 	return x.Entry, x.Holding, x.Exit
 }
 
-// A gap that closes on the bar a trade enters on, decided before the gap was known, is
-// entry exposure; the trade then closes after the gap with nothing else.
-func TestExposure_AGapClosedOnTheEntryBarIsEntryExposure(t *testing.T) {
-	eur := gapped(hSeries("EURUSD", 0, 1, 2, 5, 6, 7), holeBetween("EURUSD", 3, 5))
-	// decided on the bar at hour 2 (known at 3), filled at the open of the bar at 5, which
-	// closes the gap; closed on the bar at 6 and filled at 7.
-	_, m := runExposure(t, map[int][]*order{2: {openLong("EURUSD")}, 6: {closeIt("EURUSD")}}, eur)
-
-	entry, holding, exit := flags(t, m)
-	assert.True(t, entry)
-	assert.False(t, holding)
-	assert.False(t, exit)
-	assert.Equal(t, 2, m.Trades[0].MissingBars)
-	assert.Equal(t, 1, m.TradesAffected)
-	assert.False(t, m.DrawdownUnobserved, "the position was not open across the gap")
+// The entry flag is the owner's test: the order was decided before the gap's End and the gap
+// closed on or before the entry bar. The entry rule (#849) cancels such an entry, so the
+// engine no longer produces one; the flag is kept as a check, and tested on the record.
+func TestExposure_EntryIsDecidedBeforeTheGapsEndAndClosedOnOrBeforeTheEntryBar(t *testing.T) {
+	gapAt := func(startH, endH, closeH int) closedGap {
+		return closedGap{gap: holeBetween("EURUSD", startH, endH), at: hour(closeH)}
+	}
+	gaps := []closedGap{gapAt(2, 4, 6)} // a hole [h2,h4), closed by the bar at h6
+	for _, tc := range []struct {
+		name    string
+		decided time.Time
+		entry   time.Time
+		want    bool
+	}{
+		{"decided before End", hour(3), hour(6), true},
+		{"decided one minute before End", hour(4).Add(-time.Minute), hour(6), true},
+		{"decided exactly at End", hour(4), hour(6), false},
+		{"decided after End", hour(5), hour(6), false},
+		{"closed after the entry bar", hour(3), hour(5), false},
+		{"entry on the closing bar", hour(3), hour(6), true},
+		{"no decision time", time.Time{}, hour(6), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := exposure(gaps, tc.decided, tc.entry, hour(9), true)
+			assert.Equal(t, tc.want, x.entry)
+		})
+	}
 }
 
 // A gap the strategy had been told of when it decided is not entry exposure, and a gap
@@ -226,34 +237,39 @@ func TestExposure_AReversalAcrossAGap(t *testing.T) {
 	assert.Equal(t, 1, m.TradesAffected)
 }
 
-// A gap that closes on the bar a position is opened and closed on, decided before the
-// gap was known: entry exposure only. The position was not open across the gap.
-func TestExposure_OpenedAndClosedOnOneBar(t *testing.T) {
+// An entry decided before a gap is cancelled by the rule, so no trade or position is
+// exposed to the gap by waiting, and the report counts the cancellation.
+func TestExposure_AnEntryDecidedBeforeTheGapIsCancelledAndCounted(t *testing.T) {
 	eur := gapped(hSeries("EURUSD", 0, 1, 5, 6), holeBetween("EURUSD", 2, 5))
-	// The bar at 5 trades through the stop at 0.99000 the entry fills just above.
-	eur.Bars[2].Mid.Low = px(98000)
 	_, m := runExposure(t, map[int][]*order{1: {openLong("EURUSD")}}, eur)
 
-	entry, holding, exit := flags(t, m)
-	assert.True(t, entry)
-	assert.False(t, holding)
-	assert.False(t, exit)
+	require.NotNil(t, m)
+	assert.Equal(t, GapRule, m.Rule)
+	assert.Equal(t, 1, m.EntriesCancelled)
+	assert.Empty(t, m.Trades)
+	assert.Empty(t, m.Open)
+	assert.Equal(t, 0, m.TradesAffected)
 }
 
-// An entry order that rested across a gap and was still waiting at the end is counted.
-func TestExposure_PendingAcrossAGap(t *testing.T) {
-	eur := gapped(hSeries("EURUSD", 0, 1, 4, 5), holeBetween("EURUSD", 2, 4))
-	limit := openLong("EURUSD")
-	limit.orderType, limit.price, limit.stopLoss = limitOrder, px(95000), px(94000)
-	_, m := runExposure(t, map[int][]*order{0: {limit}}, eur)
-
-	require.NotNil(t, m)
-	assert.Equal(t, 1, m.PendingAcrossGaps)
-
-	late := openLong("EURUSD")
-	late.orderType, late.price, late.stopLoss = limitOrder, px(95000), px(94000)
-	_, m = runExposure(t, map[int][]*order{4: {late}}, gapped(hSeries("EURUSD", 0, 1, 4, 5), holeBetween("EURUSD", 2, 4)))
-	assert.Equal(t, 0, m.PendingAcrossGaps, "decided after the gap was known")
+// An entry still waiting at the end counts when it was decided before the End of a gap
+// after its instrument's last bar (no frame closes it, so the rule never cancelled it).
+func TestExposure_AnEntryStillWaitingBeforeATailGapCounts(t *testing.T) {
+	eur := func() marketdata.Series {
+		return gapped(hSeries("EURUSD", 0, 1), holeBetween("EURUSD", 2, 4)) // a tail gap
+	}
+	gbp := hSeries("GBPUSD", 0, 1, 2, 3, 4, 5)
+	resting := func() *order {
+		o := restingLong("EURUSD")
+		o.price, o.stopLoss = px(95000), px(94000) // never reached
+		return o
+	}
+	for at, want := range map[int]int{0: 1, 2: 1, 3: 0, 4: 0} { // decided at h1, h3, h4, h5
+		_, m := runExposure(t, map[int][]*order{at: {resting()}}, eur(), gbp)
+		require.NotNil(t, m)
+		assert.Equal(t, want, m.PendingAcrossGaps, "decided on the bar at h%d", at)
+		assert.Equal(t, 1, m.TailGaps)
+		assert.Equal(t, 0, m.EntriesCancelled)
+	}
 }
 
 // An unexplained gap the run allowed is exposure like a known hole.
@@ -390,7 +406,7 @@ func TestExposure_ARemoteRunDoesNotClaimTheSignal(t *testing.T) {
 	captureLogs(t)
 	bars := withHole(stopBars([4]int64{110000, 110100, 109900, 110000}, [4]int64{110000, 110100, 109900, 110050},
 		[4]int64{110050, 110200, 110000, 110100}, [4]int64{110000, 110300, 110000, 110200},
-		[4]int64{110200, 110300, 110100, 110250}), 1, 3)
+		[4]int64{110200, 110300, 110100, 110250}), 2, 4)
 	w := startWorker(t, stopScript(map[int][]remotestrat.Order{1: {{Instrument: "EURUSD", Action: "open",
 		Direction: "long", Price: px(110000), StopLoss: px(109000)}}}))
 	res, err := RunSeriesWith(context.Background(), RunOptions{Remote: w.client()}, "r", time.Time{}, bars)
@@ -405,7 +421,7 @@ func TestExposure_ARemoteRunDoesNotClaimTheSignal(t *testing.T) {
 		assert.False(t, x.Signal)
 	}
 	require.Len(t, m.Open, 1)
-	assert.True(t, m.Open[0].Entry, "the engine's own exposure is known for any strategy")
+	assert.True(t, m.Open[0].Holding, "the engine's own exposure is known for any strategy")
 	var out bytes.Buffer
 	require.NoError(t, res.Write(&out))
 	assert.Contains(t, out.String(), "signal unknown")
@@ -445,85 +461,21 @@ func restingLong(instrument string) *order {
 	return o
 }
 
-// An entry waited through a gap when it was decided before the gap's End and the gap's
-// closing bar is at or before the entry bar. EUR has a hole [h2,h4) and no bar until h6, two hours
-// after the gap's End; the GBP bars decide the entries, available at h2 (Start), h3, h4 (End) and h5, h6. Only
-// the first were decided before End: the availability of the closing bar (h7) is when the
-// gap becomes known, not the end of the missing interval.
-func TestExposure_AnEntryWaitedWhenDecidedBeforeTheGapsEnd(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		gap  marketdata.Gap
-		eur  []int
-	}{
-		{"interior", holeBetween("EURUSD", 2, 4), []int{0, 1, 6, 7}},
-		{"head", holeBetween("EURUSD", 0, 4), []int{6, 7}},
-	} {
-		for _, d := range []struct {
-			decidedOn int // the GBP bar; the decision is when it is available, an hour later
-			waited    bool
-		}{{1, true}, {2, true}, {3, false}, {4, false}, {5, false}} {
-			t.Run(fmt.Sprintf("%s decided at h%d", tc.name, d.decidedOn+1), func(t *testing.T) {
-				eur := gapped(hSeries("EURUSD", tc.eur...), tc.gap)
-				gbp := hSeries("GBPUSD", 0, 1, 2, 3, 4, 5, 6, 7, 8, 9)
-				_, m := runExposure(t, map[int][]*order{d.decidedOn: {restingLong("EURUSD")}}, eur, gbp)
-
-				require.NotNil(t, m)
-				if d.waited {
-					require.Len(t, m.Open, 1, "the entry waited through the hole")
-					assert.True(t, m.Open[0].Entry)
-					assert.Equal(t, tc.gap.Bars, m.Open[0].MissingBars)
-				} else {
-					assert.Empty(t, m.Open, "decided at or after the gap's End: nothing waited")
-				}
-			})
-		}
-	}
-}
-
-// An entry still waiting at the end counts when it was decided before the End of a gap of
-// its instrument, a gap after its instrument's last bar included, and not otherwise.
-func TestExposure_AnEntryStillWaitingCountsWhenDecidedBeforeAGapsEnd(t *testing.T) {
-	eur := func() marketdata.Series {
-		return gapped(hSeries("EURUSD", 0, 1), holeBetween("EURUSD", 2, 4)) // a tail gap
-	}
-	gbp := hSeries("GBPUSD", 0, 1, 2, 3, 4, 5)
-	resting := func(at int) *order {
-		o := restingLong("EURUSD")
-		o.price, o.stopLoss = px(95000), px(94000) // never reached
-		return o
-	}
-	for at, want := range map[int]int{0: 1, 2: 1, 3: 0, 4: 0} { // decided at h1, h3, h4, h5
-		_, m := runExposure(t, map[int][]*order{at: {resting(at)}}, eur(), gbp)
-		require.NotNil(t, m)
-		assert.Equal(t, want, m.PendingAcrossGaps, "decided on the bar at h%d", at)
-		assert.Equal(t, 1, m.TailGaps)
-		assert.Equal(t, 1, m.Gaps)
-	}
-	// A gap closed by a live bar, with the order decided at or after its End: not waiting.
-	closed := gapped(hSeries("EURUSD", 0, 1, 6, 7), holeBetween("EURUSD", 2, 4))
-	_, m := runExposure(t, map[int][]*order{1: {resting(1)}}, closed, hSeries("GBPUSD", 0, 1, 2, 3, 4, 5, 6, 7))
-	assert.Equal(t, 1, m.PendingAcrossGaps)
-	_, m = runExposure(t, map[int][]*order{3: {resting(3)}}, closed, hSeries("GBPUSD", 0, 1, 2, 3, 4, 5, 6, 7))
-	assert.Equal(t, 0, m.PendingAcrossGaps)
-}
-
-// An opposite-side reversal sent as a group: the close and the new entry both fill on the
-// bar that closes the gap. The old trade has exit and holding, the new position has entry.
-func TestExposure_AnOppositeSideReversalOnTheClosingBar(t *testing.T) {
+// A reversal sent as a group across a gap: the close goes ahead and fills on the closing
+// bar (exit and holding on the old trade), the opposite open, decided before the gap's End,
+// is cancelled (#849): no new position.
+func TestExposure_AnOppositeSideReversalAcrossAGapCancelsTheOpen(t *testing.T) {
 	eur := gapped(hSeries("EURUSD", 0, 1, 2, 5, 6), holeBetween("EURUSD", 3, 5))
-	_, m := runExposure(t, map[int][]*order{0: {openLong("EURUSD")}, 2: {closeIt("EURUSD"), openShort("EURUSD")}}, eur)
+	tr, m := runExposure(t, map[int][]*order{0: {openLong("EURUSD")}, 2: {closeIt("EURUSD"), openShort("EURUSD")}}, eur)
 
 	require.NotNil(t, m)
 	require.Len(t, m.Trades, 1)
 	assert.Equal(t, "long", m.Trades[0].Direction)
 	assert.True(t, m.Trades[0].Exit)
 	assert.True(t, m.Trades[0].Holding)
-	assert.False(t, m.Trades[0].Entry)
-	require.Len(t, m.Open, 1)
-	assert.Equal(t, "short", m.Open[0].Direction)
-	assert.True(t, m.Open[0].Entry, "decided before the gap's End, filled on the closing bar")
-	assert.False(t, m.Open[0].Holding)
+	assert.Empty(t, m.Open)
+	assert.Equal(t, 1, m.EntriesCancelled)
+	assert.Empty(t, tr.account.positions)
 }
 
 // The report's text for one gap, for several, and for a run without exposure or a strategy
@@ -542,11 +494,12 @@ func TestExposure_TextForOneAndManyGaps(t *testing.T) {
 		write(one, 3))
 
 	many := &MissingObservations{Gaps: 5, MissingBars: 9, WarmupGaps: 1, TailGaps: 2, TradesAffected: 2, OpenAffected: 1,
-		PendingAcrossGaps: 3, SignalKnown: true, DrawdownUnobserved: true,
+		Rule: GapRule, EntriesCancelled: 2, PendingAcrossGaps: 3, SignalKnown: true, DrawdownUnobserved: true,
 		Trades:           []TradeExposure{{Entry: true, Holding: true, Exit: true}, {Holding: true, Signal: true}},
 		RealizedAffected: usd(-5), RealizedUnaffected: usd(7)}
 	assert.Equal(t, "  missing: gaps: 5; missing bars: 9; closed in the warm-up: 1; after the last bar: 2\n"+
 		"  trades with known exposure: 2 of 14 (entry 1, holding 2, exit 1 (on the first bar after the gap), signal 1)\n"+
+		"  entries cancelled across gaps (rule entries-not-across-gaps-v1): 2\n"+
 		"  open positions with known exposure: 1; entries still waiting that waited through a gap: 3\n"+
 		"  realized (observed, each amount floored to cents on its own): with known exposure -$5.00; no known exposure $7.00\n"+
 		"  max drawdown uses recorded account values; positions may be valued at their last observed close, and losses during missing bars are unknown\n",

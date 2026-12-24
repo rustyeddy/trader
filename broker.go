@@ -21,6 +21,9 @@ type broker struct {
 	orders   map[string][]*order // submitted orders awaiting execution, by instrument, for every account
 	seq      int                 // last order id issued
 
+	// gapCancelled is how many entries the gap rule has cancelled (cancelAcrossGaps).
+	gapCancelled int
+
 	// margin and closeout decide when and what to liquidate. Nil means
 	// defaultMarginPolicy and closeWorstLoser.
 	margin   marginPolicy
@@ -477,6 +480,7 @@ func (br *broker) onFrame(ctx context.Context, f frame) error {
 			errFrameOverlap, f.availableAt.Format(time.RFC3339), f.bars[0].Time.Format(time.RFC3339), br.clock.Format(time.RFC3339))
 	}
 	br.clock = f.availableAt
+	br.cancelAcrossGaps(f)
 	atOpen := make([]marketdata.Bar, len(f.bars))
 	for i, b := range f.bars {
 		br.expire(b)
@@ -580,6 +584,34 @@ func checkFrame(f frame) error {
 		}
 	}
 	return nil
+}
+
+// GapRule names the rule that cancels an entry waiting across missing observations. It
+// is recorded in the summary of a run that has a gap (MissingObservations.Rule).
+const GapRule = "entries-not-across-gaps-v1"
+
+// cancelAcrossGaps applies the rule for the gaps the frame's bars close (#849): a pending
+// open of the gap's instrument, of any type, is cancelled, with a reason that names the
+// gap, when it was decided before the gap's End. An open decided at or after End is kept,
+// and so is one with no decision time (it was not made by the trader). The gaps are
+// the engine's record, frame.gaps, in the order they closed; each open is cancelled once,
+// by the first gap that qualifies. It runs in the frame that delivers the first bar after
+// the gap, once the frame has been checked and before anything expires or fills, so
+// nothing can fill across a gap. Closes, and the protective stops and targets a filled
+// open places, are never cancelled: only an open is. A gap attached to a bar cancels
+// nothing by itself: a gap that ended days before an instrument's first bar leaves an
+// order decided after it alone.
+//
+// An order is decided when the trader stamped it: decidedAt is the availability of the
+// frame whose bars the strategy saw when it sent the order.
+func (br *broker) cancelAcrossGaps(f frame) {
+	for _, g := range f.gaps {
+		reason := fmt.Sprintf("across a %s gap: %d bars missing from %s to %s", g.Kind, g.Bars,
+			g.Start.UTC().Format(time.RFC3339), g.End.UTC().Format(time.RFC3339))
+		br.gapCancelled += br.cancelWhere(f.bars[0].Time, reason, func(o *order) bool {
+			return o.action == open && o.instrument == g.Instrument && !o.decidedAt.IsZero() && o.decidedAt.Before(g.End)
+		})
+	}
 }
 
 // expire cancels the orders waiting on b's instrument whose expiry has been

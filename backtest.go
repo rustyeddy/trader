@@ -14,9 +14,6 @@ import (
 )
 
 type backtest struct {
-	// tap, when not nil, sees each frame as the trader is given it, gaps included. It
-	// is for tests.
-	tap func(frame)
 }
 
 // run replays bars through the trader one bar at a time: each bar is a group of
@@ -99,9 +96,6 @@ func (bt *backtest) runSeriesFrom(ctx context.Context, tr *trader, tradeFrom tim
 				continue
 			}
 			f.bars = live
-		}
-		if bt.tap != nil {
-			bt.tap(f)
 		}
 		if err := tr.onFrame(ctx, f); err != nil {
 			return err

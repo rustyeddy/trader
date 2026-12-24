@@ -2,6 +2,7 @@ package trader
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -811,4 +812,133 @@ func TestEmax_AFlipsOpenIsMarkedFromTheCrossoverOrTheOrder(t *testing.T) {
 		_, o = openAfter(orders, -1)
 		assert.True(t, o.gapSignal)
 	})
+}
+
+// twoFlips is flipCloses and then a rise that makes EMAX flip back to long.
+func twoFlips() []int64 {
+	c := flipCloses()
+	last := c[len(c)-1]
+	for i := int64(1); i <= 14; i++ {
+		c = append(c, last+i*700)
+	}
+	return c
+}
+
+// driveTold feeds the closes to EMAX one bar at a time, telling it of a gap before the bars
+// whose index is in told (through onGaps, as the replay does) and that the broker stopped
+// its position out before the bar at stopAt (when positive). It returns the orders by bar.
+func driveTold(t *testing.T, told map[int]bool, stopAt int) map[int]*order {
+	t.Helper()
+	e := &emax{short: 2, long: 4, stopPct: rateOnePercent, tick: px(1)}
+	require.NoError(t, e.init())
+	out := map[int]*order{}
+	prev := int64(100000)
+	for i, c := range twoFlips() {
+		if told[i] {
+			e.onGaps([]marketdata.Gap{{Instrument: "EURUSD", Kind: marketdata.GapKnownHole}})
+		}
+		if i == stopAt {
+			e.feedback([]feedbackEvent{{order: &order{action: close, reason: reasonStopLoss}, orderEvent: orderEvent{state: stateFilled}}})
+		}
+		if o := e.onBar(context.Background(), hbar("EURUSD", hour(i), prev, c)); o != nil {
+			out[i] = o
+		}
+		prev = c
+	}
+	return out
+}
+
+// ordersOf is the orders as "bar action direction", in bar order.
+func ordersOf(orders map[int]*order) []string {
+	var out []string
+	for i := range 80 {
+		if o := orders[i]; o != nil {
+			out = append(out, fmt.Sprintf("%d %s %s", i, o.action, o.direction))
+		}
+	}
+	return out
+}
+
+// A gap that falls between a flip's crossover and its opposite open uses the signal up: the
+// close went out, no open follows after the gap, and EMAX enters again at its next crossover.
+// A flip with no gap, a gap on the crossover bar and a gap earlier behave as before.
+func TestEmax_AGapBetweenTheCrossoverAndTheOppositeOpenDropsTheOpen(t *testing.T) {
+	plain := driveTold(t, nil, 0)
+	var flip, back int
+	for k := range 80 {
+		o := plain[k]
+		if o == nil {
+			continue
+		}
+		if o.action == close && flip == 0 {
+			flip = k
+		} else if o.action == close {
+			back = k
+		}
+	}
+	require.NotZero(t, flip)
+	require.Greater(t, back, flip, "a second flip")
+	base := ordersOf(plain)
+	require.Contains(t, base, fmt.Sprintf("%d open short", flip+1))
+	require.Contains(t, base, fmt.Sprintf("%d open long", back+1))
+
+	t.Run("a gap before the bar the open would go on", func(t *testing.T) {
+		got := ordersOf(driveTold(t, map[int]bool{flip + 1: true}, 0))
+
+		assert.Contains(t, got, fmt.Sprintf("%d close none", flip), "the close of the flip is not affected")
+		assert.NotContains(t, got, fmt.Sprintf("%d open short", flip+1), "no open after the gap")
+		assert.Contains(t, got, fmt.Sprintf("%d open long", back+1), "the next crossover enters again")
+		assert.NotContains(t, got, fmt.Sprintf("%d open short", flip+2), "and the signal is not sent late")
+	})
+	t.Run("after a broker stop", func(t *testing.T) {
+		stopped := ordersOf(driveTold(t, map[int]bool{flip + 1: true}, flip))
+		assert.NotContains(t, stopped, fmt.Sprintf("%d open short", flip+1))
+		assert.Contains(t, stopped, fmt.Sprintf("%d open long", back+1), "waits for its next crossover")
+		assert.NotContains(t, stopped, fmt.Sprintf("%d close none", flip), "nothing to close")
+
+		// Without the gap the open follows the stop's crossover as before.
+		after := ordersOf(driveTold(t, nil, flip))
+		assert.Contains(t, after, fmt.Sprintf("%d open short", flip+1))
+	})
+	t.Run("a gap on the crossover bar changes nothing", func(t *testing.T) {
+		assert.Equal(t, base, ordersOf(driveTold(t, map[int]bool{flip: true}, 0)), "told before the crossover, when nothing is pending")
+	})
+	t.Run("a gap that does not lie between the crossover and the open changes nothing", func(t *testing.T) {
+		// A gap well before the crossover, or between flips, changes no order.
+		assert.Equal(t, base, ordersOf(driveTold(t, map[int]bool{flip - 3: true}, 0)))
+		assert.Equal(t, base, ordersOf(driveTold(t, map[int]bool{flip + 4: true}, 0)))
+	})
+	t.Run("no gap told is the plain run", func(t *testing.T) {
+		assert.Equal(t, base, ordersOf(driveTold(t, map[int]bool{}, 0)))
+	})
+}
+
+// End to end: the same flip with a known hole right after the crossover closes the long and
+// never opens the short; the plain run trades both.
+func TestEmax_AFlipAcrossAHoleClosesTheOldPositionAndSendsNoOpposite(t *testing.T) {
+	captureLogs(t)
+	series := wave("EURUSD", 1, twoFlips()...)
+	plain, err := RunSeries(context.Background(), "x", time.Time{}, series)
+	require.NoError(t, err)
+	var flip int
+	told := driveTold(t, nil, 0)
+	for k := range 80 {
+		if o := told[k]; o != nil && o.action == close {
+			flip = k
+			break
+		}
+	}
+	require.NotZero(t, flip)
+
+	got, err := RunSeries(context.Background(), "x", time.Time{}, withHole(series, flip+1, flip+3))
+	require.NoError(t, err)
+
+	ps, gs := plain.Summary(), got.Summary()
+	assert.Equal(t, 2, ps.Trades, "the long and the short close")
+	assert.Equal(t, 1, gs.Trades, "only the long closed")
+	require.Len(t, gs.Open, 1)
+	assert.Equal(t, "long", gs.Open[0].Direction, "the next crossover entered again")
+	require.NotNil(t, gs.Missing)
+	assert.Equal(t, GapRule, gs.Missing.Rule)
+	assert.Equal(t, 0, gs.Missing.EntriesCancelled, "EMAX never sent the open, so the engine cancelled nothing")
 }

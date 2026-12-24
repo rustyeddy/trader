@@ -53,6 +53,13 @@ type MissingObservations struct {
 	WarmupGaps  int `json:"warmup_gaps"`
 	TailGaps    int `json:"tail_gaps"`
 
+	// Rule names the rule applied to entries waiting across these gaps (GapRule), and
+	// EntriesCancelled is how many entries it cancelled in the run. A run that lists a
+	// gap always has the rule applied; one with no gap has no MissingObservations and
+	// the rule had nothing to do.
+	Rule             string `json:"rule"`
+	EntriesCancelled int    `json:"entries_cancelled"`
+
 	// TradesAffected and OpenAffected are how many closed trades and open positions
 	// have a flag set. Trades and Open list them, and a copy that was cut short (the
 	// strategy protocol's result message) has fewer rows than these counts.
@@ -60,9 +67,11 @@ type MissingObservations struct {
 	OpenAffected   int `json:"open_affected"`
 
 	// PendingAcrossGaps is how many entry orders were still waiting at the end that
-	// were decided before the End of a gap of their instrument, a tail gap included:
-	// they waited through it. Orders cancelled or rejected while they waited are not
-	// counted.
+	// were decided before the End of a gap of their instrument. Under the gap rule
+	// (GapRule) a gap closed by a bar cancels such an entry in the frame of that bar, so
+	// only a gap after the instrument's last bar, which no frame closes, can leave one
+	// waiting. Orders cancelled or rejected while they waited are not counted here;
+	// EntriesCancelled counts the ones the rule cancelled.
 	PendingAcrossGaps int `json:"pending_across_gaps"`
 
 	// SignalKnown says whether the strategy reports that its signal spanned a gap (the
@@ -91,7 +100,9 @@ type MissingObservations struct {
 // traded.
 //
 //   - Entry: the open was decided before the gap's End (the order waited through it)
-//     and the closing bar is at or before the entry bar.
+//     and the closing bar is at or before the entry bar. The gap rule (GapRule) cancels
+//     such an entry in the frame that closes the gap, so a run under the rule has no
+//     Entry flag; it stays as a check that no entry crossed a gap.
 //   - Holding: the closing bar is after the entry bar and at or before the exit bar:
 //     the position was open across the gap.
 //   - Exit: the closing bar is the exit bar and after the entry bar: the trade closed
@@ -194,7 +205,8 @@ func (tr *trader) missing() (*MissingObservations, error) {
 		tails[g.Instrument] = append(tails[g.Instrument], g)
 	}
 	m := &MissingObservations{Gaps: tr.counts.gaps, MissingBars: tr.counts.bars,
-		WarmupGaps: tr.counts.warmup, TailGaps: len(tr.tail)}
+		WarmupGaps: tr.counts.warmup, TailGaps: len(tr.tail),
+		Rule: GapRule, EntriesCancelled: tr.broker.gapCancelled}
 	_, m.SignalKnown = tr.strategy.(*emaxEach)
 
 	opens := make(map[string]*order) // the filled opens, by id
@@ -303,6 +315,9 @@ func (m *MissingObservations) write(b *strings.Builder, trades int) error {
 		fmt.Fprintf(b, "  trades with known exposure: none of %d\n", trades)
 	} else {
 		fmt.Fprintf(b, "  trades with known exposure: %d of %d (%s)\n", m.TradesAffected, trades, strings.Join(parts, ", "))
+	}
+	if m.EntriesCancelled > 0 {
+		fmt.Fprintf(b, "  entries cancelled across gaps (rule %s): %d\n", m.Rule, m.EntriesCancelled)
 	}
 	var rest []string
 	if m.OpenAffected > 0 {

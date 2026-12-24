@@ -1169,18 +1169,18 @@ func withHole(s marketdata.Series, from, to int) marketdata.Series {
 	return out
 }
 
-// Telling EMAX of a gap changes no order, fill, trade or journal: a run over a series
-// with a known hole is byte for byte the run over the same bars with no gap listed, but
-// for the report of what was not observed (the summary's "missing" and its text lines).
-// The warm-up variant puts the hole before the range, where nothing is reported.
-func TestRunSeriesWith_TellingEMAXOfAGapChangesNothingItWrites(t *testing.T) {
+// A gap in the warm-up, or across its boundary, changes no order, fill, trade or journal:
+// the run is byte for byte the run over the same bars with no gap listed, but for the
+// report of what was not observed (the summary's "missing" and its text lines). Every
+// order is decided after such a gap. A gap inside the range can cancel an entry (#849) and
+// is tested where the rule is.
+func TestRunSeriesWith_AGapBeforeTheTradedRangeChangesNothingItWrites(t *testing.T) {
 	captureLogs(t)
 	for _, tc := range []struct {
 		name     string
 		from, to int
 		tradeAt  time.Time
 	}{
-		{"inside the range", 5, 8, time.Time{}},
 		{"inside the warm-up", 2, 4, hour(6)},
 		{"across the boundary", 4, 8, hour(6)},
 	} {

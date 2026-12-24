@@ -1696,6 +1696,8 @@ func TestRunBacktest_TheResultReportsMissingObservationsOnlyForARunWithGaps(t *t
 	assert.Equal(t, float64(len(res.Warnings)), missing["gaps"], "as many as the run's gap warnings")
 	assert.Equal(t, float64(24), missing["missing_bars"])
 	assert.Equal(t, true, missing["signal_known"])
+	assert.Equal(t, trader.GapRule, missing["rule"], "the record names the rule applied to entries across gaps")
+	assert.Contains(t, missing, "entries_cancelled")
 
 	// A hole in the warm-up is a warning, and is in the report as the warm-up's.
 	storetest.Root(t)
