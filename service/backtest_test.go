@@ -2054,6 +2054,11 @@ func TestRunBacktest_AClientThatAskedIsToldOfTheHoleAndNeverOfAClosure(t *testin
 			require.NoError(t, got.runErr)
 			require.NoError(t, got.clientErr)
 			assert.Equal(t, []RunWarning{spyHole}, got.run.Warnings, "the run has the hole either way")
+			wantRec := map[string]any{"name": "remote", "transport": "tcp", "addr": got.client}
+			if tt.asks {
+				wantRec["gaps"] = true
+			}
+			assert.Equal(t, wantRec, readRunDir(t, got.run.Dir).rec["strategy"], "run.json says whether the client asked")
 			if !tt.asks {
 				assert.Empty(t, told)
 				return
@@ -2063,4 +2068,28 @@ func TestRunBacktest_AClientThatAskedIsToldOfTheHoleAndNeverOfAClosure(t *testin
 			assert.Equal(t, []bool{tt.warmup}, inWarmup)
 		})
 	}
+}
+
+// The warm-up is loaded with missing data allowed, so a client of a strict run can be
+// told of an unexplained gap there, though one in the range fails the run.
+func TestRunBacktest_AClientIsToldOfAnUnexplainedGapInTheWarmup(t *testing.T) {
+	storetest.Root(t)
+	holes2007(t) // GBPUSD lacks hours 0 and 1 of the 9th
+	req := BacktestRequest{Instruments: []string{"GBPUSD"}, Interval: "h1",
+		From: utc(2007, 1, 9, 3), To: utc(2007, 1, 10, 0), ResultsRoot: t.TempDir()}
+	var told []strategy.Gap
+	idle := func([]marketdata.Bar, []strategy.Event) ([]strategy.Order, error) { return nil, nil }
+	ask := strategy.WithGaps(func(gaps []strategy.Gap) { told = append(told, gaps...) })
+
+	got := runForClient(t, req, idle, nil, ask)
+
+	require.NoError(t, got.runErr)
+	require.NoError(t, got.clientErr)
+	assert.Equal(t, []strategy.Gap{{Instrument: "GBPUSD", Kind: "unexplained", Start: utc(2007, 1, 9, 0), End: utc(2007, 1, 9, 2), Bars: 2}}, told)
+
+	told = nil
+	req.From = utc(2007, 1, 8, 0)
+	got = runForClient(t, req, idle, nil, ask)
+	require.ErrorIs(t, got.runErr, ErrNotLoadable)
+	assert.Empty(t, told)
 }

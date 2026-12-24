@@ -821,7 +821,8 @@ a gap falls between a crossover and that open (rule `entries-not-across-gaps-v1`
 with the run record below). A strategy client is told of the same gaps at the
 same bars if its run request asks with `"gaps": true` (`strategy.WithGaps` in the Go SDK;
 the protocol is in the documentation of package `strategy`), and of its cancelled entries,
-as of any cancelled order, whether it asks or not. The scanner and the ATR study are not
+as of any cancelled order, whether it asks or not. `run.json` records that it asked, as
+`strategy.gaps`. The scanner and the ATR study are not
 told of gaps and place no orders.
 
 *Reading what a run did not observe.* A run whose series list any gap, one in the

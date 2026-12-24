@@ -52,6 +52,10 @@ type Record struct {
 		Name      string `json:"name"`
 		Transport string `json:"transport"`
 		Addr      string `json:"addr,omitempty"` // the worker's address, for a tcp strategy
+		// Gaps is whether a strategy client asked to be told of known missing
+		// observations, which can change what it trades. Absent when it did not, and
+		// for the built-in strategy, which is always told.
+		Gaps bool `json:"gaps,omitempty"`
 	} `json:"strategy"`
 	Source      string    `json:"source"`
 	Interval    string    `json:"interval"`

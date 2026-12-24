@@ -59,7 +59,7 @@ type BacktestRequest struct {
 	Remote     *remotestrat.Client
 	RemoteAddr string
 	// RemoteGaps says the client asked to be told of known missing observations
-	// (trader.RunOptions.RemoteGaps).
+	// (trader.RunOptions.RemoteGaps). It is recorded in run.json.
 	RemoteGaps bool
 
 	// OnStart, when not nil, is called with the RunID as soon as the run exists
@@ -381,6 +381,7 @@ func RunBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest) (*B
 	rec.Strategy.Name, rec.Strategy.Transport = trader.StrategyEMAX, "in-process"
 	if req.Remote != nil {
 		rec.Strategy.Name, rec.Strategy.Transport, rec.Strategy.Addr = trader.StrategyRemote, "tcp", req.RemoteAddr
+		rec.Strategy.Gaps = req.RemoteGaps
 	}
 	run, err := results.Start(req.ResultsRoot, rec)
 	if err != nil {

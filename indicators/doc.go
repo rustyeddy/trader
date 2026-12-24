@@ -54,7 +54,7 @@
 //
 // In a backtest the replay tells a strategy of gaps if it implements the root
 // package's optional gapAware, and EMAX notes them on its EMAs. A remote strategy is told
-// if it asks (WithGaps in package strategy) and calls NoteGap on its own indicators. One
+// if it asks (WithGaps in package strategy), and can then call NoteGap on its indicators. One
 // in a scanner or a study is not told: it reports no gaps unless its caller calls NoteGap.
 //
 // The package knows nothing of strategies, brokers, accounts or services, and a

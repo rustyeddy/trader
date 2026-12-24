@@ -823,7 +823,8 @@ ignores them can be told of a gap that follows one; the entry rule cancels acros
 before an instrument's first bar, which no strategy is told of, so that =cancelled= event
 comes without its gap; and =kind= is a later classification, not knowable at the time. The
 engine still does not know what the worker computed, so =signal_known= stays false. Whether
-a worker asked is logged by the server and is not in run.json. The field's name, the option
+a worker asked can change what it trades, so run.json records it (=strategy.gaps=, true, and
+absent otherwise; the owner's decision, 2026-12-24). The field's name, the option
 and these choices are the implementation's.
 
 *Formats and the wire.* All changes are additive and optional: =result.missing= in

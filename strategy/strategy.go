@@ -464,9 +464,10 @@ type Event struct {
 type Gap struct {
 	Instrument string `json:"instrument"`
 	// Kind says why the bars are missing: "known_hole" (the provider does not have
-	// them; the gap is on a reviewed list) or "unexplained" (nothing explains them, and
-	// the run allowed that). More kinds may follow. It is a classification made
-	// afterwards, not something that could be known at the time: do not decide a trade
+	// them; the gap is on a reviewed list) or "unexplained" (nothing explains them).
+	// Trader refuses or fails a client's run that has an unexplained gap in its range,
+	// but not one that has it in the warm-up, so a client can be told of one there. More
+	// kinds may follow. It is a classification made afterwards, not something that could be known at the time: do not decide a trade
 	// by it. Start, End and Bars follow from the calendar and the bars already sent.
 	Kind string `json:"kind"`
 	// Start is when the first missing bar would have opened, and End when the bar after
