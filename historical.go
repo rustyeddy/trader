@@ -224,6 +224,10 @@ type RunOptions struct {
 	// indicators from them, and an order in its answer to one is an error. The
 	// connection stays open; whoever accepted it closes it.
 	Remote *remotestrat.Client
+	// RemoteGaps says that Remote asked to be told of known missing observations
+	// (strategy.RunRequest.Gaps). It is then sent each gap that EMAX would be told of,
+	// with the bar that closes it; otherwise it is sent none. It changes nothing else.
+	RemoteGaps bool
 
 	// ResearchOnly accepts a run whose result can only be research-only
 	// (RunEvidence): one on Stooq's dividend-adjusted trade prices (ADR-095).
@@ -330,7 +334,7 @@ func RunSeriesWith(ctx context.Context, opts RunOptions, name string, tradeFrom 
 
 	var strat strategy
 	if opts.Remote != nil {
-		strat = newRemote(StrategyRemote, opts.Remote)
+		strat = newRemote(StrategyRemote, opts.Remote, opts.RemoteGaps)
 	} else {
 		emax := &emaxEach{id: runStrategy, instruments: instruments, short: runShort, long: runLong,
 			stopPct: rateOnePercent, markets: markets}

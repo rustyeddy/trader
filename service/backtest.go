@@ -58,6 +58,9 @@ type BacktestRequest struct {
 	// connection is the caller's to close.
 	Remote     *remotestrat.Client
 	RemoteAddr string
+	// RemoteGaps says the client asked to be told of known missing observations
+	// (trader.RunOptions.RemoteGaps).
+	RemoteGaps bool
 
 	// OnStart, when not nil, is called with the RunID as soon as the run exists
 	// (its directory and journal are made) and before anything is loaded or traded.
@@ -565,7 +568,7 @@ func runBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest, sou
 	}
 	warnings = append(gapWarns, shiftWarns...)
 	logWarnings(warnings)
-	res, err := trader.RunSeriesWith(ctx, trader.RunOptions{Journal: journal, Account: account, Remote: req.Remote,
+	res, err := trader.RunSeriesWith(ctx, trader.RunOptions{Journal: journal, Account: account, Remote: req.Remote, RemoteGaps: req.RemoteGaps,
 		ResearchOnly: req.ResearchOnly}, what, req.From, series...)
 	if err != nil {
 		return nil, data, warnings, fmt.Errorf("backtest %s: %w", what, err)

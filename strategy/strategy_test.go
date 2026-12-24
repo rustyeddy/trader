@@ -85,3 +85,26 @@ func TestMessages_WireShape(t *testing.T) {
 }
 
 func utc(y int, m time.Month) time.Time { return time.Date(y, m, 1, 0, 0, 0, 0, time.UTC) }
+
+// Without the gaps opt-in the bytes are exactly what they were before #850, key order
+// included; with it, one field is added.
+func TestMessages_GapsAreAnAddedFieldOnly(t *testing.T) {
+	req := RunRequest{Instruments: []string{"EURUSD"}, Interval: "h1", From: utc(2024, 1), To: utc(2024, 4)}
+	asks := req
+	asks.Gaps = true
+	for _, tt := range []struct {
+		want string
+		v    any
+	}{
+		{`{"run":{"instruments":["EURUSD"],"interval":"h1","from":"2024-01-01T00:00:00Z","to":"2024-04-01T00:00:00Z"}}`, runMessage{Run: req}},
+		{`{"run":{"instruments":["EURUSD"],"interval":"h1","from":"2024-01-01T00:00:00Z","to":"2024-04-01T00:00:00Z","gaps":true}}`, runMessage{Run: asks}},
+		{`{"bars":[],"events":[]}`, barsMessage{Bars: []marketdata.Bar{}, Events: []Event{}}},
+		{`{"bars":[],"events":[],"warmup":true}`, barsMessage{Bars: []marketdata.Bar{}, Events: []Event{}, Warmup: true}},
+		{`{"bars":[],"events":[],"gaps":[{"instrument":"EURUSD","kind":"known_hole","start":"2024-01-01T00:00:00Z","end":"2024-02-01T00:00:00Z","bars":3}]}`,
+			barsMessage{Bars: []marketdata.Bar{}, Events: []Event{}, Gaps: []Gap{{Instrument: "EURUSD", Kind: "known_hole", Start: utc(2024, 1), End: utc(2024, 2), Bars: 3}}}},
+	} {
+		got, err := json.Marshal(tt.v)
+		require.NoError(t, err)
+		assert.Equal(t, tt.want, string(got))
+	}
+}

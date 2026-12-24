@@ -251,3 +251,48 @@ func TestBarsMessage_WarmupIsOmittedWhenFalse(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(b), `"warmup":true`)
 }
+
+// Gaps noted go with the next message, a warm-up or a group, once, and a message
+// without any has no "gaps" field.
+func TestClient_NoteGaps(t *testing.T) {
+	ctx := context.Background()
+	sent := make(chan string, 4)
+	addr := rawWorker(t, func(c net.Conn) {
+		for {
+			var in json.RawMessage
+			if readMessage(c, &in) != nil {
+				return
+			}
+			sent <- string(in)
+			writeRaw(c, `{"orders":[]}`)
+		}
+	})
+	r, err := dialClient(t, addr)
+	require.NoError(t, err)
+	gap := func(instrument string) Gap {
+		return Gap{Instrument: instrument, Kind: "known_hole", Start: utc(2024, 1), End: utc(2024, 1).Add(2 * time.Hour), Bars: 2}
+	}
+	wire := func(instrument string) string {
+		return `{"instrument":"` + instrument + `","kind":"known_hole","start":"2024-01-01T00:00:00Z","end":"2024-01-01T02:00:00Z","bars":2}`
+	}
+
+	borrowed := []Gap{gap("EURUSD")}
+	r.NoteGaps(borrowed)
+	borrowed[0].Instrument = "CHANGED" // the caller's slice is its own again
+	require.NoError(t, r.Warm(ctx, oneBar))
+	assert.Contains(t, <-sent, `"events":[],"gaps":[`+wire("EURUSD")+`],"warmup":true}`)
+
+	_, err = r.OnBars(ctx, oneBar, nil)
+	require.NoError(t, err)
+	assert.NotContains(t, <-sent, "gaps", "sent once")
+
+	r.NoteGaps([]Gap{gap("EURUSD")})
+	r.NoteGaps([]Gap{gap("GBPUSD")})
+	_, err = r.OnBars(ctx, oneBar, nil)
+	require.NoError(t, err)
+	assert.Contains(t, <-sent, `"events":[],"gaps":[`+wire("EURUSD")+`,`+wire("GBPUSD")+`]}`)
+
+	r.NoteGaps(nil)
+	require.NoError(t, r.Warm(ctx, oneBar))
+	assert.NotContains(t, <-sent, "gaps")
+}

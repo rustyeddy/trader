@@ -340,9 +340,13 @@ account and broker (`replay.go`, `backtest.go`):
   only updates the strategy's own state and orders come from `onBars`. The gaps of a
   warm-up bar are told before `warm`. EMAX calls `NoteGap` on its EMAs and, when a gap
   is told while an opposite open is pending, treats the signal as used and sends no open
-  (`emax.onGaps`). A strategy that does not implement `gapAware`, a remote one included,
-  is not told of the gap (the wire is #850), but its entries are cancelled by the broker
-  like any other, and it sees the cancelled event. The scanner, the ATR study and
+  (`emax.onGaps`). A remote strategy implements `gapAware` too
+  (`remoteStrategy.onGaps`): it has `strategy.Client` send the gaps with the next message,
+  the one with the bars that close them, but only when the worker's run request asked
+  (`RunRequest.Gaps`, carried by `BacktestRequest.RemoteGaps` and
+  `RunOptions.RemoteGaps`). A strategy that is not told, because it does not implement
+  `gapAware` or did not ask, has its entries cancelled by the broker like any other, and
+  sees the cancelled event. The scanner, the ATR study and
   `backtest.run` take bare bars and are not told and have no broker rule to apply.
   `NoteGap` alone changes no value and no trade. The rule does, for a run that crosses a
   gap with an entry waiting or an EMAX flip half done, and any run that lists a gap records

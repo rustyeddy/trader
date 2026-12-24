@@ -684,8 +684,9 @@ type clientRun struct {
 
 // runForClient serves req to a client the way trader serve does: a strategy
 // listener accepts the client's strategy.Run and its handler runs RunBacktest with
-// the session as the strategy. The client trades with onBars and warm.
-func runForClient(t *testing.T, req BacktestRequest, onBars func([]marketdata.Bar, []strategy.Event) ([]strategy.Order, error), warm func([]marketdata.Bar)) clientRun {
+// the session as the strategy. The client trades with onBars and warm; more are further
+// options of its Run.
+func runForClient(t *testing.T, req BacktestRequest, onBars func([]marketdata.Bar, []strategy.Event) ([]strategy.Order, error), warm func([]marketdata.Bar), more ...strategy.Option) clientRun {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -694,9 +695,10 @@ func runForClient(t *testing.T, req BacktestRequest, onBars func([]marketdata.Ba
 	var out clientRun
 	handled := make(chan struct{})
 	go func() {
-		served <- strategy.ServeRuns(ctx, ln, func(ctx context.Context, _ strategy.RunRequest, s *strategy.Session) (strategy.Result, error) {
+		served <- strategy.ServeRuns(ctx, ln, func(ctx context.Context, asked strategy.RunRequest, s *strategy.Session) (strategy.Result, error) {
 			defer close(handled)
 			req.Remote, req.RemoteAddr, req.OnStart = s.Client, s.Remote, s.Accept
+			req.RemoteGaps = asked.Gaps
 			out.client = s.Remote
 			out.run, out.runErr = RunBacktest(ctx, nil, req)
 			if out.run == nil {
@@ -714,7 +716,7 @@ func runForClient(t *testing.T, req BacktestRequest, onBars func([]marketdata.Ba
 	}()
 	out.result, out.clientErr = strategy.Run(context.Background(), ln.Addr().String(),
 		strategy.RunRequest{Instruments: req.Instruments, Interval: req.Interval, From: req.From, To: req.To},
-		onBars, strategy.WithWarmup(warm))
+		onBars, append(more, strategy.WithWarmup(warm))...)
 	select {
 	case <-handled:
 	case <-time.After(10 * time.Second):
@@ -2006,4 +2008,59 @@ func TestRunBacktest_ASpreadShiftIsLoggedOnceAsASpreadShift(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, strings.Count(buf.String(), `msg="spread shift in the range"`))
 	assert.NotContains(t, buf.String(), "missing observations")
+}
+
+// A client that asked is told of the known hole, once, with the bar after it, in the
+// range or in the warm-up; the weekends and the holiday (Washington's Birthday) among
+// the same bars are never sent. One that did not ask is told nothing.
+func TestRunBacktest_AClientThatAskedIsToldOfTheHoleAndNeverOfAClosure(t *testing.T) {
+	storetest.Root(t)
+	spyFebMarch2011(t, "20110217")
+	inRange := spyMarch2011(t)
+	inRange.From = utc(2011, 2, 1, 0)
+	want := []strategy.Gap{{Instrument: "SPY", Kind: "known_hole", Start: spyHole.Start, End: spyHole.End, Bars: 1}}
+
+	for name, tt := range map[string]struct {
+		req    BacktestRequest
+		asks   bool
+		warmup bool
+	}{
+		"in the range":   {req: inRange, asks: true},
+		"in the warm-up": {req: spyMarch2011(t), asks: true, warmup: true},
+		"not asked":      {req: inRange},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var told, waiting []strategy.Gap
+			var closedBy []time.Time // the bar each gap came with
+			var inWarmup []bool
+			sawBars := func(bars []marketdata.Bar, warm bool) {
+				for range waiting {
+					closedBy, inWarmup = append(closedBy, bars[0].Time.UTC()), append(inWarmup, warm)
+				}
+				waiting = nil
+			}
+			var opts []strategy.Option
+			if tt.asks {
+				opts = append(opts, strategy.WithGaps(func(gaps []strategy.Gap) {
+					told, waiting = append(told, gaps...), append(waiting, gaps...)
+				}))
+			}
+
+			got := runForClient(t, tt.req, func(bars []marketdata.Bar, _ []strategy.Event) ([]strategy.Order, error) {
+				sawBars(bars, false)
+				return nil, nil
+			}, func(bars []marketdata.Bar) { sawBars(bars, true) }, opts...)
+
+			require.NoError(t, got.runErr)
+			require.NoError(t, got.clientErr)
+			assert.Equal(t, []RunWarning{spyHole}, got.run.Warnings, "the run has the hole either way")
+			if !tt.asks {
+				assert.Empty(t, told)
+				return
+			}
+			assert.Equal(t, want, told)
+			assert.Equal(t, []time.Time{spyHole.End}, closedBy)
+			assert.Equal(t, []bool{tt.warmup}, inWarmup)
+		})
+	}
 }

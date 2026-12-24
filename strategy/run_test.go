@@ -132,6 +132,7 @@ func TestRun_ProtocolViolationsFromTraderAreErrors(t *testing.T) {
 	for name, body := range map[string]string{
 		"bars with no events list":   `{"bars":[]}`,
 		"a result that carries bars": `{"bars":[],"events":[],"result":{"run_id":"r","status":"completed"}}`,
+		"a result that carries gaps": `{"gaps":[],"result":{"run_id":"run_1","status":"completed"}}`,
 		"a field the protocol lacks": `{"bars":[],"events":[],"extra":1}`,
 		"not json":                   `nope`,
 	} {
@@ -229,4 +230,84 @@ func TestRun_ATraderThatNeverAcceptsIsGivenUpOn(t *testing.T) {
 
 	assert.ErrorContains(t, err, "did not accept the run within 100ms")
 	assert.Less(t, time.Since(start), 2*time.Second)
+}
+
+var oneGap = []Gap{{Instrument: "EURUSD", Kind: "known_hole", Start: utc(2024, 1), End: utc(2024, 1).Add(2 * time.Hour), Bars: 2}}
+
+// WithGaps sets the request's field, and its function gets each message's gaps before
+// the bars of that message reach the warm-up function or onBars.
+func TestRun_WithGapsAsksForThemAndGivesThemBeforeTheBars(t *testing.T) {
+	later := []Gap{{Instrument: "GBPUSD", Kind: "unexplained", Start: utc(2024, 2), End: utc(2024, 3), Bars: 5}}
+	addr, got := fakeTrader(t, func(c net.Conn) {
+		_ = writeMessage(c, startMessage{Accepted: &acceptedRun{RunID: "run_1"}})
+		for _, m := range []barsMessage{
+			{Bars: oneBar, Events: []Event{}, Warmup: true},
+			{Bars: oneBar, Events: []Event{}, Warmup: true, Gaps: oneGap},
+			{Bars: oneBar, Events: []Event{}, Gaps: later},
+			{Bars: oneBar, Events: []Event{}},
+		} {
+			_ = writeMessage(c, m)
+			readReply(t, c)
+		}
+		_ = writeMessage(c, resultMessage{Result: Result{RunID: "run_1", Status: StatusCompleted}})
+	})
+	var log []string
+	var told []Gap
+
+	_, err := Run(context.Background(), addr, goodRequest,
+		func([]marketdata.Bar, []Event) ([]Order, error) { log = append(log, "bars"); return nil, nil },
+		WithWarmup(func([]marketdata.Bar) { log = append(log, "warm") }),
+		WithGaps(func(gaps []Gap) { log = append(log, "gaps"); told = append(told, gaps...) }))
+
+	require.NoError(t, err)
+	assert.True(t, (<-got).Run.Gaps, "the option sets the request's field")
+	assert.Equal(t, []string{"warm", "gaps", "warm", "gaps", "bars", "bars"}, log)
+	assert.Equal(t, append(append([]Gap{}, oneGap...), later...), told)
+}
+
+// Without WithWarmup the warm-up bars are ignored, but the gaps that came with them are
+// still given, as WithGaps says.
+func TestRun_WithGapsAndNoWarmupFunctionIsStillToldOfWarmupGaps(t *testing.T) {
+	addr, _ := fakeTrader(t, func(c net.Conn) {
+		_ = writeMessage(c, startMessage{Accepted: &acceptedRun{RunID: "run_1"}})
+		_ = writeMessage(c, barsMessage{Bars: oneBar, Events: []Event{}, Warmup: true, Gaps: oneGap})
+		readReply(t, c)
+		_ = writeMessage(c, resultMessage{Result: Result{RunID: "run_1", Status: StatusCompleted}})
+	})
+	var told []Gap
+
+	_, err := Run(context.Background(), addr, goodRequest, askForOneOrder, WithGaps(func(gaps []Gap) { told = gaps }))
+
+	require.NoError(t, err)
+	assert.Equal(t, oneGap, told)
+}
+
+// The request's field and the function that receives the gaps cannot disagree.
+func TestRun_GapsWithNothingToReceiveThemIsRefusedBeforeDialing(t *testing.T) {
+	req := goodRequest
+	req.Gaps = true
+	for name, opts := range map[string][]Option{"no option": nil, "a nil function": {WithGaps(nil)}} {
+		_, err := Run(context.Background(), "127.0.0.1:1", req, askForOneOrder, opts...)
+		assert.ErrorContains(t, err, "WithGaps", name)
+	}
+}
+
+func TestRun_ANilGapsFunctionAsksForNothing(t *testing.T) {
+	addr, got := fakeTrader(t, func(c net.Conn) { _ = writeMessage(c, startMessage{Error: "no"}) })
+
+	_, err := Run(context.Background(), addr, goodRequest, askForOneOrder, WithGaps(nil))
+
+	require.Error(t, err)
+	assert.Equal(t, goodRequest, (<-got).Run)
+}
+
+func TestRun_GapsThatWereNotAskedForAreAnError(t *testing.T) {
+	addr, _ := fakeTrader(t, func(c net.Conn) {
+		_ = writeMessage(c, startMessage{Accepted: &acceptedRun{RunID: "run_1"}})
+		_ = writeMessage(c, barsMessage{Bars: oneBar, Events: []Event{}, Gaps: oneGap})
+	})
+
+	_, err := Run(context.Background(), addr, goodRequest, askForOneOrder)
+
+	assert.ErrorContains(t, err, "not asked for")
 }

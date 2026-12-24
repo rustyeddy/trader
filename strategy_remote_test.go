@@ -3,7 +3,11 @@ package trader
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
+	"io"
+	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -566,4 +570,164 @@ func TestRemoteStrategy_AnAmendWithAZeroTrailKeepsTrailing(t *testing.T) {
 			}, stopHistory(lines), "no trail amendment: the trail stayed 0.005")
 		})
 	}
+}
+
+// startGapWorker is a client that asked for gaps and records what it is told, in order,
+// as gapSpy does for an in-process strategy.
+func startGapWorker(t *testing.T) (*testWorker, *gapSpy) {
+	t.Helper()
+	spy := &gapSpy{}
+	w := startSession(t, func(bars []marketdata.Bar, _ []remotestrat.Event) ([]remotestrat.Order, error) {
+		_, err := spy.onBars(context.Background(), bars)
+		return nil, err
+	}, func(bars []marketdata.Bar) {
+		_ = spy.warm(context.Background(), bars)
+	}, remotestrat.WithGaps(func(gaps []remotestrat.Gap) {
+		for _, g := range gaps {
+			spy.onGaps([]marketdata.Gap{{Instrument: g.Instrument, Kind: marketdata.GapKind(g.Kind), Start: g.Start, End: g.End, Bars: g.Bars}})
+		}
+	}))
+	return w, spy
+}
+
+// A worker that asked is told of the same gaps, with the same bars and in the same
+// order, as a built-in strategy: in the warm-up, across its boundary and in the range,
+// several instruments and several gaps at once, and never of one before an instrument's
+// first bar or after its last.
+func TestRemoteStrategy_AWorkerThatAskedSeesTheGapsABuiltInStrategySees(t *testing.T) {
+	unexplained := holeBetween("EURUSD", 3, 5)
+	unexplained.Kind = marketdata.GapUnexplained
+	mixed := marketdata.Series{Source: "test", Instrument: "GBPUSD", Interval: "h1", Bars: []marketdata.Bar{
+		hbar("GBPUSD", hour(2), 100000, 100000), hbar("GBPUSD", hour(4).Add(30*time.Minute), 100000, 100000)}}
+	mixed.Bars[1].AvailableAt = hour(6) // with EURUSD's hour-5 bar
+	mixed.Gaps = []marketdata.Gap{{Instrument: "GBPUSD", Kind: marketdata.GapKnownHole, Start: hour(3), End: hour(4).Add(30 * time.Minute), Bars: 1}}
+
+	for name, tt := range map[string]struct {
+		tradeFrom time.Time
+		series    []marketdata.Series
+		gaps      int
+	}{
+		"in the range": {series: []marketdata.Series{gapped(hSeries("EURUSD", 0, 1, 4, 5), holeBetween("EURUSD", 2, 4))}, gaps: 1},
+		"before the first bar and after the last": {series: []marketdata.Series{gapped(hSeries("EURUSD", 3, 4, 5),
+			holeBetween("EURUSD", 1, 3), holeBetween("EURUSD", 6, 9))}, gaps: 0},
+		"two closing on one later bar": {series: []marketdata.Series{gapped(hSeries("EURUSD", 0, 1, 50),
+			holeBetween("EURUSD", 2, 3), unexplained)}, gaps: 2},
+		"two instruments": {series: []marketdata.Series{
+			gapped(hSeries("EURUSD", 0, 1, 4, 5), holeBetween("EURUSD", 2, 4)),
+			gapped(hSeries("GBPUSD", 0, 3, 4, 5), holeBetween("GBPUSD", 1, 3))}, gaps: 2},
+		"in the warm-up and across its end": {tradeFrom: hour(6), series: []marketdata.Series{gapped(hSeries("EURUSD", 0, 1, 4, 5, 8, 9),
+			holeBetween("EURUSD", 2, 4), holeBetween("EURUSD", 6, 8))}, gaps: 2},
+		"a warm-up and a live bar available together": {tradeFrom: hour(5).Add(-10 * time.Minute), series: []marketdata.Series{
+			gapped(hSeries("EURUSD", 0, 5), holeBetween("EURUSD", 1, 5)), mixed}, gaps: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			captureLogs(t)
+			builtIn := &gapSpy{}
+			runGapSpy(t, tt.tradeFrom, builtIn, tt.series...)
+
+			w, worker := startGapWorker(t)
+			runGapSpy(t, tt.tradeFrom, w.remote("remote"), tt.series...)
+			w.finish()
+
+			require.NoError(t, w.runErr)
+			assert.Equal(t, builtIn.events, worker.events)
+			worker.requireCausal(t)
+			told := 0
+			for _, e := range worker.events {
+				if e.kind == "gap" {
+					told++
+				}
+			}
+			assert.Equal(t, tt.gaps, told)
+		})
+	}
+}
+
+// rawMessages runs the series on a hand-written worker that answers every message with
+// no orders, and returns each message's body as it was sent.
+func rawMessages(t *testing.T, gaps bool, tradeFrom time.Time, series marketdata.Series) []string {
+	t.Helper()
+	captureLogs(t)
+	server, worker := net.Pipe()
+	var sent []string
+	done := make(chan struct{})
+	go func() {
+		defer func() { _ = worker.Close(); done <- struct{}{} }()
+		for {
+			var size [4]byte
+			if _, err := io.ReadFull(worker, size[:]); err != nil {
+				return
+			}
+			body := make([]byte, binary.BigEndian.Uint32(size[:]))
+			if _, err := io.ReadFull(worker, body); err != nil {
+				return
+			}
+			sent = append(sent, string(body))
+			answer := `{"orders":[]}`
+			if _, err := worker.Write(append(binary.BigEndian.AppendUint32(nil, uint32(len(answer))), answer...)); err != nil {
+				return
+			}
+		}
+	}()
+	_, err := RunSeriesWith(context.Background(), RunOptions{Remote: remotestrat.NewClient(server), RemoteGaps: gaps}, "raw", tradeFrom, series)
+	_ = server.Close()
+	<-done
+	require.NoError(t, err)
+	return sent
+}
+
+// A worker that did not ask is sent the same bytes whether or not the run has gaps. One
+// that did is sent those bytes too, but for the gaps added to the messages whose bars
+// close them.
+func TestRemoteStrategy_WithoutTheOptInTheBytesAreAsTheyWere(t *testing.T) {
+	bars := hSeries("EURUSD", 0, 1, 4, 5, 8, 9)
+	bars.Source = "oanda"
+	holes := gapped(bars, holeBetween("EURUSD", 2, 4), holeBetween("EURUSD", 6, 8))
+
+	plain := rawMessages(t, false, hour(5), bars)
+	require.Len(t, plain, 6)
+	assert.Equal(t, plain, rawMessages(t, false, hour(5), holes))
+	assert.Equal(t, plain, rawMessages(t, true, hour(5), bars), "asked, but there is nothing to tell")
+
+	asked := rawMessages(t, true, hour(5), holes)
+	require.Len(t, asked, 6)
+	for i := range asked {
+		if i == 2 || i == 4 { // the bars at hours 4 (warm-up) and 8
+			assert.Equal(t, 1, strings.Count(asked[i], `"gaps":[{"instrument":"EURUSD","kind":"known_hole",`), i)
+			continue
+		}
+		assert.Equal(t, plain[i], asked[i], i)
+	}
+}
+
+// The entry rule's cancellation and the gap it names come in one message to a worker
+// that asked.
+func TestRemoteStrategy_TheCancelledEntryAndItsGapComeTogether(t *testing.T) {
+	captureLogs(t)
+	bars := withHole(stopBars([4]int64{110000, 110100, 109900, 110000}, [4]int64{110000, 110100, 109900, 110050},
+		[4]int64{110050, 110200, 110000, 110100}, [4]int64{110100, 110300, 110000, 110200}), 1, 3)
+	group := 0
+	var gapsAt, cancelledAt []int
+	w := startSession(t, func(_ []marketdata.Bar, events []remotestrat.Event) ([]remotestrat.Order, error) {
+		group++
+		for _, e := range events {
+			if e.Kind == remotestrat.Cancelled {
+				cancelledAt = append(cancelledAt, group)
+				assert.Contains(t, e.Reason, "known_hole gap")
+			}
+		}
+		if group > 1 {
+			return nil, nil
+		}
+		return []remotestrat.Order{{Instrument: "EURUSD", Action: "open", Direction: "long", Price: px(110000), StopLoss: px(109000), Ref: "entry"}}, nil
+	}, nil, remotestrat.WithGaps(func([]remotestrat.Gap) { gapsAt = append(gapsAt, group+1) }))
+	client := w.client()
+
+	_, err := RunSeriesWith(context.Background(), RunOptions{Remote: client, RemoteGaps: w.wantsGaps}, "cancel", time.Time{}, bars)
+	w.finish()
+
+	require.NoError(t, err)
+	require.NoError(t, w.runErr)
+	assert.Equal(t, []int{2}, gapsAt)
+	assert.Equal(t, []int{2}, cancelledAt)
 }

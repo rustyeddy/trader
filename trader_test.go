@@ -251,6 +251,9 @@ type testWorker struct {
 	// or group, as "warm" or "group", to show which came first.
 	warmups [][]marketdata.Bar
 	log     []string
+	// wantsGaps is whether the run request the listener got asked for gaps; read it once
+	// client has returned.
+	wantsGaps bool
 
 	sessions chan *remotestrat.Client
 	release  chan struct{}
@@ -266,8 +269,8 @@ var testRun = remotestrat.RunRequest{
 }
 
 // startSession connects a client with the given strategy functions to a strategy
-// listener; warm may be nil.
-func startSession(t *testing.T, onBars func(bars []marketdata.Bar, events []remotestrat.Event) ([]remotestrat.Order, error), warm func([]marketdata.Bar)) *testWorker {
+// listener; warm may be nil. more are further options of the client's Run.
+func startSession(t *testing.T, onBars func(bars []marketdata.Bar, events []remotestrat.Event) ([]remotestrat.Order, error), warm func([]marketdata.Bar), more ...remotestrat.Option) *testWorker {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -275,10 +278,11 @@ func startSession(t *testing.T, onBars func(bars []marketdata.Bar, events []remo
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan error, 1)
 	go func() {
-		served <- remotestrat.ServeRuns(ctx, ln, func(_ context.Context, _ remotestrat.RunRequest, s *remotestrat.Session) (remotestrat.Result, error) {
+		served <- remotestrat.ServeRuns(ctx, ln, func(_ context.Context, req remotestrat.RunRequest, s *remotestrat.Session) (remotestrat.Result, error) {
 			if err := s.Accept("run_test"); err != nil {
 				return remotestrat.Result{}, err
 			}
+			w.wantsGaps = req.Gaps
 			w.sessions <- s.Client
 			<-w.release // the test is running the engine on the session
 			return remotestrat.Result{RunID: "run_test", Status: remotestrat.StatusCompleted}, nil
@@ -298,7 +302,7 @@ func startSession(t *testing.T, onBars func(bars []marketdata.Bar, events []remo
 	w.done.Add(1)
 	go func() {
 		defer w.done.Done()
-		w.result, w.runErr = remotestrat.Run(context.Background(), ln.Addr().String(), testRun, onBars, remotestrat.WithWarmup(warm))
+		w.result, w.runErr = remotestrat.Run(context.Background(), ln.Addr().String(), testRun, onBars, append(more, remotestrat.WithWarmup(warm))...)
 	}()
 	return w
 }
@@ -333,7 +337,7 @@ func (w *testWorker) client() *remotestrat.Client {
 
 // remote is the session as the engine's strategy.
 func (w *testWorker) remote(id string) *remoteStrategy {
-	return newRemote(id, w.client())
+	return newRemote(id, w.client(), w.wantsGaps)
 }
 
 // finish ends the session as Trader does when its run is over (the result is sent

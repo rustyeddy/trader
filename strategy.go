@@ -44,9 +44,10 @@ type warmer interface {
 // none before the first bar of an instrument it was given (the engine keeps those, for
 // its own rules), and none after the last.
 // During the warm-up the gaps of the warm-up bars are told before those bars are given
-// to warm. A strategy that does not implement it, a remote one included, is not told;
-// the engine's own record of the gaps does not depend on it, and its entries
-// are cancelled across a gap by the broker (GapRule) all the same.
+// to warm. A strategy that does not implement it is not told; the engine's own record
+// of the gaps does not depend on it, and its entries are cancelled across a gap by the
+// broker (GapRule) all the same. A remote strategy implements it and passes the gaps to
+// its worker, if the worker asked for them.
 //
 // The gaps are borrowed: read-only, and valid only for the call. onGaps only updates
 // the strategy's own state (as EMAX notes the gap on its indicators). It returns no

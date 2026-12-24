@@ -122,6 +122,7 @@ func refuse(conn net.Conn, why string) {
 // options are what Run and its options set.
 type options struct {
 	warm         func(bars []marketdata.Bar)
+	gaps         func(gaps []Gap)
 	queueTimeout time.Duration
 }
 
@@ -133,6 +134,25 @@ type Option func(*options)
 // nothing to return. Without it those bars are acknowledged and ignored.
 func WithWarmup(warm func(bars []marketdata.Bar)) Option {
 	return func(o *options) { o.warm = warm }
+}
+
+// WithGaps asks Trader to tell the strategy of known missing observations, and gives
+// them to note: it sets the request's Gaps. note is called with the gaps that a group of
+// bars closes, just before that group goes to the warm-up function or to onBars, so an
+// indicator can be told (NoteGap in package indicators) before the bar after the gap
+// reaches it. It is not called for a group that closes none. A gap may be of any
+// instrument of the run; see Gap for what one says. There is nothing to return: orders
+// come from onBars.
+//
+// Trader sends the warm-up bars to every strategy, so it counts them as given. A
+// strategy without WithWarmup is therefore also told of gaps between warm-up bars it
+// ignored, and of one between the last of them and its first group. Noting a gap on an
+// indicator that has had no sample does nothing.
+//
+// A Trader that predates gaps refuses the run, and Run returns its error. A nil note
+// asks for nothing.
+func WithGaps(note func(gaps []Gap)) Option {
+	return func(o *options) { o.gaps = note }
 }
 
 // WithQueueTimeout bounds how long Run waits for Trader to accept the run. Trader

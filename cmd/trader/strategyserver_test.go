@@ -18,6 +18,7 @@ import (
 	"github.com/rustyeddy/trader/internal/store/storetest"
 	"github.com/rustyeddy/trader/marketdata"
 	"github.com/rustyeddy/trader/num"
+	"github.com/rustyeddy/trader/provider/oanda"
 	"github.com/rustyeddy/trader/service"
 	"github.com/rustyeddy/trader/strategy"
 	"github.com/stretchr/testify/assert"
@@ -589,4 +590,49 @@ func TestWireSummary_AHugeReportFitsTheFrame(t *testing.T) {
 	require.NoError(t, json.Unmarshal(got, &back))
 	assert.Equal(t, in.Missing.Trades[:maxWireRows], back.Trades)
 	assert.Equal(t, 90000, back.TradesAffected)
+}
+
+// The server carries a client's request for gaps to the run: EURUSD's known hole of
+// January 2007 reaches a client that asked, and not one that did not. The two runs are
+// the same run otherwise.
+func TestServe_AClientThatAsksIsToldOfKnownGaps(t *testing.T) {
+	root := storetest.Root(t)
+	putRawMonth(t, "EURUSD", oanda.RawH1, 2007, time.January,
+		evenRec(utc(2007, 1, 8, 21), 130000), evenRec(utc(2007, 1, 8, 22), 130000),
+		evenRec(utc(2007, 1, 9, 21), 130000), evenRec(utc(2007, 1, 9, 22), 130000))
+	_, _, err := runData(t, nil, "data", "build", "--config", writeConfig(t, ""), "--data-root", root, "--instrument", "EURUSD", "--interval", "h1", "--from", "2007-01-01", "--to", "2007-02-01")
+	require.NoError(t, err)
+	results := t.TempDir()
+	_, out, stop := startServerOutput(t, nil, "--config", writeConfig(t, ""), "--data-root", root, "--listen", "127.0.0.1:0", "--results-root", results)
+	addr := strategyAddr(t, out)
+	req := strategy.RunRequest{Instruments: []string{"EURUSD"}, Interval: "h1", From: utc(2007, 1, 8, 0), To: utc(2007, 1, 10, 0)}
+
+	recs := map[bool]map[string]any{}
+	for _, ask := range []bool{false, true} {
+		var log []string
+		var opts []strategy.Option
+		if ask {
+			opts = append(opts, strategy.WithGaps(func(gaps []strategy.Gap) {
+				for _, g := range gaps {
+					log = append(log, "gap "+g.Instrument+" "+g.Kind+" "+g.Start.Format("2T15")+" "+g.End.Format("2T15"))
+				}
+			}))
+		}
+		res, err := strategy.Run(context.Background(), addr, req, func(bars []marketdata.Bar, _ []strategy.Event) ([]strategy.Order, error) {
+			log = append(log, bars[0].Time.UTC().Format("2T15"))
+			return nil, nil
+		}, opts...)
+		require.NoError(t, err)
+		require.Equal(t, strategy.StatusCompleted, res.Status, res.Error)
+		want := []string{"8T21", "8T22", "9T21", "9T22"}
+		if ask {
+			want = []string{"8T21", "8T22", "gap EURUSD known_hole 8T23 9T21", "9T21", "9T22"}
+		}
+		assert.Equal(t, want, log)
+		rec, _ := runRecord(t, results, res.RunID)
+		rec["strategy"] = nil
+		recs[ask] = normalized(rec)
+	}
+	assert.Equal(t, recs[false], recs[true], "being told changes nothing in the record")
+	require.NoError(t, stop())
 }
