@@ -818,8 +818,11 @@ is told only of gaps between bars it is given, not of a hole before a series' fi
 after its last. Being told changes no EMA value, but a gap can change what is traded: an
 entry order decided before the gap's end is cancelled, and EMAX sends no opposite open when
 a gap falls between a crossover and that open (rule `entries-not-across-gaps-v1`, described
-with the run record below). A strategy client is not told of gaps yet (#850), but it is told
-of its cancelled entries, as of any cancelled order. The scanner and the ATR study are not
+with the run record below). A strategy client is told of the same gaps at the
+same bars if its run request asks with `"gaps": true` (`strategy.WithGaps` in the Go SDK;
+the protocol is in the documentation of package `strategy`), and of its cancelled entries,
+as of any cancelled order, whether it asks or not. `run.json` records that it asked, as
+`strategy.gaps`. The scanner and the ATR study are not
 told of gaps and place no orders.
 
 *Reading what a run did not observe.* A run whose series list any gap, one in the
@@ -859,9 +862,9 @@ A strategy client's signal is not known to the engine: its line says `signal unk
 edited; the drawdown line is printed only when a position was open across a gap or into
 one after its last bar (`drawdown_unobserved`).
 
-The scanner, the ATR study and the indicators a strategy client runs itself are not told
-of gaps; they report nothing about them (a strategy client will be able to ask for them,
-#850). The result a strategy client receives lists at most the first 1000 rows of
+The scanner and the ATR study are not told of gaps and report nothing about them. The
+indicators a strategy client runs itself know of a gap only if the client asks for gaps
+and notes them. The result a strategy client receives lists at most the first 1000 rows of
 `trades` and of `open`; `trades_affected` and `open_affected` are the full counts, and
 run.json has every row, and the printed totals use them all.
 

@@ -17,6 +17,7 @@ import (
 type remoteStrategy struct {
 	id     string
 	client *remotestrat.Client
+	gaps   bool // the worker asked to be told of gaps
 
 	// refs is the worker's label for each order it requested, to echo on the
 	// order's events. pending is what the trader has told it since the last
@@ -28,10 +29,12 @@ type remoteStrategy struct {
 var _ strategy = (*remoteStrategy)(nil)
 var _ feedbacker = (*remoteStrategy)(nil)
 var _ warmer = (*remoteStrategy)(nil)
+var _ gapAware = (*remoteStrategy)(nil)
 
 // newRemote adapts a client's accepted connection, which the caller owns and closes.
-func newRemote(id string, client *remotestrat.Client) *remoteStrategy {
-	return &remoteStrategy{id: id, client: client}
+// gaps says the client asked to be told of gaps.
+func newRemote(id string, client *remotestrat.Client, gaps bool) *remoteStrategy {
+	return &remoteStrategy{id: id, client: client, gaps: gaps}
 }
 
 func (r *remoteStrategy) name() string { return r.id }
@@ -47,6 +50,19 @@ func (r *remoteStrategy) feedback(events []feedbackEvent) {
 			delete(r.refs, e.order) // filled, rejected or cancelled: nothing more to say
 		}
 	}
+}
+
+// onGaps has the gaps sent with the bars that close them, the next message to the
+// worker, if the worker asked for gaps. One that did not is sent nothing.
+func (r *remoteStrategy) onGaps(gaps []marketdata.Gap) {
+	if !r.gaps {
+		return
+	}
+	wire := make([]remotestrat.Gap, len(gaps))
+	for i, g := range gaps {
+		wire[i] = remotestrat.Gap{Instrument: g.Instrument, Kind: string(g.Kind), Start: g.Start.UTC(), End: g.End.UTC(), Bars: g.Bars}
+	}
+	r.client.NoteGaps(wire)
 }
 
 // warm sends the bars from before the range to the worker as a warm-up: it

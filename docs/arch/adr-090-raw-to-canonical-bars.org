@@ -602,10 +602,10 @@ and the bars' times; =Kind= is a classification made afterwards from the reviewe
    crossover. The bar that closes the gap can itself be that crossover: it is a new signal,
    and follows the ordinary timing.
 
-   Strategies that do not implement =gapAware=, a remote one included, are not told of the
-   gap, but the engine's rule applies to their entries all the same: a remote strategy
-   sees the cancellation as an ordinary =cancelled= event with its =ref=. Raw gap
-   delivery to a remote worker is #850 and is not built.
+   A strategy that does not implement =gapAware=, or a remote one that did not ask for
+   gaps (#850), is not told of the gap, but the engine's rule applies to its entries all
+   the same: a remote strategy sees the cancellation as an ordinary =cancelled= event with
+   its =ref=.
 2. *Exits.* An exit that falls in a gap waits for the next valid bar and fills at that
    bar's real prices, never at a level assumed to have traded inside the gap. The engine
    already does this (stops, targets and trailing stops are tested only against observed
@@ -648,8 +648,9 @@ and the bars' times; =Kind= is a classification made afterwards from the reviewe
    are one gap; a sample that an update rejects does not close it; the mark does not
    show before the update that closes the gap, since the value was computed before it.
    A type made of others (Wilder ATR, ADX) notes a gap once. In a backtest
-   the replay calls =NoteGap= for the built-in EMAX only (step 3, below); an indicator
-   in a remote strategy, a scanner or a study is not told of gaps and reports none.
+   the replay calls =NoteGap= for the built-in EMAX only (step 3, below); a remote
+   strategy that asks for gaps (#850) can note them on its own indicators, and an
+   indicator in a scanner or a study is not told of gaps and reports none.
 
    The owner approved, on 2026-12-23, that indicators drop the missing-bar count
    (=NoteGap= takes no argument and =GapSpan= has only =Spans= and =Since=) and that the
@@ -683,8 +684,9 @@ same way: a gap closing on a warm-up bar is told before the strategy is given it
 =NoteGap= on both EMAs of the instrument before the bar that closes the gap is fed, so
 noting a gap changes none of its values (#843); what EMAX sends after a gap is the
 entry rule's (#849): it drops a flip's open that a gap falls before. A strategy that does
-not implement =gapAware=, a remote one included, is told nothing; its entries are still
-cancelled by the broker (rule 1), and the wire protocol for gaps is #850. The scanner
+not implement =gapAware= is told nothing; its entries are still cancelled by the broker
+(rule 1). A remote strategy implements it and passes the gaps to its worker if the worker
+asked (fifth step, below). The scanner
 (=runEMAScan=), the ATR study (=runATRStudy=) and
 the single-bar =backtest.run= take a bare bar sequence with no gaps and are not told of
 any. EMAX marks an order whose signal came from a marked EMA; the exposure step reads it.
@@ -807,25 +809,42 @@ equals one from complete data. The text says: "max drawdown uses recorded accoun
 values; positions may be valued at their last observed close, and losses during missing
 bars are unknown". It claims no bound.
 
+*Remote workers (fifth step, built in #850).* A worker asks with an optional =gaps= field
+in its run request. A bars message to it then carries the gaps its bars close, =frame.told=
+of a live frame or those of a warm-up group: the same gaps, with the same bars, as a
+built-in strategy is told of, since both come from the same callback. Each has the
+instrument, the kind, =start=, =end= and =bars=; the field is left out when there are none.
+Without the request every message is byte for byte what it was. Both sides decode strictly,
+so a server without the field refuses the request before a run exists. In the Go SDK
+=strategy.WithGaps= sets the field and receives the gaps, called before the bars of the
+same message; no exported signature changed. Three consequences, all documented in package
+=strategy=: the warm-up bars are sent to every worker and count as given, so a worker that
+ignores them can be told of a gap that follows one; the entry rule cancels across a gap
+before an instrument's first bar, which no strategy is told of, so that =cancelled= event
+comes without its gap; and =kind= is a later classification, not knowable at the time. The
+engine still does not know what the worker computed, so =signal_known= stays false. Whether
+a worker asked can change what it trades, so run.json records it (=strategy.gaps=, true, and
+absent otherwise; the owner's decision, 2026-12-24). The field's name, the option
+and these choices are the implementation's.
+
 *Formats and the wire.* All changes are additive and optional: =result.missing= in
 run.json (the same object, since run.json's result is the summary), omitted when no series
 lists a gap; with =rule= and =entries_cancelled= (#849) inside it. No reader in the
 repository decodes the summary strictly: the strategy
 protocol's result message carries it as an opaque =json.RawMessage= (its envelope decodes
 strictly, the summary inside does not), and run.json is only written. The bars, warm-up
-and events a worker is sent have no new field, but the terminal result message changes
+and events a worker is sent have no new field unless it asks for gaps (#850), but the terminal result message changes
 for a run with gaps: it carries =missing=. A worker that decodes that summary into its own
 strict type would see a new field, in runs with gaps only; this is the same kind of
-addition as =max_drawdown= and =price_series= before it, and the protocol's own opt-in
-for gaps is #850. A result over 16 MiB is not delivered at all, and the report has a row
+addition as =max_drawdown= and =price_series= before it, and does not depend on the opt-in
+for gaps (#850). A result over 16 MiB is not delivered at all, and the report has a row
 for each affected trade, so the server cuts the message it sends a client to the first
 1000 rows of =trades= and of =open= (=trades_affected= and =open_affected= keep the full
 counts, so a reader sees that rows were left out). run.json keeps every row, and the printed totals use them all.
 
-*Scope.* Gaps are told to the replay's built-in strategy only. The scanner
-(=runEMAScan=), the ATR study (=runATRStudy=), the single-bar =backtest.run= and the
-indicators a remote strategy runs itself are not told of gaps (remote delivery is #850),
-and report nothing about them; a remote strategy's =signal= is unknown.
+*Scope.* Gaps are told to the replay's built-in strategy, and to a remote worker that asks
+(#850). The scanner (=runEMAScan=), the ATR study (=runATRStudy=) and the single-bar
+=backtest.run= are not told of gaps and report nothing about them; a remote strategy's =signal= is unknown.
 
 *What cannot be claimed.* That a stop, a target or a margin limit was respected inside a
 gap; that an affected trade's result equals the result on complete data; that the
@@ -846,7 +865,7 @@ position; none is judged.
 | The replay reveals gaps to strategies (=gapAware=), EMAX notes them | built (#843, third step) |
 | Trade exposure and summary =missing=                         | built (#843, fourth step)  |
 | Do not enter across missing observations, EMAX drops a flip's open across a gap, =rule= and =entries_cancelled= in the record | built (#849)               |
-| Strategy protocol: opt-in gaps for remote workers            | not built (#850)           |
+| Strategy protocol: opt-in gaps for remote workers            | built (#850)               |
 
 ** 12. Suspect observations (#841)
 

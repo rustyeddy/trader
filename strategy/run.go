@@ -31,6 +31,10 @@ func Run(ctx context.Context, addr string, req RunRequest, onBars func(bars []ma
 	for _, opt := range opts {
 		opt(&o)
 	}
+	if req.Gaps && o.gaps == nil {
+		return nil, errors.New("run request: Gaps is set but nothing receives them; use WithGaps, which sets it")
+	}
+	req.Gaps = o.gaps != nil
 	if err := requireLoopback(addr); err != nil {
 		return nil, err
 	}
@@ -94,7 +98,7 @@ func follow(conn net.Conn, runID string, onBars func([]marketdata.Bar, []Event) 
 			return nil, fmt.Errorf("reading from the trader: %w", err)
 		}
 		if in.Result != nil {
-			if in.Bars != nil || in.Events != nil || in.Warmup {
+			if in.Bars != nil || in.Events != nil || in.Gaps != nil || in.Warmup {
 				return nil, errors.New("a result message carries nothing else")
 			}
 			if in.Result.RunID != runID {
@@ -109,6 +113,12 @@ func follow(conn net.Conn, runID string, onBars func([]marketdata.Bar, []Event) 
 		}
 		if in.Events == nil {
 			return nil, errors.New("request has no events list")
+		}
+		if len(in.Gaps) > 0 {
+			if o.gaps == nil {
+				return nil, errors.New("the trader sent gaps that were not asked for")
+			}
+			o.gaps(in.Gaps) // before the bars that close them
 		}
 		if in.Warmup {
 			if o.warm != nil {

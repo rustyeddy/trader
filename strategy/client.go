@@ -20,12 +20,21 @@ type Client struct {
 	Timeout time.Duration
 
 	conn net.Conn
+	gaps []Gap // told by NoteGaps, sent with the next message
 }
 
 // NewClient is Trader's end of an accepted connection: it sends the bars and reads
 // the orders back. The connection's owner closes it.
 func NewClient(conn net.Conn) *Client {
 	return &Client{conn: conn}
+}
+
+// NoteGaps adds known missing observations to the next message, the OnBars or Warm that
+// sends the bars closing them; it sends nothing itself. Call it only for a worker whose
+// request asked for gaps (RunRequest.Gaps): another does not expect the field, and one
+// that predates it refuses the message.
+func (r *Client) NoteGaps(gaps []Gap) {
+	r.gaps = append(r.gaps, gaps...)
 }
 
 // OnBars sends one group of bars with the events since the last group (none is
@@ -55,9 +64,10 @@ func (r *Client) Warm(ctx context.Context, bars []marketdata.Bar) error {
 	return nil
 }
 
-// call sends msg and waits for the orders it is answered with, within the timeout
-// and ctx.
+// call sends msg, with the gaps noted for it, and waits for the orders it is answered
+// with, within the timeout and ctx.
 func (r *Client) call(ctx context.Context, msg barsMessage) ([]Order, error) {
+	msg.Gaps, r.gaps = r.gaps, nil
 	timeout := r.Timeout
 	if timeout == 0 {
 		timeout = DefaultTimeout

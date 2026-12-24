@@ -111,6 +111,39 @@
 // never silently dropped. A server that contains #776 (any release after v0.6.0)
 // supports both. A request without them means what it always did on any server.
 //
+// A strategy that computes its own indicators may ask to be told of known missing
+// observations, with "gaps" in the run request (see RunRequest.Gaps; the Go SDK sets
+// it for WithGaps):
+//
+//	{"run":{"instruments":["EURUSD"],"interval":"h1","from":"2007-01-08T00:00:00Z",
+//	        "to":"2007-01-10T00:00:00Z","gaps":true}}
+//
+// A bars message, a warm-up one included, then also carries the gaps that its own
+// bars close, if there are any (see Gap):
+//
+//	{"bars":[...],"events":[...],"gaps":[{"instrument":"EURUSD","kind":"known_hole",
+//	        "start":"2007-01-08T23:00:00Z","end":"2007-01-09T21:00:00Z","bars":22}]}
+//
+// A gap comes once, with the first bar of its instrument that opens at or after its
+// end, and never earlier: until that bar a missing bar cannot be told from a late one.
+// It belongs before the message's events and bars: a strategy notes the gap, then
+// learns what the trader did, then feeds its indicators the bars. A gap is sent only
+// if it follows a bar of its instrument that was sent, a warm-up bar included, so one
+// before an instrument's first bar, or after its last, is never sent. Neither is a
+// weekend, a holiday or another scheduled closure: those are not missing observations.
+// The bars around a gap are the ones always sent; none is made up to fill it.
+//
+// Being told changes nothing Trader does. Its rule that no entry is made across
+// missing observations (ADR-090) applies to every run: an open decided before a gap's
+// end is a Cancelled event, with a Reason that names the gap, whether or not the
+// strategy asked for gaps. That event and the gap come in the same message, except
+// that the rule also covers a gap before an instrument's first bar, which is not sent:
+// then the Reason is all the strategy sees of it.
+//
+// Without "gaps" in the request no message has the field, and every message is what it
+// always was. A server before #850 refuses "gaps" as a field it does not define, before
+// it makes a run, so a strategy that asked is never left to believe it would be told.
+//
 // The run ends with a last message from Trader, after which it closes the
 // connection (see Result):
 //
@@ -148,10 +181,14 @@ import (
 
 // barsMessage is what Trader sends the strategy after the run is accepted: a
 // group of bars, or, as the last message, the result. A result message has no
-// bars and no events.
+// bars, no events and no gaps.
 type barsMessage struct {
 	Bars   []marketdata.Bar `json:"bars"`
 	Events []Event          `json:"events"`
+	// Gaps are the known missing observations that Bars close, for a strategy that
+	// asked for them (RunRequest.Gaps). Absent when there are none, so a message to a
+	// strategy that did not ask is what it always was.
+	Gaps []Gap `json:"gaps,omitempty"`
 	// Warmup marks bars from before the range being traded: the strategy learns from
 	// them (fills its indicators) and answers with no orders.
 	Warmup bool    `json:"warmup,omitempty"`
@@ -183,7 +220,7 @@ type acceptedRun struct {
 
 // RunRequest is the backtest a strategy asks for: the source, the instruments, the
 // interval (the lower-case token, h1 or d1) and the range [From, To) to trade, and
-// whether it accepts a research-only result.
+// whether it accepts a research-only result and wants to be told of gaps.
 // Trader loads the bars, with the month before From as warm-up, exactly as for
 // `trader backtest --source`. Nothing else is chosen by the strategy.
 type RunRequest struct {
@@ -204,6 +241,12 @@ type RunRequest struct {
 	Interval     string    `json:"interval"`
 	From         time.Time `json:"from"`
 	To           time.Time `json:"to"`
+	// Gaps asks to be sent the known missing observations between the run's bars (see
+	// Gap). It changes only what the strategy is told, not what Trader does. Run sets
+	// it from WithGaps, which receives them, and refuses a request that sets it alone.
+	// False is left off the wire, so a request that does not ask is the request it
+	// always was; a server that does not define the field refuses one that does.
+	Gaps bool `json:"gaps,omitempty"`
 }
 
 // Validate reports a request that cannot describe a run, so Trader can refuse it
@@ -412,6 +455,29 @@ type Event struct {
 	Cause string `json:"cause"`
 	// Reason says why, for Rejected.
 	Reason string `json:"reason,omitempty"`
+}
+
+// Gap is a run of expected bars of one instrument that Trader has no observation for,
+// from Start up to but not including End. It is a read-only fact that comes with the
+// first bar after it, to a strategy that asked (WithGaps). No bar stands in for the
+// missing ones, and what the market did meanwhile is unknown.
+type Gap struct {
+	Instrument string `json:"instrument"`
+	// Kind says why the bars are missing: "known_hole" (the provider does not have
+	// them; the gap is on a reviewed list) or "unexplained" (nothing explains them).
+	// Trader fails a client's run with an unexplained gap between two bars of its range,
+	// but not one with it in the warm-up, so a client can be told of one there. Missing
+	// bars between the warm-up's last bar and the range's first are reported only if they
+	// are a known hole. More kinds may follow. Kind is a classification made afterwards, not something that could be known at the time: do not decide a trade
+	// by it. Start, End and Bars follow from the calendar and the bars already sent.
+	Kind string `json:"kind"`
+	// Start is when the first missing bar would have opened, and End when the bar after
+	// the last missing one would. The bar the gap comes with opens at End or later: a
+	// weekend can lie between.
+	Start time.Time `json:"start"`
+	End   time.Time `json:"end"`
+	// Bars is how many bars are missing.
+	Bars int `json:"bars"`
 }
 
 // requireLoopback refuses an address that is not on this machine's loopback

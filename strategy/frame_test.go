@@ -183,3 +183,34 @@ func TestReadMessage_ANullResearchOnlyIsNoAcknowledgment(t *testing.T) {
 
 	assert.False(t, in.Run.ResearchOnly)
 }
+
+// A server that does not define "gaps" (one before #850) refuses a request that asks
+// for them, so a strategy never runs believing it will be told.
+func TestReadMessage_AServerWithoutGapsRefusesARequestThatAsksForThem(t *testing.T) {
+	type oldRunRequest struct {
+		Source       string    `json:"source,omitempty"`
+		ResearchOnly bool      `json:"research_only,omitempty"`
+		Instruments  []string  `json:"instruments"`
+		Interval     string    `json:"interval"`
+		From         time.Time `json:"from"`
+		To           time.Time `json:"to"`
+	}
+	type oldRunMessage struct {
+		Run oldRunRequest `json:"run"`
+	}
+	asks := goodRequest
+	asks.Gaps = true
+	for _, req := range []RunRequest{asks, goodRequest} {
+		var buf bytes.Buffer
+		require.NoError(t, writeMessage(&buf, runMessage{Run: req}))
+
+		var in oldRunMessage
+		err := readMessage(&buf, &in)
+
+		if req.Gaps {
+			assert.ErrorContains(t, err, `"gaps"`)
+		} else {
+			assert.NoError(t, err, "a request that does not ask is one it always understood")
+		}
+	}
+}
