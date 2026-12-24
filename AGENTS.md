@@ -82,11 +82,20 @@ indicators            public streaming indicators (EMA, SMA, ATR, WilderATR, ADX
   --checkout`, one branch per iteration, and a pull request whose body says
   `Closes #N` (partial work gets its own issue, or says "Part of #M (does not
   close it)"). Leave the owner's uncommitted edits alone.
+- Exception, small changes: a straightforward change that affects nothing critical may
+  go straight to `main` with no issue, branch, pull request or review, but only when
+  the owner gives the go-ahead for that change. Critical means trading, risk or
+  backtest behavior, market data, security, a public API or file format, or an
+  architecture decision. Propose it, say what it touches, and wait; if in doubt, use a
+  pull request. The checks below still apply (`make check` may be skipped for a
+  documentation-only change).
+- Keep `docs/todo.org` current: a change that finishes an item there, or opens
+  follow-up work for one, updates it in the same pull request or push.
 - Every new or changed function has tests: error and boundary cases, and a
   regression test that fails without the fix. Test layout: one test file per
   source file, named after it; cross-file tests and shared helpers in
   `<package>_test.go`.
-- Before every pull request: `make check`, and the six EMAX backtest summaries
+- Before every pull request or direct push: `make check`, and the six EMAX backtest summaries
   must be unchanged: `go run ./cmd/trader 2>/dev/null | md5sum` prints
   `94b6850539868a8b8a0edc9618cce9e6`.
 - Merge only when the owner says "merge", only after reading the reviews and inline

@@ -15,7 +15,8 @@ the full architecture or ADR registry by default.
 
 * Workflow
 
-Every change follows this sequence:
+Every change follows this sequence, except a small change the maintainer
+has approved for a direct push (see /Small changes/ below):
 
 #+BEGIN_EXAMPLE
 issue
@@ -29,8 +30,8 @@ issue
   -> merge
 #+END_EXAMPLE
 
-1. *Issue*: Every change is associated with a corresponding GitHub issue.
-   There is no code or documentation change without an issue to justify it.
+1. *Issue*: Every change is associated with a corresponding GitHub issue,
+   small changes excepted.
 2. *Branch*: Create a short-lived branch from the default branch, named
    according to the conventions below.  An issue may name another base
    instead.
@@ -48,6 +49,13 @@ issue
 9. *Merge*: Once approved and green, the pull request is merged.  An
    assistant merges only a pull request it owns, and only when the
    maintainer explicitly says to; see =docs/workflows/ai-skills.org=.
+
+** Small changes
+
+A straightforward change that affects nothing critical may be committed
+directly to =main=, with no issue, branch, pull request or review, when the
+maintainer gives the go-ahead for that change.  The rule, and what counts as
+critical, is in =AGENTS.md= (Working rules).
 
 * Branch Naming
 
