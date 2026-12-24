@@ -34,7 +34,7 @@ func qualify(ctx context.Context, log *slog.Logger, req mdservice.QualifyRequest
 		parts[[2]int{p.Year, p.Month}] = p
 	}
 	for _, m := range got.Months {
-		if m.State != MonthLoaded { // a bad or stale month is counted already
+		if m.State != MonthLoaded || req.Ignores(m) { // a bad or stale month is counted already
 			continue
 		}
 		p, ok := parts[[2]int{m.Year, int(m.Month)}]

@@ -227,9 +227,8 @@ what cannot be judged prevents `qualified` and `complete`.
 
 - **Selection.** The bars opening in `[from, to)` that the market calendar expects and
   that are available now. On this endpoint the state describes the same window as
-  `complete`: the first page the whole range, a later page what remains. As for
-  `complete`, `as_of` limits what is expected before the first and after the last observed
-  bar; gaps between observed bars are counted whatever `as_of`.
+  `complete`: the first page the whole range, a later page what remains. With `as_of` it
+  [judges only what was due by then](#the-state-as-of-an-earlier-time).
 - **Not missing.** Weekends, year-end holiday closures and exchange holidays are scheduled
   closures; bars the [regular session](#regular-session) leaves out are a policy exclusion.
   Neither changes the state. They stay visible as `closure` gaps and
@@ -266,6 +265,32 @@ what cannot be judged prevents `qualified` and `complete`.
   It matches the other interfaces for a selection with those bounds when every month held
   lies within them.
 - `--allow-bad` and `--allow-missing` decide whether an audit passes, not what the state is.
+
+### The state as of an earlier time
+
+When `as_of` is earlier than now, `qualification` judges only what was due by it, on every
+page, so a replay sees nothing later and the same `as_of` gives the same state for every
+`to` after it:
+
+- a missing bar, unexplained or a known hole, counts only if it would have been available
+  by `as_of`, wherever it lies; of a gap spanning `as_of` only the bars due by then count;
+- months starting after `as_of` are ignored, whether bad, stale, missing or in
+  disagreement with their raw. The month containing `as_of` counts.
+
+A selection with no month starting by `as_of` is `unknown`. Two limits:
+
+- **Bad records count by month.** A bad record on January 25 still makes January `invalid`
+  for an `as_of` of January 10, and so does a disagreement with the raw anywhere in the
+  month.
+- **Today's files are judged.** The archive keeps no history of itself, so the state is not
+  necessarily what Trader would have reported on that date.
+
+Only the state follows this rule. `complete`, `partial=false`, `summary`, `months` and
+`gaps` still count and list what lies later than `as_of`, so a strict replay can be
+refused for a later gap. A series whose months are not one series is still refused
+(`mixed_series`), wherever in the range they are. To keep later data out of those too,
+set `to` to `as_of`. Without `as_of`, or with one that is not earlier than now, nothing
+is left out. The audit and the manifest take no `as_of`.
 
 Examples, for `EURUSD` `h1` over one Tuesday:
 
@@ -307,7 +332,9 @@ accepted `complete: true` and wants the same tolerance for known holes should ac
 
 `from` and `to` select by **opening** time, so the last bar of a range can open before
 `to` and only become available after it. To replay history without look-ahead, pass
-`as_of`: only bars with `available_at <= as_of` are returned.
+`as_of`: only bars with `available_at <= as_of` are returned, and the
+[coverage state](#the-state-as-of-an-earlier-time) judges only what was due by then. The
+rest of `coverage` describes the whole range.
 
 ## Corpus manifest
 

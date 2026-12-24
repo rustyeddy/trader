@@ -1,6 +1,7 @@
 package service
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -230,4 +231,101 @@ func TestQualify_AnUncoveredMonthNeedsAPossibleOpening(t *testing.T) {
 			assert.Equal(t, tt.want, q)
 		})
 	}
+}
+
+// In a replay a gap between observed bars counts only the bars available by AsOf,
+// from the instant each is (#848): for h1 quotes, d1 quotes and a trade series.
+func TestQualify_AReplayCountsAGapsBarsOnlyOnceAvailable(t *testing.T) {
+	at := func(m time.Month, d, h int) time.Time { return time.Date(2024, m, d, h, 0, 0, 0, time.UTC) }
+	trade := &DataInfo{AvailabilityPolicy: "us-equity-close-v2"}
+	for _, tt := range []struct {
+		name, source, instrument, interval string
+		data                               *DataInfo
+		first, last                        time.Time
+		gap                                Gap
+		due                                []time.Time // when each missing bar is available
+	}{
+		{"h1", "oanda", "EURUSD", "h1", nil, at(1, 9, 0), at(1, 9, 5),
+			Gap{Kind: Unexplained, Start: at(1, 9, 2), End: at(1, 9, 4), Bars: 2},
+			[]time.Time{at(1, 9, 3), at(1, 9, 4)}},
+		{"d1", "oanda", "EURUSD", "d1", nil, at(1, 8, 22), at(1, 11, 22),
+			Gap{Kind: Unexplained, Start: at(1, 9, 22), End: at(1, 11, 22), Bars: 2},
+			[]time.Time{at(1, 10, 22), at(1, 11, 22)}},
+		{"trade", "stooq", "SPY", "d1", trade, at(3, 25, 13), at(3, 28, 13),
+			Gap{Kind: Unexplained, Start: time.Date(2024, 3, 26, 13, 30, 0, 0, time.UTC), End: time.Date(2024, 3, 28, 13, 30, 0, 0, time.UTC), Bars: 2},
+			[]time.Time{at(3, 26, 20), at(3, 27, 20)}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := LoadResult{Months: []MonthStatus{month(2024, tt.first.Month(), Loaded)}, FirstBar: tt.first, LastBar: tt.last,
+				Gaps: []Gap{tt.gap}, Data: tt.data}
+			req := QualifyRequest{Source: tt.source, Instrument: tt.instrument, Interval: tt.interval,
+				From: tt.first, To: tt.last.Add(time.Hour), Replay: true}
+			count := func(asOf time.Time) int {
+				req.AsOf = asOf
+				return Qualify(req, got).UnexplainedBars
+			}
+
+			for i, due := range tt.due {
+				assert.Equal(t, i, count(due.Add(-time.Nanosecond)), "just before bar %d is available", i)
+				assert.Equal(t, i+1, count(due), "at the instant bar %d is available", i)
+			}
+
+			// Without Replay the whole gap counts, whatever AsOf.
+			req.Replay = false
+			assert.Equal(t, len(tt.due), count(tt.first))
+		})
+	}
+}
+
+// A known hole between observed bars follows the same rule.
+func TestQualify_AReplayCountsAGapsKnownHoleBarsOnlyOnceAvailable(t *testing.T) {
+	at := func(d, h int) time.Time { return time.Date(2007, 1, d, h, 0, 0, 0, time.UTC) }
+	req := qualifyReq(at(8, 22), at(9, 22))
+	got := LoadResult{Months: []MonthStatus{month(2007, 1, Loaded)}, FirstBar: at(8, 22), LastBar: at(9, 21),
+		Gaps: []Gap{{Kind: KnownHole, Start: at(8, 23), End: at(9, 21), Bars: 22}}}
+	req.Replay, req.AsOf = true, at(9, 0)
+
+	assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageQualified, KnownHoleBars: 1}, Qualify(req, got))
+}
+
+// A replay leaves out every month that starts after AsOf, whatever its state; one
+// that starts at or before it counts (#848).
+func TestQualify_AReplayIgnoresMonthsStartingAfterAsOf(t *testing.T) {
+	feb := time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC)
+	unreadable := month(2024, 2, Stale)
+	unreadable.Unreadable = true
+	for name, later := range map[string]MonthStatus{
+		"bad": month(2024, 2, Bad), "stale": month(2024, 2, Stale), "unreadable": unreadable,
+		"missing": month(2024, 2, Missing),
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := loaded(tuesday(0), tuesday(5))
+			got.Months = append(got.Months, later)
+			months := slices.Clone(got.Months)
+			req := qualifyReq(tuesday(0), feb.AddDate(0, 1, 0))
+			req.Replay, req.AsOf = true, tuesday(6)
+
+			assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageComplete}, Qualify(req, got))
+			assert.False(t, req.Ignores(got.Months[0]), "the month containing AsOf")
+			assert.True(t, req.Ignores(later))
+			assert.Equal(t, months, got.Months, "the caller's load is not changed")
+
+			req.AsOf = feb.Add(-time.Nanosecond)
+			assert.True(t, req.Ignores(later))
+			req.AsOf = feb
+			assert.False(t, req.Ignores(later), "a month starting at AsOf does not start after it")
+			req.AsOf, req.Replay = tuesday(6), false
+			assert.False(t, req.Ignores(later))
+		})
+	}
+}
+
+// With no month starting by AsOf nothing was examined.
+func TestQualify_AReplayOfASelectionStartingInALaterMonthIsUnknown(t *testing.T) {
+	req := qualifyReq(time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC))
+	req.Replay, req.AsOf = true, tuesday(6)
+
+	got := Qualify(req, LoadResult{Months: []MonthStatus{month(2024, 2, Bad)}})
+
+	assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageUnknown, UnknownMonths: 1}, got)
 }

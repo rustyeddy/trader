@@ -32,7 +32,11 @@ type Request struct {
 	// From (inclusive) and To (exclusive) bound the bars' opening time.
 	From, To time.Time
 	// AsOf, when set, keeps only bars available at that instant; any bar the server
-	// returns that is later is refused.
+	// returns that is later is refused. When earlier than now, the server's coverage
+	// state judges only what was due by it (#848): missing bars available by then
+	// and months starting by then. Bad records still count by whole month, and the
+	// files held now are judged. Completeness, and so Strict, still counts later
+	// gaps and months.
 	AsOf time.Time
 	// Strict asks for a complete range (partial=false) and fails with ErrIncomplete
 	// unless every page's coverage reports complete. Otherwise an incomplete range

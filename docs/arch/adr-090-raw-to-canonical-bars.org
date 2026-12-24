@@ -437,6 +437,17 @@ cannot be judged prevents =qualified= and =complete=. The counts (=invalid_month
   its =validation= and =coverage= are absent, and =unknown= otherwise.
 - *By month.* One bad record makes every selection touching its month =invalid=. No bar is
   judged missing inside a month of another build.
+- *As of an earlier time* (owner decision, 2026-12-23, #848). A bars read with an =as_of=
+  earlier than now judges only what was due by it, on every page: a missing bar,
+  unexplained or a known hole, counts only if it would have been available by =as_of=,
+  wherever it lies, and months starting after =as_of= are ignored, raw cross-check
+  included. So one =as_of= gives one state for every =to= after it. Two limits: bad
+  records (and a disagreement with the raw) count by whole month, so one later in the
+  month of =as_of= still makes it =invalid=; and the files held now are judged, as the
+  archive keeps no history of itself. =complete=, strict reads and the listed gaps and
+  months still count what is later, so a strict replay can be refused for a later gap,
+  and months that are not one series are still refused wherever they are. The audit and
+  the manifest take no =as_of=.
 - *Separate claims.* Freshness and quality warnings never change the state, and
   =complete= in REST coverage and the audit's verdict keep their earlier meaning, apart
   from the calendar tail above.

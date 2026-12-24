@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -529,4 +531,208 @@ func TestReadBars_ATailTheCalendarDoesNotCoverIsNotComplete(t *testing.T) {
 	assert.Equal(t, 1, q.UnknownMonths, "December 1998")
 	assert.Positive(t, q.UnexplainedBars)
 	assert.ErrorIs(t, serr, ErrBarsIncomplete)
+}
+
+// qualificationOf reads the page and returns its coverage state. A range with no
+// file at all is still a page with a state.
+func qualificationOf(t *testing.T, req BarsRequest) marketdata.Qualification {
+	t.Helper()
+	p, err := ReadBars(context.Background(), nil, req)
+	if !errors.Is(err, ErrNoData) {
+		require.NoError(t, err)
+	}
+	return p.Coverage.Qualification
+}
+
+// hoursBut writes January 2024 raw hours from the 9th to the 22nd, without those
+// left out, and builds them.
+func hoursBut(t *testing.T, leftOut ...time.Time) {
+	t.Helper()
+	var recs []oanda.Record
+	for at := utc(2024, 1, 9, 0); at.Before(utc(2024, 1, 23, 0)); at = at.Add(time.Hour) {
+		if !slices.Contains(leftOut, at) {
+			recs = append(recs, rec(at, true))
+		}
+	}
+	putRaw(t, "EURUSD", 2024, time.January, recs...)
+	buildCanonical(t, janToMar("EURUSD"))
+}
+
+// rewriteRaw replaces a raw EURUSD h1 month of 2024 without building it, so it
+// disagrees with the canonical file.
+func rewriteRaw(t *testing.T, month time.Month, records ...oanda.Record) {
+	t.Helper()
+	key := oanda.PartitionKey{Symbol: "EURUSD", Interval: oanda.RawH1, Year: 2024, Month: month}
+	require.NoError(t, oanda.WritePartition(context.Background(), key, records, false))
+}
+
+// Later data does not change a replay's state, whatever `to` (#848): a gap after
+// as_of, a month that disagrees with its raw, a bad one, a missing one and a stale
+// one.
+func TestReadBars_AsOfStateIsTheSameForEveryToAfterIt(t *testing.T) {
+	storetest.Root(t)
+	// February is bad, March disagrees with its raw, April has no file and May's
+	// cannot be read.
+	putRaw(t, "EURUSD", 2024, time.February, rec(utc(2024, 2, 6, 0), true), rec(utc(2024, 2, 6, 1), false))
+	putRaw(t, "EURUSD", 2024, time.March, rec(utc(2024, 3, 5, 0), true))
+	require.NoError(t, BuildCanonical(context.Background(), nil, BuildRequest{Instruments: []string{"EURUSD"}, Interval: "h1",
+		From: utc(2024, 2, 1, 0), To: utc(2024, 4, 1, 0)}, nil))
+	rewriteRaw(t, time.March, rec(utc(2024, 3, 5, 0), true), rec(utc(2024, 3, 5, 1), true))
+	require.NoError(t, store.Write(context.Background(), "oanda/canonical/EURUSD/2024/05/EURUSD-2024-05-h1.csv", []byte("# schema=canonical-v1\nold\n")))
+	hoursBut(t, utc(2024, 1, 9, 10), utc(2024, 1, 18, 10))
+
+	req := barsReq(utc(2024, 1, 9, 0), utc(2024, 6, 1, 0))
+	now, err := ReadBars(context.Background(), nil, req)
+	require.NoError(t, err)
+	// April's missing month is not counted as unknown: its bars are unexplained.
+	assert.Equal(t, marketdata.CoverageInvalid, now.Coverage.Qualification.State, "without as_of the later months count")
+	assert.Equal(t, 3, now.Coverage.Qualification.InvalidMonths)
+
+	asOf := utc(2024, 1, 10, 0)
+	req.AsOf = asOf
+	want := marketdata.Qualification{State: marketdata.CoverageIncomplete, UnexplainedBars: 1}
+	var bars []marketdata.Bar
+	for _, to := range []time.Time{asOf.Add(time.Nanosecond), asOf.Add(time.Hour), utc(2024, 1, 18, 10), utc(2024, 1, 31, 0),
+		utc(2024, 2, 1, 0), utc(2024, 2, 15, 0), utc(2024, 4, 1, 0), utc(2024, 5, 1, 0), utc(2024, 6, 1, 0)} {
+		req.To = to
+		p, err := ReadBars(context.Background(), nil, req)
+		require.NoError(t, err)
+		assert.Equal(t, want, p.Coverage.Qualification, "to %s", to)
+		if bars == nil {
+			bars = p.Bars
+		}
+		assert.Equal(t, bars, p.Bars, "to %s", to)
+	}
+}
+
+// The month containing as_of still counts whole: a bad record, or a disagreement
+// with the raw, later in it than as_of.
+func TestReadBars_AsOfStateStillJudgesTheMonthContainingIt(t *testing.T) {
+	for name, tt := range map[string]struct {
+		complete bool // of the later record
+		rewrite  bool // the raw, after the build
+	}{"a later bad record": {false, false}, "a later disagreement with the raw": {true, true}} {
+		t.Run(name, func(t *testing.T) {
+			storetest.Root(t)
+			recs := []oanda.Record{rec(utc(2024, 1, 9, 0), true), rec(utc(2024, 1, 25, 0), tt.complete)}
+			putRaw(t, "EURUSD", 2024, time.January, recs...)
+			buildCanonical(t, janToMar("EURUSD"))
+			if tt.rewrite {
+				rewriteRaw(t, time.January, recs[0])
+			}
+			req := barsReq(utc(2024, 1, 9, 0), utc(2024, 1, 9, 1))
+			req.AsOf = utc(2024, 1, 9, 1)
+
+			got := qualificationOf(t, req)
+
+			assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageInvalid, InvalidMonths: 1}, got)
+		})
+	}
+}
+
+// A bar missing between recorded ones counts from the instant it would be
+// available, for h1, d1 and a trade-price series.
+func TestReadBars_AsOfStateCountsAMissingBarFromWhenItIsAvailable(t *testing.T) {
+	for name, tt := range map[string]struct {
+		build func(t *testing.T)
+		req   BarsRequest
+		due   time.Time
+	}{
+		"h1": {func(t *testing.T) { hoursBut(t, utc(2024, 1, 9, 10)) },
+			barsReq(utc(2024, 1, 9, 0), utc(2024, 1, 10, 0)), utc(2024, 1, 9, 11)},
+		"d1": {func(t *testing.T) {
+			key := oanda.PartitionKey{Symbol: "EURUSD", Interval: oanda.RawD1, Year: 2024, Month: time.January}
+			require.NoError(t, oanda.WritePartition(context.Background(), key,
+				[]oanda.Record{rec(utc(2024, 1, 8, 22), true), rec(utc(2024, 1, 10, 22), true)}, true))
+			req := janToMar("EURUSD")
+			req.Interval = "d1"
+			buildCanonical(t, req)
+		}, BarsRequest{Instrument: "EURUSD", Interval: "d1", From: utc(2024, 1, 8, 22), To: utc(2024, 1, 11, 0)}, utc(2024, 1, 10, 22)},
+		"trade": {func(t *testing.T) { buildSPY(t, stooqRow("20240325", "10"), stooqRow("20240327", "10")) },
+			BarsRequest{Source: SourceStooq, Instrument: "SPY", Interval: "d1", From: utc(2024, 3, 25, 0), To: utc(2024, 3, 28, 0)},
+			utc(2024, 3, 26, 20)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storetest.Root(t)
+			tt.build(t)
+			req := tt.req
+
+			req.AsOf = tt.due.Add(-time.Nanosecond)
+			before := qualificationOf(t, req)
+			req.AsOf = tt.due
+			at := qualificationOf(t, req)
+
+			assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageComplete}, before)
+			assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageIncomplete, UnexplainedBars: 1}, at)
+		})
+	}
+}
+
+// Of a gap that spans as_of only the bars due by then count.
+func TestReadBars_AsOfStateCountsTheDuePartOfAGapSpanningIt(t *testing.T) {
+	storetest.Root(t)
+	hoursBut(t, utc(2024, 1, 9, 10), utc(2024, 1, 9, 11), utc(2024, 1, 9, 12), utc(2024, 1, 9, 13))
+	req := barsReq(utc(2024, 1, 9, 0), utc(2024, 1, 10, 0))
+	req.AsOf = utc(2024, 1, 9, 12)
+
+	got := qualificationOf(t, req)
+
+	assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageIncomplete, UnexplainedBars: 2}, got)
+}
+
+// Every page follows the rule, and complete, strict reads and the listed gaps
+// still count what is later than as_of.
+func TestReadBars_AsOfStateOnContinuationPagesLeavesTheOtherCoverageAlone(t *testing.T) {
+	storetest.Root(t)
+	hoursBut(t, utc(2024, 1, 9, 10), utc(2024, 1, 18, 10))
+	req := barsReq(utc(2024, 1, 9, 0), utc(2024, 1, 23, 0))
+	req.AsOf, req.Limit = utc(2024, 1, 10, 0), 5
+
+	got := pages(t, req)
+
+	require.Len(t, got, 5, "the 23 bars available, in pages of 5")
+	for i, p := range got {
+		want := marketdata.Qualification{State: marketdata.CoverageComplete}
+		if i < 3 { // the windows that start before the 10:00 gap ends
+			want = marketdata.Qualification{State: marketdata.CoverageIncomplete, UnexplainedBars: 1}
+		}
+		assert.Equal(t, want, p.Coverage.Qualification, "page %d", i+1)
+		assert.False(t, p.Coverage.Complete, "page %d: the later gap", i+1)
+		assert.Positive(t, p.Coverage.Summary.GapsUnexplained, "page %d", i+1)
+	}
+	req.After, req.Strict = got[3].NextAfter, true
+	_, err := ReadBars(context.Background(), nil, req)
+	assert.ErrorIs(t, err, ErrBarsIncomplete, "a strict replay is still refused for a later gap")
+}
+
+// Without an as_of earlier than now every gap counts, those of bars dated after
+// now included.
+func TestReadBars_StateWithoutAPastAsOfCountsEveryGap(t *testing.T) {
+	storetest.Root(t)
+	putRaw(t, "EURUSD", 2099, time.January, rec(utc(2099, 1, 6, 0), true), rec(utc(2099, 1, 6, 2), true))
+	req := janToMar("EURUSD")
+	req.From, req.To = utc(2099, 1, 1, 0), utc(2099, 2, 1, 0)
+	buildCanonical(t, req)
+	read := barsReq(utc(2099, 1, 6, 0), utc(2099, 1, 6, 3))
+	want := marketdata.Qualification{State: marketdata.CoverageIncomplete, UnexplainedBars: 1}
+
+	for name, asOf := range map[string]time.Time{"no as_of": {}, "an as_of later than now": utc(2098, 1, 1, 0)} {
+		read.AsOf = asOf
+		assert.Equal(t, want, qualificationOf(t, read), name)
+	}
+}
+
+// A range with no file up to as_of has the same state for every `to`, whether or
+// not a later month, which it then holds, makes it ErrNoData.
+func TestReadBars_AsOfStateOfARangeWithNothingDueYetHeld(t *testing.T) {
+	storetest.Root(t)
+	buildHours(t, "EURUSD", utc(2024, 2, 6, 0), 3)
+	req := barsReq(utc(2024, 1, 9, 0), utc(2024, 1, 31, 0))
+	req.AsOf = utc(2024, 1, 10, 0)
+	want := marketdata.Qualification{State: marketdata.CoverageUnknown, UnknownMonths: 1}
+
+	for _, to := range []time.Time{utc(2024, 1, 31, 0), utc(2024, 3, 1, 0)} {
+		req.To = to
+		assert.Equal(t, want, qualificationOf(t, req), "to %s", to)
+	}
 }
