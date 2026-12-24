@@ -13,8 +13,7 @@ import (
 	"github.com/rustyeddy/trader/num"
 )
 
-type backtest struct {
-}
+type backtest struct{}
 
 // run replays bars through the trader one bar at a time: each bar is a group of
 // its own. It is the single-bar access the research tests and studies use;

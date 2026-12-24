@@ -776,7 +776,9 @@ as it always was. For a series with a known hole inside the range:
 are followed by `closed in the warm-up` and `after the last bar` when there are such
 gaps (subsets of the total). The trades with known exposure have a flag: `entry` (the
 order was decided before the gap's end, so it waited through it, and the gap closed on or
-before the bar it filled on), `holding` (open across a gap), `exit` (closed on the first
+before the bar it filled on; it appears in records written before the entry rule, and in a
+new run it is a check that no entry crossed a gap, which the rule makes impossible, so a
+new run has none), `holding` (open across a gap), `exit` (closed on the first
 bar after a gap, at that bar's prices: a stop or target inside that bar can be later than
 its open, and nothing shows that it was reached inside the gap) and `signal` (EMAX's EMAs
 spanned a gap when it chose the side or when it sent the order, a gap in the warm-up
@@ -1352,13 +1354,18 @@ missing). Three files are enough to read a run:
   never warnings. A known hole is not counted as a missing bar after the last one, so
   a strict read of a range that ends on one is complete. Each is also logged as a
   warning on stderr. An unexplained gap still fails the run unless missing data is
-  allowed. The replay goes from the bar before a gap to the bar after it, and an
-  entry order decided before a gap's end is cancelled when the gap closes (rule
-  `entries-not-across-gaps-v1`, ADR-090 section 11): results over a range with a known hole or
-  an allowed unexplained gap can therefore differ from earlier versions, and EMAX sends no
-  opposite open after a gap that falls between a crossover and that open. The run record's
-  `missing` carries `rule` and `entries_cancelled` for a run with a gap; a run with no gap is unchanged.
-  Exits are not changed. A range that holds a
+  allowed. A gap does not stop the run: the replay goes from the bar before it to the
+  bar after it. But an entry order (market, limit or stop) decided before the gap's end
+  is cancelled in the frame of the first bar after the gap, with a reason that names the
+  gap, and the strategy is told by an ordinary cancelled event (rule
+  `entries-not-across-gaps-v1`, ADR-090 section 11). Results over a range with a known
+  hole or an allowed unexplained gap can therefore differ from earlier versions, and EMAX
+  sends no opposite open when a gap falls between a crossover and that open; it waits for
+  its next crossover. The run record's `missing` carries `rule` and `entries_cancelled`
+  (zero included) for a run that lists a gap, and the printed summary says the same on an
+  `entries cancelled across gaps` line; a run with no gap prints and records neither. Exit
+  pricing is unchanged (an exit fills at the prices it always did), but fewer entries
+  can mean fewer later exits. A range that holds a
   [spread shift](#spread-shifts) has a warning of `kind` `spread_shift`: `start` is
   when it began and `spread` holds the median spread `before` and `after` and their
   `ratio`; it has no `end` or `bars`.

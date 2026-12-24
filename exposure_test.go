@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -507,4 +508,76 @@ func TestExposure_TextForOneAndManyGaps(t *testing.T) {
 
 	unknown := &MissingObservations{Gaps: 1, MissingBars: 1, RealizedAffected: zero, RealizedUnaffected: zero}
 	assert.Contains(t, write(unknown, 0), "trades with known exposure: 0 of 0 (signal unknown)\n")
+}
+
+// An allowed unexplained gap cancels an entry decided before its End, as a known hole does,
+// with its own kind in the reason; the run counts it.
+func TestExposure_AnAllowedUnexplainedGapCancelsAnEntryDecidedBeforeItsEnd(t *testing.T) {
+	g := holeBetween("EURUSD", 2, 4)
+	g.Kind = marketdata.GapUnexplained
+	eur := gapped(hSeries("EURUSD", 0, 1, 4, 5), g)
+	tr, m := runExposure(t, map[int][]*order{1: {openLong("EURUSD")}}, eur)
+
+	assert.Empty(t, tr.account.positions, "the entry did not fill across the gap")
+	assert.Equal(t, 1, m.EntriesCancelled)
+	var reasons []string
+	for _, o := range tr.broker.completed {
+		reasons = append(reasons, o.history[len(o.history)-1].reason)
+	}
+	assert.Equal(t, []string{fmt.Sprintf("across a unexplained gap: 2 bars missing from %s to %s",
+		g.Start.UTC().Format(time.RFC3339), g.End.UTC().Format(time.RFC3339))}, reasons)
+}
+
+// A run that lists a gap prints the rule and the count of entries it cancelled, zero too; a
+// run that lists none prints no such line.
+func TestExposure_TextNamesTheRuleWithAZeroCount(t *testing.T) {
+	var b strings.Builder
+	m := &MissingObservations{Gaps: 1, MissingBars: 2, Rule: GapRule, SignalKnown: true, RealizedAffected: usd(0), RealizedUnaffected: usd(0)}
+	require.NoError(t, m.write(&b, 3))
+	assert.Contains(t, b.String(), "  entries cancelled across gaps (rule entries-not-across-gaps-v1): 0\n")
+
+	captureLogs(t)
+	res, err := RunSeries(context.Background(), "x", time.Time{}, hSeries("EURUSD", 0, 1, 2, 3))
+	require.NoError(t, err)
+	var out bytes.Buffer
+	require.NoError(t, res.Write(&out))
+	assert.NotContains(t, out.String(), "entries cancelled")
+	assert.Nil(t, res.Summary().Missing)
+}
+
+// A remote strategy with a limit waiting across an allowed unexplained gap sees exactly one
+// Cancelled event for it, with its ref and the reason that names both endpoints of the gap, in
+// the group of the first bar after the gap and before it decides from that group (the
+// worker's answer to that group is the first thing it could do about it).
+func TestExposure_ARemoteStrategySeesOneCancelledWithItsRefForAnEntryAcrossAnUnexplainedGap(t *testing.T) {
+	captureLogs(t)
+	bars := withHole(stopBars([4]int64{110000, 110100, 109900, 110000}, [4]int64{110000, 110100, 109900, 110050},
+		[4]int64{110050, 110200, 110000, 110100}, [4]int64{110000, 110300, 110000, 110200},
+		[4]int64{110200, 110300, 110100, 110250}), 2, 4)
+	bars.Gaps[0].Kind = marketdata.GapUnexplained
+	g := bars.Gaps[0]
+	w := startWorker(t, stopScript(map[int][]remotestrat.Order{1: {{Instrument: "EURUSD", Action: "open",
+		Direction: "long", Type: "limit", Price: px(109000), StopLoss: px(108000), Ref: "resting-1"}}}))
+
+	res, err := RunSeriesWith(context.Background(), RunOptions{Remote: w.client()}, "r", time.Time{}, bars)
+	w.finish()
+	require.NoError(t, err)
+
+	var seen []remotestrat.Event
+	group := -1
+	for i, evs := range w.events {
+		for _, ev := range evs {
+			if ev.Kind == remotestrat.Cancelled {
+				seen = append(seen, ev)
+				group = i
+			}
+		}
+	}
+	require.Len(t, seen, 1, "exactly one Cancelled")
+	assert.Equal(t, 2, group, "delivered with the first group after the gap (the third), before the worker decides on it")
+	assert.Equal(t, "resting-1", seen[0].Ref)
+	assert.Equal(t, fmt.Sprintf("across a unexplained gap: 2 bars missing from %s to %s",
+		g.Start.UTC().Format(time.RFC3339), g.End.UTC().Format(time.RFC3339)), seen[0].Reason)
+	assert.Equal(t, 1, res.Summary().Missing.EntriesCancelled)
+	assert.Equal(t, 0, res.Summary().Trades)
 }

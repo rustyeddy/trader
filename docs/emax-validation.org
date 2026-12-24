@@ -68,13 +68,17 @@ including an open position's stop.
 9. EMAX emits at most one order per bar, from that bar's close.
 10. When the trend differs from its signal state, EMAX emits a close and records
     the new side as pending. On the next bar it emits the open for that side,
-    *without re-checking the trend*.
+    *without re-checking the trend*. This is the timing when no gap falls between the
+    crossover and that open (the six scenarios have none). When a known hole or an allowed
+    unexplained gap falls there, EMAX sends no open and stays flat until its next
+    crossover (ADR-090 section 11, #849).
 11. *EMAX's signal state is what it last asked for, not the position.* A stop-out
     does not change it, so EMAX stays flat until the EMAs cross again and does not
     re-enter the same trend. It does learn from the trader's order events that the
     position is gone (a stop that filled, or its own open rejected), and at that
     crossover it emits no close, since there is nothing to close. It still opens
-    the new side on the next bar, as after a close (#756).
+    the new side on the next bar, as after a close (#756), again unless a gap falls
+    between the crossover and that open (#849).
 
 The prototype accepts positive prices up to 10,000.00000. If an entry's
 configured stop falls outside that range, EMAX skips the entry without clamping

@@ -316,7 +316,7 @@ func (m *MissingObservations) write(b *strings.Builder, trades int) error {
 	} else {
 		fmt.Fprintf(b, "  trades with known exposure: %d of %d (%s)\n", m.TradesAffected, trades, strings.Join(parts, ", "))
 	}
-	if m.EntriesCancelled > 0 {
+	if m.Rule != "" {
 		fmt.Fprintf(b, "  entries cancelled across gaps (rule %s): %d\n", m.Rule, m.EntriesCancelled)
 	}
 	var rest []string
