@@ -3,9 +3,11 @@ package barclient_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -761,6 +763,80 @@ func TestBars_TheCoverageStateOfSeveralPages(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, tt.want, got.Qualification.State, "%s then %s", tt.first, tt.second)
 		assert.Equal(t, marketdata.CoverageState(tt.first), got.Pages[0].Qualification.State)
+	}
+}
+
+// The counts of several pages are the larger of each, whichever page's state
+// takes precedence (#847).
+func TestBars_TheCoverageCountsOfSeveralPages(t *testing.T) {
+	require.Equal(t, 5, reflect.TypeOf(marketdata.Qualification{}).NumField(),
+		"a new field of Qualification needs a rule for combining pages")
+	type q = marketdata.Qualification
+	none := q{State: marketdata.CoverageUnknown}
+	for name, tt := range map[string]struct {
+		pages []*q // nil: the page reports no qualification
+		want  q
+	}{
+		"the later state takes precedence": {
+			[]*q{
+				{State: marketdata.CoverageIncomplete, InvalidMonths: 0, UnexplainedBars: 9, UnknownMonths: 3, KnownHoleBars: 22},
+				{State: marketdata.CoverageInvalid, InvalidMonths: 1, UnexplainedBars: 4, UnknownMonths: 2, KnownHoleBars: 5},
+			},
+			q{State: marketdata.CoverageInvalid, InvalidMonths: 1, UnexplainedBars: 9, UnknownMonths: 3, KnownHoleBars: 22},
+		},
+		"the first state takes precedence": {
+			[]*q{
+				{State: marketdata.CoverageInvalid, InvalidMonths: 2, UnexplainedBars: 1, UnknownMonths: 1, KnownHoleBars: 1},
+				{State: marketdata.CoverageIncomplete, InvalidMonths: 1, UnexplainedBars: 7, UnknownMonths: 4, KnownHoleBars: 8},
+			},
+			q{State: marketdata.CoverageInvalid, InvalidMonths: 2, UnexplainedBars: 7, UnknownMonths: 4, KnownHoleBars: 8},
+		},
+		"three pages": {
+			[]*q{
+				{State: marketdata.CoverageQualified, KnownHoleBars: 6},
+				{State: marketdata.CoverageIncomplete, UnexplainedBars: 3, KnownHoleBars: 2},
+				{State: marketdata.CoverageInvalid, InvalidMonths: 1, UnexplainedBars: 1},
+			},
+			q{State: marketdata.CoverageInvalid, InvalidMonths: 1, UnexplainedBars: 3, KnownHoleBars: 6},
+		},
+		"no page reports one": {[]*q{nil, nil}, none},
+		"only the first reports none": {
+			[]*q{nil, {State: marketdata.CoverageQualified, KnownHoleBars: 4}},
+			q{State: marketdata.CoverageUnknown, KnownHoleBars: 4},
+		},
+		"only the later reports none": {
+			[]*q{{State: marketdata.CoverageQualified, KnownHoleBars: 4}, nil},
+			q{State: marketdata.CoverageUnknown, KnownHoleBars: 4},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var bodies [][]byte
+			for i, page := range tt.pages {
+				coverage := map[string]any{}
+				if page != nil {
+					coverage["qualification"] = page
+				}
+				over := map[string]any{"coverage": coverage}
+				if i < len(tt.pages)-1 {
+					over["next_cursor"] = fmt.Sprintf("c%d", i)
+				}
+				bodies = append(bodies, mustJSON(t, envelope([]map[string]any{goodBar(t0.Add(time.Duration(i) * time.Hour))}, over)))
+			}
+			srv := newPagedServer(t, bodies...)
+
+			got, err := barclient.Client{BaseURL: srv.URL}.Bars(context.Background(), baseRequest())
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got.Qualification)
+			require.Len(t, got.Pages, len(tt.pages))
+			for i, page := range tt.pages {
+				want := none
+				if page != nil {
+					want = *page
+				}
+				assert.Equal(t, want, got.Pages[i].Qualification, "page %d keeps its own", i+1)
+			}
+		})
 	}
 }
 

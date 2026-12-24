@@ -204,10 +204,22 @@ func (r *Result) join(p Result) error {
 	r.Bars = append(r.Bars, p.Bars...)
 	r.Pages = append(r.Pages, p.Pages...)
 	r.Complete = r.Complete && p.Complete
-	if p.Qualification.State.Supersedes(r.Qualification.State) {
-		r.Qualification = p.Qualification
-	}
+	r.Qualification = combine(r.Qualification, p.Qualification)
 	return nil
+}
+
+// combine is the qualification of two pages: the state that takes precedence
+// and, independently of it, the larger of each count. Counts are not added,
+// since the windows of the pages overlap.
+func combine(a, b marketdata.Qualification) marketdata.Qualification {
+	if b.State.Supersedes(a.State) {
+		a.State = b.State
+	}
+	a.InvalidMonths = max(a.InvalidMonths, b.InvalidMonths)
+	a.UnexplainedBars = max(a.UnexplainedBars, b.UnexplainedBars)
+	a.UnknownMonths = max(a.UnknownMonths, b.UnknownMonths)
+	a.KnownHoleBars = max(a.KnownHoleBars, b.KnownHoleBars)
+	return a
 }
 
 func sameJSON(a, b json.RawMessage) bool {

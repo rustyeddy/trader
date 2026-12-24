@@ -128,10 +128,12 @@ type Result struct {
 	ArchiveFingerprint string
 	// Complete is true only when every page reported complete coverage.
 	Complete bool
-	// Qualification is the coverage state of the range: that of the first page,
-	// which describes the whole range, unless a later page's state supersedes it.
-	// Its State is unknown when the server does not report one, whatever Complete
-	// says.
+	// Qualification is the coverage state of the range, combined from the pages.
+	// State is the one that takes precedence among theirs: the first page's, which
+	// describes the whole range, unless a later page's supersedes it. Each count is
+	// the largest any page reports, not their sum, so the counts may come from
+	// other pages than the state does. A page that reports no qualification counts
+	// as unknown with zero counts, whatever Complete says.
 	Qualification marketdata.Qualification
 	// Pages holds each page's raw coverage and data, in order. Coverage describes
 	// the range once per page, so use Pages, not Coverage, for a multi-page read.
