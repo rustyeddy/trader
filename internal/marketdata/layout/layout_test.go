@@ -216,3 +216,23 @@ func TestVariantPath_Refusals(t *testing.T) {
 	_, err := p.VariantPath("sip")
 	assert.ErrorIs(t, err, layout.ErrInvalidComponent, "the partition is checked too")
 }
+
+func TestValidationPaths(t *testing.T) {
+	path, err := layout.ValidationPath("oanda", "EURUSD", "h1")
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join("oanda", "validation", "EURUSD", "EURUSD-h1.json"), path)
+	lock, err := layout.ValidationLockPath("oanda")
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join("oanda", "validation.lock"), lock)
+
+	for name, args := range map[string][3]string{
+		"source":     {"..", "EURUSD", "h1"},
+		"instrument": {"oanda", "../x", "h1"},
+		"interval":   {"oanda", "EURUSD", "h/1"},
+	} {
+		_, err := layout.ValidationPath(args[0], args[1], args[2])
+		assert.Error(t, err, name)
+	}
+	_, err = layout.ValidationLockPath("a/b")
+	assert.Error(t, err)
+}

@@ -47,7 +47,9 @@ and the instant it was judged at. For each dataset it reports:
               the coverage state of the data held, from its first observed bar to
               its last: complete, qualified, incomplete, invalid or unknown
   validation  what trader data audit finds: months bad, missing or stale, the bad
-              records by reason, and for oanda the cross-check against raw
+              records by reason, and for oanda the cross-check against raw as recorded
+              by trader data verify --sweep, build and refresh (the manifest opens no
+              raw file); "Validated at" is the oldest of those records
 
 A dataset with only raw files has a state and no coverage. --format json prints
 the manifest as one JSON object, the same one GET /v1/marketdata/manifest serves
@@ -96,7 +98,7 @@ func (a *app) runManifest(cmd *cobra.Command, f manifestFlags) error {
 	}
 	_, err = fmt.Fprintf(out, "manifest v%d as of %s, data root %s\n", m.Version, m.AsOf.Format(time.RFC3339), store.Root())
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	_, werr := fmt.Fprintln(w, "Source\tFeed\tInstrument\tInterval\tState\tFreshness\tFirst bar\tLast bar\tLatest expected\tBars\tUnexplained gaps\tBad records\tAudit\tEnrollment\tLast refresh\tCoverage state")
+	_, werr := fmt.Fprintln(w, "Source\tFeed\tInstrument\tInterval\tState\tFreshness\tFirst bar\tLast bar\tLatest expected\tBars\tUnexplained gaps\tBad records\tAudit\tEnrollment\tLast refresh\tCoverage state\tValidated at")
 	err = errors.Join(err, werr)
 	for _, d := range m.Datasets {
 		first, bars, gaps, bad, audit := "-", "-", "-", "-", "-"
@@ -110,10 +112,10 @@ func (a *app) runManifest(cmd *cobra.Command, f manifestFlags) error {
 		if r := d.Enrollment.LastRefresh; r != nil {
 			refreshed = string(r.Result) + " " + r.Ended.UTC().Format("2006-01-02T15:04Z")
 		}
-		_, werr := fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+		_, werr := fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			d.Source, dash(d.Feed), d.Instrument, dash(d.Interval), d.State, d.Freshness.State, first,
 			barTime(d.Freshness.LastBar), barTime(d.Freshness.LatestExpected), bars, gaps, bad, audit,
-			d.Enrollment.State, refreshed, d.Qualification.State)
+			d.Enrollment.State, refreshed, d.Qualification.State, stamp(d.Qualification.ValidatedAt))
 		err = errors.Join(err, werr)
 	}
 	return wrapManifestWrite(errors.Join(err, w.Flush()))

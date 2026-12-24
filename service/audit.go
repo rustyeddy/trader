@@ -25,7 +25,8 @@ var ErrAuditFailed = errors.New("service: audit failed")
 // missing that the calendar does not explain. Sample, when positive, limits the
 // raw cross-check to that many months per instrument (see VerifyRequest); the
 // months and gaps are always checked over the whole range, and the coverage state
-// (InstrumentAudit.Qualification) still cross-checks every month.
+// (InstrumentAudit.Qualification) covers every month from the recorded
+// validation (#846), whatever the sample.
 type AuditRequest struct {
 	Source       string
 	Instruments  []string
@@ -37,6 +38,10 @@ type AuditRequest struct {
 	// observedOnly judges the data held and not how far it reaches: the manifest
 	// audits whole months and reports freshness on its own.
 	observedOnly bool
+	// checkRaw makes such an audit check raw itself instead of taking the
+	// recorded validation: admission of a dataset request (validates), which
+	// writes nothing and must not depend on what a sweep has recorded.
+	checkRaw bool
 }
 
 // AuditMonth is what one month's canonical file came to (see MonthStatus), in
@@ -92,11 +97,6 @@ type AuditPartition struct {
 	Findings  []AuditFinding `json:"findings,omitempty"`
 	Omitted   int            `json:"omitted_findings,omitempty"`
 	Error     string         `json:"error,omitempty"`
-	// digest identifies the canonical file that was checked, so the evidence is
-	// used only for that file (qualify).
-	digest string
-	// rawUnreadable: Error is about the raw, not the canonical file.
-	rawUnreadable bool
 }
 
 // InstrumentAudit is everything found for one instrument: its load, as Status
@@ -104,8 +104,9 @@ type AuditPartition struct {
 type InstrumentAudit struct {
 	SeriesStatus
 	// Qualification is the coverage state of the selection (#840), whatever
-	// AllowBad, AllowMissing and Sample say: months a sample leaves out of Raw are
-	// still cross-checked for it. It does not change OK.
+	// AllowBad, AllowMissing and Sample say. Its raw evidence is the recorded
+	// validation (#846), not Raw, so the two can differ when a file changed since
+	// it was validated. It does not change OK.
 	Qualification marketdata.Qualification `json:"qualification"`
 	Raw           []AuditPartition         `json:"raw"`
 	// MissingTail is the bars expected after the last observed one; absent when
@@ -136,9 +137,12 @@ type AuditSummary struct {
 	RawUnverifiable int `json:"raw_unverifiable"`
 	// RawChecked counts the months cross-checked against raw (all of them, unless
 	// the audit was sampled).
-	RawChecked         int `json:"raw_checked"`
-	RawNoCanonical     int `json:"raw_no_canonical"`
-	RawFindings        int `json:"raw_findings"`
+	RawChecked     int `json:"raw_checked"`
+	RawNoCanonical int `json:"raw_no_canonical"`
+	RawFindings    int `json:"raw_findings"`
+	// rawUnvalidated counts canonical months with no validation on record of the
+	// file read; only the manifest's audit, which reads the record, has any.
+	rawUnvalidated     int
 	InstrumentsFailing int `json:"instruments_failing"`
 	// Suspect adds up the instruments' suspect observations; absent when the
 	// audit does not judge them (see AuditReport.SuspectSkipped).
@@ -254,12 +258,20 @@ func Audit(ctx context.Context, log *slog.Logger, req AuditRequest) (AuditReport
 		if report.Summary.Suspect != nil {
 			auditSuspects(req.Interval, r, &ia, report.Summary.Suspect)
 		}
+		// Read once: the manifest's validation and coverage state come from the
+		// same records.
+		records := recorded(log, source, symbol, req.Interval)
 		if source == SourceOANDA {
-			if err := crossCheck(ctx, log, req, r, &ia, &report.Summary); err != nil {
+			if req.observedOnly && !req.checkRaw { // the manifest: a read, which opens no raw file
+				err = recordedCrossCheck(ctx, r, records, &ia, &report.Summary)
+			} else {
+				err = crossCheck(ctx, log, req, r, &ia, &report.Summary)
+			}
+			if err != nil {
 				return AuditReport{}, err
 			}
 		}
-		if ia.Qualification, err = qualifyAudit(ctx, log, req, source, r, ia.Raw); err != nil {
+		if ia.Qualification, err = qualifyAudit(ctx, log, req, source, r, records); err != nil {
 			return AuditReport{}, err
 		}
 		if !ia.OK {
@@ -276,9 +288,10 @@ func Audit(ctx context.Context, log *slog.Logger, req AuditRequest) (AuditReport
 
 // qualifyAudit is the coverage state of one instrument's audit (qualify), from
 // the audit's load, or from a permissive one when that load failed, and from the
-// months the audit has cross-checked. Only cancellation and a cross-check that
-// could not run are errors.
-func qualifyAudit(ctx context.Context, log *slog.Logger, req AuditRequest, source string, r SeriesResult, raw []AuditPartition) (marketdata.Qualification, error) {
+// recorded validation, never from the audit's own cross-check. Only cancellation
+// is an error.
+func qualifyAudit(ctx context.Context, log *slog.Logger, req AuditRequest, source string, r SeriesResult,
+	records mdservice.Validations) (marketdata.Qualification, error) {
 	got := mdservice.LoadResult{Months: r.Months, Gaps: r.Gaps, Data: r.Data, FirstBar: r.FirstBar, LastBar: r.LastBar}
 	if r.Err != nil { // the gaps may not have been judged: read all that can be
 		var err error
@@ -294,8 +307,8 @@ func qualifyAudit(ctx context.Context, log *slog.Logger, req AuditRequest, sourc
 			return marketdata.Qualification{State: marketdata.CoverageUnknown}, nil
 		}
 	}
-	return qualify(ctx, log, mdservice.QualifyRequest{Source: source, Instrument: r.Instrument, Interval: req.Interval,
-		From: req.From.UTC(), To: req.To.UTC(), AsOf: clock.Clock(), ObservedOnly: req.observedOnly}, got, raw)
+	return qualify(ctx, mdservice.QualifyRequest{Source: source, Instrument: r.Instrument, Interval: req.Interval,
+		From: req.From.UTC(), To: req.To.UTC(), AsOf: clock.Clock(), ObservedOnly: req.observedOnly}, got, records)
 }
 
 // auditTail is the missing tail of one instrument's load. A stale month, or a bad
@@ -368,17 +381,23 @@ func crossCheck(ctx context.Context, log *slog.Logger, req AuditRequest, r Serie
 
 func auditPartition(p PartitionVerification) AuditPartition {
 	ap := AuditPartition{Year: p.Year, Month: int(p.Month), Path: p.Path, State: p.State, RawRows: p.RawRows,
-		Bars: p.Bars, Bad: p.Bad, Explained: p.Explained, Omitted: p.Omitted, digest: p.Digest, rawUnreadable: p.RawUnreadable}
+		Bars: p.Bars, Bad: p.Bad, Explained: p.Explained, Omitted: p.Omitted}
 	if p.Err != nil {
 		ap.Error = p.Err.Error()
 	}
-	for _, f := range p.Findings {
+	ap.Findings = auditFindings(p.Findings)
+	return ap
+}
+
+func auditFindings(findings []Finding) []AuditFinding {
+	var out []AuditFinding
+	for _, f := range findings {
 		af := AuditFinding{Kind: string(f.Kind), RawRow: f.RawRow, Detail: f.Detail}
 		if !f.Time.IsZero() {
 			t := f.Time.UTC()
 			af.Time = &t
 		}
-		ap.Findings = append(ap.Findings, af)
+		out = append(out, af)
 	}
-	return ap
+	return out
 }

@@ -44,6 +44,10 @@ of which series should be maintained or whether last night's update worked.
    no bar at all, is =incomplete=, not =ok=. Each attempt records its =cutoff=,
    the bar it aimed for, so a check judges the attempt against it rather than a
    later clock.
+   A series whose data was published but whose validation could not be recorded (#846)
+   is =failed=, with that reason: the bars stay, and =trader data verify --sweep=
+   records them without downloading. A validation that is recorded as failed does not fail
+   the series: reads say =invalid=.
    A failing series keeps its last usable snapshot; the others go on, and the
    attempt (times, result, error, last bar, state) is recorded in the store.
 4. *OS locks, across processes.* A refresh holds an exclusive advisory lock
@@ -61,7 +65,9 @@ of which series should be maintained or whether last night's update worked.
    results are also in the store (and the corpus manifest, #806). The server
    remembers its last twenty jobs.
 7. *Schedule.* One systemd timer runs =trader data refresh= nightly. Per-market
-   timers only if a market's data turns out to be late.
+   timers only if a market's data turns out to be late. The same unit then runs the
+   validation sweep, =trader data verify --sweep= (#846, ADR-090 section 10), also when
+   the refresh reports a failed series; the unit keeps the refresh's failure status.
 
 * Consequences
 

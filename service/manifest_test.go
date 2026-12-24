@@ -154,6 +154,7 @@ func TestBuildManifest_AMonthWithNoRawCannotBeCertified(t *testing.T) {
 	rawPath, err := oanda.PartitionKey{Symbol: "EURUSD", Interval: oanda.RawH1, Year: 2024, Month: time.January}.Path()
 	require.NoError(t, err)
 	require.NoError(t, os.Remove(filepath.Join(root, rawPath)))
+	sweep(t)
 
 	v := datasetOf(t, manifestAt(t, manifestNow), "oanda", "EURUSD", "h1").Validation
 
@@ -475,7 +476,7 @@ func TestBuildManifest_AMonthOfOnlyBadRecordsIsInvalid(t *testing.T) {
 
 		d := datasetOf(t, manifestAt(t, manifestNow), "oanda", "EURUSD", "h1")
 
-		assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageInvalid, InvalidMonths: 1}, d.Qualification)
+		assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageInvalid, InvalidMonths: 1}, counts(d.Qualification))
 		assert.Nil(t, d.Coverage, "absent with no bar, as before")
 		assert.Nil(t, d.Validation)
 	})
@@ -487,7 +488,7 @@ func TestBuildManifest_AMonthOfOnlyBadRecordsIsInvalid(t *testing.T) {
 
 		d := datasetOf(t, manifestAt(t, manifestNow), "oanda", "EURUSD", "h1")
 
-		assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageInvalid, InvalidMonths: 1}, d.Qualification)
+		assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageInvalid, InvalidMonths: 1}, counts(d.Qualification))
 		assert.False(t, d.Validation.OK)
 		assert.Equal(t, 1, d.Validation.MonthsBad)
 		assert.Equal(t, 1, d.Validation.BadRecords)

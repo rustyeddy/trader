@@ -433,3 +433,26 @@ func TestDataPackages_DoFileIOOnlyThroughStore(t *testing.T) {
 	}
 	assert.Positive(t, checked)
 }
+
+func TestStat_DescribesAFileWithoutFollowingALink(t *testing.T) {
+	root := storetest.Root(t)
+	ctx := context.Background()
+	require.NoError(t, store.Write(ctx, "a/b.csv", []byte("abc")))
+	at := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
+	require.NoError(t, os.Chtimes(filepath.Join(root, "a", "b.csv"), at, at))
+	require.NoError(t, os.Symlink("b.csv", filepath.Join(root, "a", "link")))
+
+	got, err := store.Stat("a/b.csv")
+	require.NoError(t, err)
+	link, err := store.Stat("a/link")
+	require.NoError(t, err)
+	_, missing := store.Stat("a/none")
+	_, outside := store.Stat("../x")
+
+	assert.Equal(t, int64(3), got.Size)
+	assert.True(t, got.ModTime.Equal(at))
+	assert.False(t, got.Symlink)
+	assert.True(t, link.Symlink)
+	assert.ErrorIs(t, missing, fs.ErrNotExist)
+	assert.Error(t, outside)
+}

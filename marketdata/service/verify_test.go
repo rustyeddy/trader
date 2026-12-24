@@ -369,3 +369,24 @@ func joinLines(lines []string) string {
 	}
 	return s
 }
+
+// The digest of a file that cannot be read as canonical is still that of the
+// bytes judged, for Verify and for a load alike (#846).
+func TestVerify_AnUnreadableFileHasTheDigestOfTheBytesJudged(t *testing.T) {
+	storetest.Root(t)
+	p := h1Source(hours(2)...)
+	content := []byte("# schema=canonical-v1\nold\n")
+	require.NoError(t, store.Write(context.Background(), "oanda/canonical/EURUSD/2024/01/EURUSD-2024-01-h1.csv", content))
+
+	got, err := Verify(context.Background(), p)
+	require.NoError(t, err)
+	loaded, _ := Load(context.Background(), LoadRequest{Source: "oanda", Instrument: "EURUSD", Interval: "h1",
+		From: time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), To: time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC),
+		AllowMissing: true, SkipStale: true})
+
+	want := canonical.Fingerprint(content)
+	assert.Equal(t, want, got.Digest)
+	require.Len(t, loaded.Months, 1)
+	assert.True(t, loaded.Months[0].Unreadable)
+	assert.Equal(t, want, loaded.Months[0].Digest)
+}

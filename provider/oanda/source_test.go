@@ -91,3 +91,21 @@ func TestReadSourcePartition_ErrorsAreReportedNotMapped(t *testing.T) {
 	assert.ErrorIs(t, badKey, ErrInstrumentOutOfScope)
 	assert.ErrorIs(t, cancelErr, context.Canceled)
 }
+
+// A malformed partition is an error that still says which bytes it was, so a
+// check of it can be tied to them.
+func TestReadSourcePartition_AMalformedFileStillHasItsFingerprint(t *testing.T) {
+	storetest.Root(t)
+	key := PartitionKey{"EURUSD", RawH1, 2024, time.January}
+	path, err := key.Path()
+	require.NoError(t, err)
+	require.NoError(t, store.Write(context.Background(), path, []byte("junk\n")))
+	fp, err := FingerprintPartition(key)
+	require.NoError(t, err)
+
+	got, err := ReadSourcePartition(context.Background(), key)
+
+	require.ErrorIs(t, err, ErrMalformedData)
+	assert.Equal(t, fp, got.Fingerprint)
+	assert.Empty(t, got.Rows)
+}

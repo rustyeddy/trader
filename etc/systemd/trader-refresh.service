@@ -1,9 +1,10 @@
-# Runs `trader data refresh` once (ADR-101). Started by trader-refresh.timer.
+# Runs `trader data refresh` once (ADR-101), then `trader data verify --sweep`.
+# Started by trader-refresh.timer.
 # Install as a user unit: copy both files to ~/.config/systemd/user/, then
 #   systemctl --user daemon-reload && systemctl --user enable --now trader-refresh.timer
 #   loginctl enable-linger "$USER"   # so the timer runs while you are logged out
 [Unit]
-Description=Trader: refresh the enrolled market-data series
+Description=Trader: refresh the enrolled market-data series and validate the data
 Wants=network-online.target
 After=network-online.target
 
@@ -15,6 +16,9 @@ Type=oneshot
 EnvironmentFile=%h/.config/trader/root.env
 EnvironmentFile=-%h/.config/trader/refresh.env
 # The OANDA token stays in its own file (only the token, chmod 600). Trader reads
-# it only from TRADER_OANDA_TOKEN (ADR-078), so it is set for this run alone.
-Environment=OANDA_TOKEN_FILE=%h/.config/oanda/pat.txt
-ExecStart=/bin/sh -c 'TRADER_OANDA_TOKEN="$$(cat "$$OANDA_TOKEN_FILE")" exec %h/go/bin/trader data refresh --log-output stdout'
+# it only from TRADER_OANDA_TOKEN (ADR-078), so it is set for the refresh alone.
+# After the refresh, whether or not a series failed, the validation sweep checks
+# the files that changed and records the results reads rely on (#846); it needs no
+# credential. The unit fails if either did, with the refresh's status first.
+Environment="OANDA_TOKEN_FILE=%h/.config/oanda/pat.txt"
+ExecStart=/bin/sh -c 'TRADER_OANDA_TOKEN="$$(cat "$$OANDA_TOKEN_FILE")" "$$1" data refresh --log-output stdout; refreshed=$$?; "$$1" data verify --sweep --log-output stdout; swept=$$?; [ "$$refreshed" -eq 0 ] || exit "$$refreshed"; exit "$$swept"' trader "%h/go/bin/trader"

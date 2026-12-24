@@ -45,7 +45,10 @@ For each instrument it combines:
            source (see below)
   state    how qualified the selection is: complete, qualified (known holes only),
            incomplete (unexplained missing bars), invalid or unknown, with the
-           counts behind it; --allow-bad, --allow-missing and --sample do not change it
+           counts behind it; --allow-bad, --allow-missing and --sample do not change it.
+           Its raw evidence is the validation recorded by trader data verify --sweep,
+           build and refresh, and "validated" is when (the oldest month's); a month
+           not validated as it is now is unknown. It can differ from the raw lines
   tail     how many bars the calendar expects after the last observed one, before
            --to and available by now; shown only when there are any
   suspect oanda quotes only: bars of the regular session with few quotes (3 or
@@ -77,7 +80,7 @@ expects a trading session available by now under its availability policy (unless
 exchange holidays expects none), or a file that disagrees with its raw. --format json
 prints the whole report as one JSON object for tools; the default is text. --sample N
 limits the raw cross-check to N months per instrument; months and gaps always cover
-the whole range, and the coverage state still cross-checks every month. h1 and d1 only. It reads only and needs no token or
+the whole range and does not limit the coverage state. h1 and d1 only. It reads only and needs no token or
 network. The data root is --data-root, then ` + envDataRoot + `, then marketdata.root in
 the config file, then the default ` + store.DefaultRoot + `.`,
 		Args: cobra.NoArgs,
@@ -227,6 +230,9 @@ func qualificationText(q service.Qualification) string {
 		if c.n > 0 {
 			s += fmt.Sprintf(", %d %s", c.n, c.what)
 		}
+	}
+	if !q.ValidatedAt.IsZero() {
+		s += ", validated " + q.ValidatedAt.UTC().Format(time.RFC3339)
 	}
 	return s
 }

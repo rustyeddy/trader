@@ -41,7 +41,7 @@ trader                           # backtest the EMAX scenarios and print a summa
 trader data download ...         # download OANDA candles into the raw store
 trader data build ...            # build canonical-v2 bars from the raw store
 trader data status ...           # show which canonical months a range can load
-trader data verify ...           # check canonical bars against the raw they were built from
+trader data verify ...           # check canonical bars against the raw they were built from (--sweep: record it)
 trader data audit ...            # one integrity report for a range (text or JSON)
 trader data summary              # count what the data root holds, per source and interval
 trader data migrate ...          # move an old-layout raw archive to the current layout (dry run unless --apply)

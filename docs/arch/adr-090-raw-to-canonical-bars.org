@@ -418,13 +418,35 @@ cannot be judged prevents =qualified= and =complete=. The counts (=invalid_month
 =unexplained_bars=, =unknown_months=, =known_hole_bars=) keep what the state leaves out.
 
 - *One rule.* =marketdata/service.Qualify= judges the canonical data and the application
-  service adds the raw cross-check of section 8. The audit, the corpus manifest, the REST
+  service adds the recorded result of the raw cross-check of section 8 (below). The audit, the corpus manifest, the REST
   bars endpoint and =barclient= report its result; none has a rule of its own.
 - *Raw is part of the evidence* (owner decision, 2026-12-22: REST and the SDK act as the
-  command line does). It counts only for the very file that was loaded. A raw problem is
+  command line does). A raw problem is
   reported in the state and never refuses or changes the bars. A trade-price series has
   no raw partitions to check. =--sample= limits the audit's report and verdict, not the
   state.
+- *Recorded validation is the evidence* (#846). Checking raw on every read was repeated
+  work on files that rarely change. Each month is validated once, and again when it has
+  changed: the record holds when, the result and the SHA-256 fingerprints of the raw and
+  canonical files checked (=<data root>/oanda/validation=, one file per series, written
+  atomically under a cross-process lock, and only when the files are the same before and
+  after the check and are the bytes the check read). A month is checked again when a
+  fingerprint or a file's modification time differs from the record. Each entry carries a
+  checksum against accidental corruption (not forgery); one that does not match is no
+  record. A recorded pass is withdrawn before its month is checked again, and a month
+  whose pass cannot be withdrawn is not checked, so a known mismatch is never left behind
+  a pass. A record counts only for the very canonical file loaded, so a month
+  never validated or published again is =unknown=. Build and refresh record what they
+  write; =trader data verify --sweep=, nightly (ADR-101), covers the rest. No
+  state-giving read opens a raw file, so a raw change with no rebuild is unseen until the
+  next sweep (accepted); =validated_at=, the oldest over the months judged against raw
+  (loaded and not ignored by =as_of=; bad, stale and missing months neither give nor
+  suppress it), shows the age. A build or refresh that cannot record what it published
+  fails, keeping the bars; one whose validation is recorded as failed succeeds (owner
+  decision, 2026-12-24), and reads say =invalid=. A dataset request's admission check reads raw itself and records
+  nothing.
+  The audit's =raw= list and verdict still check raw when it runs, so they can differ
+  from its state.
 - *Not missing.* Scheduled closures and bars the regular session leaves out are not
   expected, so they never change the state.
 - *Ends of the range.* Section 7 does not judge a bar missing before the first or after

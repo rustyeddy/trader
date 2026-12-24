@@ -101,7 +101,7 @@ func TestAudit_SuspectObservationsAreListedRegularFirstAndNeverChangeTheVerdict(
 	assert.Zero(t, gbp.Suspect.Flagged)
 	assert.True(t, got.OK)
 	assert.Equal(t, gbp.OK, eur.OK)
-	assert.Equal(t, gbp.Qualification, eur.Qualification)
+	assert.Equal(t, counts(gbp.Qualification), counts(eur.Qualification))
 	assert.Equal(t, gbp.Gaps, eur.Gaps)
 	assert.Equal(t, gbp.MissingTail, eur.MissingTail)
 	require.Len(t, eur.Months, 1)

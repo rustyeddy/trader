@@ -281,7 +281,12 @@ func validates(ctx context.Context, log *slog.Logger, inv mdservice.SeriesInvent
 	if inv.Months == 0 || inv.FirstBar.IsZero() {
 		return false, "no canonical bars are published", nil
 	}
-	d, err := manifestDataset(ctx, log, inv, now, Audit)
+	// Raw is checked here, in memory: admission writes nothing (a dry run must
+	// not, ADR-102) and does not depend on what has been recorded.
+	d, err := manifestDataset(ctx, log, inv, now, func(ctx context.Context, log *slog.Logger, req AuditRequest) (AuditReport, error) {
+		req.checkRaw = true
+		return Audit(ctx, log, req)
+	})
 	if err != nil {
 		return false, "", err
 	}

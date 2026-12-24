@@ -792,9 +792,12 @@ func TestCoverageState_AgreesAcrossBarsAuditAndManifest(t *testing.T) {
 			bars, audit := qualifications(t, hour(0), hour(3))
 			m := manifestAt(t, manifestNow)
 
-			assert.Equal(t, tt.want, bars.Coverage.Qualification, "bars")
-			assert.Equal(t, tt.want, audit.Qualification, "audit")
-			assert.Equal(t, tt.want, datasetOf(t, m, "oanda", "EURUSD", "h1").Qualification, "manifest")
+			dataset := datasetOf(t, m, "oanda", "EURUSD", "h1").Qualification
+			assert.Equal(t, tt.want, counts(bars.Coverage.Qualification), "bars")
+			assert.Equal(t, tt.want, counts(audit.Qualification), "audit")
+			assert.Equal(t, tt.want, counts(dataset), "manifest")
+			assert.Equal(t, bars.Coverage.Qualification.ValidatedAt, audit.Qualification.ValidatedAt)
+			assert.Equal(t, bars.Coverage.Qualification.ValidatedAt, dataset.ValidatedAt)
 			assert.Equal(t, tt.complete, bars.Coverage.Complete)
 		})
 	}
@@ -810,9 +813,9 @@ func TestCoverageState_AgreesAcrossBarsAuditAndManifest(t *testing.T) {
 		bars, audit := qualifications(t, utc(2007, 1, 8, 22), utc(2007, 1, 9, 22))
 		m := manifestAt(t, manifestNow)
 
-		assert.Equal(t, want, bars.Coverage.Qualification)
-		assert.Equal(t, want, audit.Qualification)
-		assert.Equal(t, want, datasetOf(t, m, "oanda", "EURUSD", "h1").Qualification)
+		assert.Equal(t, want, counts(bars.Coverage.Qualification))
+		assert.Equal(t, want, counts(audit.Qualification))
+		assert.Equal(t, want, counts(datasetOf(t, m, "oanda", "EURUSD", "h1").Qualification))
 		assert.True(t, bars.Coverage.Complete, "complete keeps counting a known hole as complete")
 	})
 
@@ -822,8 +825,8 @@ func TestCoverageState_AgreesAcrossBarsAuditAndManifest(t *testing.T) {
 
 		bars, audit := qualifications(t, hour(0), hour(3))
 
-		assert.Equal(t, want, bars.Coverage.Qualification)
-		assert.Equal(t, want, audit.Qualification)
+		assert.Equal(t, want, counts(bars.Coverage.Qualification))
+		assert.Equal(t, want, counts(audit.Qualification))
 	})
 
 	t.Run("a missing month is incomplete", func(t *testing.T) {
@@ -832,7 +835,7 @@ func TestCoverageState_AgreesAcrossBarsAuditAndManifest(t *testing.T) {
 
 		bars, audit := qualifications(t, utc(2024, 1, 31, 22), utc(2024, 2, 1, 2))
 
-		assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageIncomplete, UnexplainedBars: 2}, bars.Coverage.Qualification)
+		assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageIncomplete, UnexplainedBars: 2}, counts(bars.Coverage.Qualification))
 		assert.Equal(t, bars.Coverage.Qualification, audit.Qualification)
 	})
 
@@ -843,7 +846,7 @@ func TestCoverageState_AgreesAcrossBarsAuditAndManifest(t *testing.T) {
 
 		bars, audit := qualifications(t, utc(2024, 1, 31, 22), utc(2024, 2, 1, 2))
 
-		assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageInvalid, InvalidMonths: 1}, bars.Coverage.Qualification)
+		assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageInvalid, InvalidMonths: 1}, counts(bars.Coverage.Qualification))
 		assert.Equal(t, bars.Coverage.Qualification, audit.Qualification)
 	})
 }
@@ -858,7 +861,7 @@ func TestCoverageState_CountsTheBarsExpectedBeforeTheFirstOne(t *testing.T) {
 
 	assert.True(t, bars.Coverage.Complete, "unchanged")
 	assert.True(t, audit.OK, "unchanged")
-	assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageIncomplete, UnexplainedBars: 2}, bars.Coverage.Qualification)
+	assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageIncomplete, UnexplainedBars: 2}, counts(bars.Coverage.Qualification))
 	assert.Equal(t, bars.Coverage.Qualification, audit.Qualification)
 }
 
@@ -910,12 +913,17 @@ func TestCoverageState_TheRawCrossCheckIsEvidence(t *testing.T) {
 			root := storetest.Root(t)
 			buildHours(t, "EURUSD", from, 3)
 			tt.spoil(t, root)
+			sweep(t)
 
 			bars, audit := qualifications(t, from, to)
+			dataset := datasetOf(t, manifestAt(t, manifestNow), "oanda", "EURUSD", "h1").Qualification
 
-			assert.Equal(t, tt.want, bars.Coverage.Qualification, "bars")
-			assert.Equal(t, tt.want, audit.Qualification, "audit")
-			assert.Equal(t, tt.want, datasetOf(t, manifestAt(t, manifestNow), "oanda", "EURUSD", "h1").Qualification, "manifest")
+			assert.Equal(t, tt.want, counts(bars.Coverage.Qualification), "bars")
+			assert.Equal(t, tt.want, counts(audit.Qualification), "audit")
+			assert.Equal(t, tt.want, counts(dataset), "manifest")
+			assert.False(t, bars.Coverage.Qualification.ValidatedAt.IsZero())
+			assert.Equal(t, bars.Coverage.Qualification.ValidatedAt, audit.Qualification.ValidatedAt)
+			assert.Equal(t, bars.Coverage.Qualification.ValidatedAt, dataset.ValidatedAt)
 			assert.True(t, bars.Coverage.Complete, "complete does not judge raw")
 			assert.Len(t, bars.Bars, 3)
 			strict := barsReq(from, to)
@@ -927,13 +935,14 @@ func TestCoverageState_TheRawCrossCheckIsEvidence(t *testing.T) {
 }
 
 // A sample limits what the audit reports and fails on, not the state.
-func TestCoverageState_ASampledAuditStillChecksEveryMonth(t *testing.T) {
+func TestCoverageState_ASampledAuditsStateStillCoversEveryMonth(t *testing.T) {
 	storetest.Root(t)
 	buildHours(t, "EURUSD", utc(2024, 1, 31, 23), 3) // to February 1 01:00
 	// Only January is sampled, and February's raw changed after the build.
 	require.NoError(t, oanda.WritePartition(context.Background(),
 		oanda.PartitionKey{Symbol: "EURUSD", Interval: oanda.RawH1, Year: 2024, Month: time.February},
 		[]oanda.Record{rec(utc(2024, 2, 1, 5), true)}, false))
+	sweep(t)
 	req := auditReq("EURUSD")
 	req.From, req.To, req.Sample = utc(2024, 1, 31, 23), utc(2024, 2, 1, 2), 1
 
@@ -942,7 +951,7 @@ func TestCoverageState_ASampledAuditStillChecksEveryMonth(t *testing.T) {
 	require.NoError(t, err, "the verdict covers the sample only, as before")
 	assert.Len(t, got.Instruments[0].Raw, 1)
 	assert.Equal(t, 1, got.Summary.RawChecked)
-	assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageInvalid, InvalidMonths: 1}, got.Instruments[0].Qualification)
+	assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageInvalid, InvalidMonths: 1}, counts(got.Instruments[0].Qualification))
 }
 
 // Freshness is how far a series reaches, reported on its own: the same data gets
@@ -956,7 +965,7 @@ func TestCoverageState_FreshnessDoesNotChangeTheState(t *testing.T) {
 
 	require.Equal(t, FreshCurrent, current.Freshness.State)
 	require.Equal(t, FreshBehind, behind.Freshness.State)
-	assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageComplete}, current.Qualification)
+	assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageComplete}, counts(current.Qualification))
 	assert.Equal(t, current.Qualification, behind.Qualification)
 }
 
@@ -1037,5 +1046,20 @@ func TestLoadSeries_SeriesGapsAreEachInstrumentsOwn(t *testing.T) {
 		require.Len(t, r.Gaps, 1)
 		assert.Empty(t, r.Gaps[0].Instrument, "SeriesResult.Gaps is as it was: no instrument")
 		assert.Equal(t, r.Gaps[0].Start, r.Series.Gaps[0].Start)
+	}
+}
+
+// counts is q without when it was validated, which its own tests check.
+func counts(q marketdata.Qualification) marketdata.Qualification {
+	q.ValidatedAt = time.Time{}
+	return q
+}
+
+// sweep validates every month held whose record does not cover its files.
+func sweep(t *testing.T) {
+	t.Helper()
+	err := SweepValidation(context.Background(), nil, SweepRequest{}, nil)
+	if !errors.Is(err, ErrVerifyFailed) {
+		require.NoError(t, err)
 	}
 }

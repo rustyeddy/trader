@@ -510,7 +510,7 @@ func TestReadBars_AMixedSeriesIsRefusedAsInvalid(t *testing.T) {
 	require.ErrorIs(t, err, ErrBarsMixed)
 	assert.Empty(t, page.Bars)
 	assert.False(t, page.Coverage.Complete)
-	assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageInvalid}, page.Coverage.Qualification)
+	assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageInvalid}, counts(page.Coverage.Qualification))
 }
 
 // Where the calendar cannot judge the tail the range is not complete, and the
@@ -541,7 +541,7 @@ func qualificationOf(t *testing.T, req BarsRequest) marketdata.Qualification {
 	if !errors.Is(err, ErrNoData) {
 		require.NoError(t, err)
 	}
-	return p.Coverage.Qualification
+	return counts(p.Coverage.Qualification)
 }
 
 // hoursBut writes January 2024 raw hours from the 9th to the 22nd, without those
@@ -559,11 +559,12 @@ func hoursBut(t *testing.T, leftOut ...time.Time) {
 }
 
 // rewriteRaw replaces a raw EURUSD h1 month of 2024 without building it, so it
-// disagrees with the canonical file.
+// disagrees with the canonical file, and sweeps, as the nightly run would.
 func rewriteRaw(t *testing.T, month time.Month, records ...oanda.Record) {
 	t.Helper()
 	key := oanda.PartitionKey{Symbol: "EURUSD", Interval: oanda.RawH1, Year: 2024, Month: month}
 	require.NoError(t, oanda.WritePartition(context.Background(), key, records, false))
+	sweep(t)
 }
 
 // Later data the load reads does not change a replay's state (#848): a gap after
@@ -597,7 +598,7 @@ func TestReadBars_AsOfStateIsTheSameForEveryToAfterIt(t *testing.T) {
 		req.To = to
 		p, err := ReadBars(context.Background(), nil, req)
 		require.NoError(t, err)
-		assert.Equal(t, want, p.Coverage.Qualification, "to %s", to)
+		assert.Equal(t, want, counts(p.Coverage.Qualification), "to %s", to)
 		if bars == nil {
 			bars = p.Bars
 		}
@@ -696,7 +697,7 @@ func TestReadBars_AsOfStateOnContinuationPagesLeavesTheOtherCoverageAlone(t *tes
 		if i < 3 { // the windows that start before the 10:00 gap ends
 			want = marketdata.Qualification{State: marketdata.CoverageIncomplete, UnexplainedBars: 1}
 		}
-		assert.Equal(t, want, p.Coverage.Qualification, "page %d", i+1)
+		assert.Equal(t, want, counts(p.Coverage.Qualification), "page %d", i+1)
 		assert.False(t, p.Coverage.Complete, "page %d: the later gap", i+1)
 		assert.Positive(t, p.Coverage.Summary.GapsUnexplained, "page %d", i+1)
 	}
@@ -751,5 +752,5 @@ func TestReadBars_AsOfStateOfASeriesMixedOnlyLaterDependsOnTo(t *testing.T) {
 	page, err := ReadBars(context.Background(), nil, req)
 
 	require.ErrorIs(t, err, ErrBarsMixed)
-	assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageInvalid}, page.Coverage.Qualification)
+	assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageInvalid}, counts(page.Coverage.Qualification))
 }

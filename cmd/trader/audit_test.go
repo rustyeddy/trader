@@ -368,9 +368,12 @@ func TestDataAuditAndManifest_ShowTheSameCoverageState(t *testing.T) {
 	manifestJSON, err := runManifest(t, root, "--format", "json")
 	require.NoError(t, err)
 
-	assert.Contains(t, text, "  coverage state: incomplete, 1 unexplained bars\n")
+	assert.Contains(t, text, "  coverage state: incomplete, 1 unexplained bars, validated ")
 	var audit service.AuditReport
 	require.NoError(t, json.Unmarshal([]byte(auditJSON), &audit))
+	at := audit.Instruments[0].Qualification.ValidatedAt
+	require.False(t, at.IsZero(), "the build recorded the validation")
+	want.ValidatedAt = at
 	assert.Equal(t, want, audit.Instruments[0].Qualification)
 	assert.True(t, audit.OK, "accepted missing data passes the audit and is still incomplete")
 	var manifest service.Manifest

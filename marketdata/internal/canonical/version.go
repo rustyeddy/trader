@@ -189,17 +189,19 @@ func (s Series) Read(ctx context.Context, k Key) (File, error) {
 		}
 		return File{}, fmt.Errorf("canonical: %w", err)
 	}
+	// A file that is read and refused still says which bytes it was.
+	refused := File{Digest: Fingerprint(data)}
 	if err := s.checkDigest(k, path, data); err != nil {
-		return File{}, err
+		return refused, err
 	}
 	f, err := Decode(bytes.NewReader(data))
 	if err != nil {
-		return File{}, fmt.Errorf("%s: %w", path, err)
+		return refused, fmt.Errorf("%s: %w", path, err)
 	}
 	if f.Key != k {
-		return File{}, fmt.Errorf("%w: %s: header names %+v, the path names %+v", ErrMalformedData, path, f.Key, k)
+		return refused, fmt.Errorf("%w: %s: header names %+v, the path names %+v", ErrMalformedData, path, f.Key, k)
 	}
-	f.Digest = Fingerprint(data)
+	f.Digest = refused.Digest
 	return f, nil
 }
 
