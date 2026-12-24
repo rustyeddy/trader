@@ -18,8 +18,9 @@ const (
 	// on the reviewed list of known provider holes (ADR-090 section 7).
 	GapKnownHole GapKind = "known_hole"
 	// GapUnexplained: bars are missing that neither the calendar nor the list of
-	// known provider holes explains. A load fails on one unless the request allows
-	// missing data, and only then does one reach a Series.
+	// known provider holes explains. A load fails on one between its bars unless the
+	// request allows missing data, and only then does its Series list it. A backtest
+	// also lists one it finds between its warm-up and its range, strict or not.
 	GapUnexplained GapKind = "unexplained"
 )
 

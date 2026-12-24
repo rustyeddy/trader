@@ -330,7 +330,8 @@ pure function, still no =Calendar= interface):
 - A missing bar before the first or after the last bar of the range is not judged: a
   candle still forming is never stored (section 3), so an absent last bar is not
   proof of a gap. The download logs how many forming candles it declined to store
-  and prints the count; nothing is written for them.
+  and prints the count; nothing is written for them. A backtest loads its warm-up and
+  its range separately and judges the stretch between them itself (section 11, #869).
 - A calendar rule is not part of a canonical file, so changing it needs no rebuild.
   Another provider gets its own rule.
 
@@ -535,13 +536,22 @@ service's =Gap= and =GapKind= are aliases. A =Series= has =Gaps=, next to =Bars=
   reversed selection matches nothing. =KnownHolesIn= is unchanged for its other callers.
 - An unexplained gap that the load classified and an excluded bar (the weekly close)
   bounds, before the first selected bar or after the last, is kept. Only the load judged
-  it. A known hole there is the one head or tail finds, listed once. No unexplained gap
-  is made up for a stretch no load judged, and strictness is as before.
+  it. A known hole there is the one head or tail finds, listed once. No load makes up an
+  unexplained gap for a stretch it did not judge, and a load's strictness is as before.
 - A backtest has one list per instrument over the warm-up month, the range and the
-  stretch between them, joined by one rule. The join does no new unexplained-gap
-  detection. A side's own gaps are its =Series.Gaps= when it selected a bar, and, when it
-  selected none (it has only excluded bars, or none), what its load classified between
-  the bars it saw. Unexplained gaps are all kept. Known holes are asked for once with
+  stretch between them, joined by one rule. A side's own gaps are its =Series.Gaps= when
+  it selected a bar, and, when it selected none (it has only excluded bars, or none), what
+  its load classified between the bars it saw. Unexplained gaps are all kept. Neither load
+  judges the stretch from the last bar the warm-up observed to the first bar the range
+  observed, so the join judges it (=UnexplainedBetween=, #869), by the calendar, as a gap
+  between two bars of one load is judged: an unexplained gap there is listed whole and
+  once, wherever it lies across =From=. Excluded bars are observed, so one bounds such a
+  gap and is never counted as missing. With no observed bar on one side nothing bounds a
+  stretch, and missing bars at the start of a range with no warm-up bar, or after its last
+  bar, stay unjudged. A strict run *completes with a warning* for such a gap (owner
+  decision, 2026-12-24), as for one in the warm-up; an unexplained gap between two bars of
+  the range still fails it. The gap is then like any other: a strategy is told of it with
+  the first bar after it and the entry rule applies. Known holes are asked for once with
   =KnownHolesIn=, uncut, over the stretch the loads left unjudged: from the last warm-up
   bar (the request's =From= when the warm-up selected none) to the first range bar (the
   request's =To= when the range selected none); the known holes either side listed there,
@@ -866,6 +876,7 @@ position; none is judged.
 | Trade exposure and summary =missing=                         | built (#843, fourth step)  |
 | Do not enter across missing observations, EMAX drops a flip's open across a gap, =rule= and =entries_cancelled= in the record | built (#849)               |
 | Strategy protocol: opt-in gaps for remote workers            | built (#850)               |
+| Unexplained gaps between the warm-up and the range           | built (#869)               |
 
 ** 12. Suspect observations (#841)
 

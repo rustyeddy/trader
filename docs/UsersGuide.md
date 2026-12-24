@@ -809,7 +809,9 @@ as the run request's `source` (package `strategy`), and accepts a research-only 
 `"research_only": true`, as `--research-only` does.
 Bars are loaded as `trader data status` describes, with the same options and the same
 `--allow-bad` and `--allow-missing`; by default a stale, missing or bad month, or an
-unexplained gap inside the series, fails the run, and nothing is replayed unless every instrument loaded. Every bar available
+unexplained gap inside the series, fails the run, and nothing is replayed unless every instrument loaded.
+(Bars missing across the start of the range, after the last bar of the month before, only warn; see the
+run record below.) Every bar available
 at the same instant reaches the strategy together; an instrument with no bar at that
 instant is absent, never carried forward. When a series has known holes or allowed
 unexplained gaps between its bars, EMAX is told of each one with the first bar after it,
@@ -1417,11 +1419,15 @@ missing). Three files are enough to read a run:
   of the range is one warning from where it began (from the start of the range when
   the warm-up has no bar the run uses). A run that allows missing data
   (`--allow-missing`) also lists the gaps nothing explains, with `kind`
-  `unexplained`; the warm-up always allows them. A year-end closure and a weekend are
+  `unexplained`; the warm-up always allows them. So does the start of the range: bars
+  missing between the warm-up's last bar and the range's first are listed as one
+  `unexplained` gap, wherever the range starts in or after it, and the run completes
+  even without `--allow-missing`. Missing bars at the start of a range with no warm-up
+  bar before them, or after its last bar, are not judged. A year-end closure and a weekend are
   never warnings. A known hole is not counted as a missing bar after the last one, so
   a strict read of a range that ends on one is complete. Each is also logged as a
-  warning on stderr. An unexplained gap still fails the run unless missing data is
-  allowed. A gap does not stop the run: the replay goes from the bar before it to the
+  warning on stderr. An unexplained gap between two bars of the range still fails the
+  run unless missing data is allowed. A gap does not stop the run: the replay goes from the bar before it to the
   bar after it. But an entry order (market, limit or stop) decided before the gap's end
   is cancelled in the frame of the first bar after the gap, with a reason that names the
   gap, and the strategy is told by an ordinary cancelled event (rule

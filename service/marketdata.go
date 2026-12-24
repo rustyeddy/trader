@@ -405,6 +405,9 @@ type SeriesResult struct {
 	Data *DataInfo
 	// Excluded counts the bars the regular-session selection left out.
 	Excluded int
+	// observedFirst and observedLast are LoadResult.ObservedEnds, which a backtest
+	// needs to judge the stretch between its warm-up and its range (runGaps).
+	observedFirst, observedLast time.Time
 	// Inputs identify the canonical months of quote data that were read.
 	Inputs []PartitionInput
 	// Err is why the instrument could not be loaded: an incomplete range, a gap
@@ -515,6 +518,7 @@ func LoadSeries(ctx context.Context, log *slog.Logger, req LoadRequest) ([]Serie
 		}
 		res := SeriesResult{Instrument: symbol, Series: got.Series, Months: got.Months, Gaps: got.Gaps, Data: got.Data,
 			FirstBar: got.FirstBar, LastBar: got.LastBar, Excluded: len(got.Excluded), Inputs: got.Inputs, Err: err}
+		res.observedFirst, res.observedLast = got.ObservedEnds()
 		if err != nil {
 			failed++
 			log.Warn("series not loaded", "symbol", symbol, "error", err)
