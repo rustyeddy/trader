@@ -607,7 +607,8 @@ res, err := c.Bars(ctx, barclient.Request{Instrument: "EURUSD", Interval: "h1", 
   inside the first's), so the counts and the state can come from different pages.
   `Page.Qualification` has each page's own. A server or saved export that reports none
   gives `unknown` with zero counts; a state the client does not know is `ErrMismatch`.
-  `Strict` still tests `complete`: to require every expected bar, check `Result.Qualification.State == marketdata.CoverageComplete`.
+  `Strict` still tests `complete`: to require every expected bar, check
+  `Result.Qualification.State == marketdata.CoverageComplete`.
 - A range refused for its data (`incomplete`, `no_data`, `mixed_series`) is a
   `*barclient.CoverageError`: use `errors.As` to read its `Qualification`, which is `unknown`
   when the server sent none. `errors.Is` with the sentinels works as before.
