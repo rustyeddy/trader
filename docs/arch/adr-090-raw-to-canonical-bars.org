@@ -541,9 +541,20 @@ and the bars' times; =Kind= is a classification made afterwards from the reviewe
    kinds of gap than closures (a known hole, and an unexplained gap a run allowed) get
    the same rule; a closure, a weekend and a session exclusion are not gaps and keep
    today's behaviour exactly. This changes trading results of runs that cross a gap with
-   an entry pending: it is its own change (#849), and is not built. The owner also decided
-   that EMAX will send no opposite open when a gap falls between a flip's crossover and
-   that open, and will stay flat until its next crossover (#849, not built).
+   an entry pending. Built in #849 (rule =entries-not-across-gaps-v1=, =GapRule=): in
+   =broker.onFrame=, after the frame checks and before expiry and fills, every open
+   (market, limit or stop) of the gap's instrument whose =decidedAt= is before the gap's
+   End is cancelled with =cancelWhere=, once per gap, only in the frame that carries the
+   gap. =decidedAt= is the availability of the frame the strategy saw when it sent the
+   order (stamped by =trader.onFrame=); an order with no =decidedAt= is kept. The strategy
+   hears it as the ordinary cancelled event of that frame, with the reason "across a
+   <kind> gap: N bars missing from <Start> to <End>". Closes, protective stops and targets
+   are never cancelled. The owner also decided that EMAX sends no opposite open when a gap
+   falls between a flip's crossover and that open, and stays flat until its next crossover:
+   =emax.onGaps= treats the signal as used (the state after a rejected open). Open choices
+   taken: the gap's own frame is the one that cancels, so an entry decided on the bar that
+   closes a gap, or later, is kept; an entry decided before an instrument's first bar is
+   cancelled only by a gap whose End is after the decision.
 2. *Exits.* An exit that falls in a gap waits for the next valid bar and fills at that
    bar's real prices, never at a level assumed to have traded inside the gap. The engine
    already does this (stops, targets and trailing stops are tested only against observed
@@ -599,7 +610,7 @@ be at =End= (a weekend, or a change of class, ends a gap before it). A gap befor
 instrument's first selected bar is attached to that bar like any other (the engine's
 record holds it; the entry rule, #849, uses it: the owner decided, on 2026-12-23, that an
 entry waiting before an instrument's first bar is cancelled when known missing
-observations come right before that bar; it is not built here). A gap with no selected bar
+observations come right before that bar). A gap with no selected bar
 after it is attached to nothing and is for reports. What a strategy is told is a separate
 filter: a gap that follows a bar
 the strategy was given (a strategy that is not a =warmer= is never given the warm-up
@@ -672,7 +683,7 @@ adds no per-position bars: a position is marked =tail_gap= and the gap is in =ta
 A trade or position is listed (=trades=, =open=) only when a flag is set;
 =trades_affected= and =open_affected= are the counts. The observed P&L is split in
 =realized_affected= and =realized_unaffected=, which add up to the summary's =realized=.
-=rule= and =entries_cancelled= are left out until the entry rule (#849) adds them.
+=rule= (=entries-not-across-gaps-v1=) and =entries_cancelled= (entries the rule cancelled) are part of =missing= and so appear only in a run that lists a gap; a run with no gap is unchanged. Older records without them still read. Under the rule an entry never crosses a closed gap, so the =entry= flag below cannot occur in an engine run (it remains a check on the arithmetic), and =pending_across_gaps= can only count a tail gap.
 
 *The text* (after the open positions), for the run of one gap, and for several:
 
@@ -753,7 +764,7 @@ position; none is judged.
 | Indicator gap tracking (=NoteGap=, =Gaps()=)                 | built (#843, second step)  |
 | The replay reveals gaps to strategies (=gapAware=), EMAX notes them | built (#843, third step) |
 | Trade exposure and summary =missing=                         | built (#843, fourth step)  |
-| Do not enter across missing observations                     | not built (#849)           |
+| Do not enter across missing observations, EMAX drops a flip's open across a gap, =rule= and =entries_cancelled= in the record | built (#849)               |
 | Strategy protocol: opt-in gaps for remote workers            | not built (#850)           |
 
 ** 12. Suspect observations (#841)

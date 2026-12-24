@@ -1352,9 +1352,13 @@ missing). Three files are enough to read a run:
   never warnings. A known hole is not counted as a missing bar after the last one, so
   a strict read of a range that ends on one is complete. Each is also logged as a
   warning on stderr. An unexplained gap still fails the run unless missing data is
-  allowed. Nothing about trading changes: these are reports, and the replay goes from
-  the bar before a gap to the bar after it (see ADR-090 section 11 for what is
-  planned: marked indicators and trades, and not entering across a gap, #849). A range that holds a
+  allowed. The replay goes from the bar before a gap to the bar after it, and an
+  entry order decided before a gap's end is cancelled when the gap closes (rule
+  `entries-not-across-gaps-v1`, ADR-090 section 11): results over a range with a known hole or
+  an allowed unexplained gap can therefore differ from earlier versions, and EMAX sends no
+  opposite open after a gap that falls between a crossover and that open. The run record's
+  `missing` carries `rule` and `entries_cancelled` for a run with a gap; a run with no gap is unchanged.
+  Exits are not changed. A range that holds a
   [spread shift](#spread-shifts) has a warning of `kind` `spread_shift`: `start` is
   when it began and `spread` holds the median spread `before` and `after` and their
   `ratio`; it has no `end` or `bars`.

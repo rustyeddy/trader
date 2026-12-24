@@ -317,10 +317,10 @@ account and broker (`replay.go`, `backtest.go`):
   place the engine reads it. Its cursor passes over every selected bar of a series,
   warm-up bars included, whatever the strategy, and attaches each gap to the first bar
   for its instrument with `Time >= End`, the first bar included, so a gap before it is
-  attached to it (the entry rule, #849, uses that); a gap with no bar after it is
+  attached to it (the entry rule, #849, uses that: `broker.cancelAcrossGaps` cancels, in the frame that carries the gap and before expiry and fills, the opens of the instrument decided before the gap's End); a gap with no bar after it is
   attached to nothing. A gap on a warm-up first bar belongs to that warm-up bar, not to a
   live frame. `frame.gaps` is that record for the live bars, the same
-  for every strategy (it is what #849 and the exposure step read); `frame.told` is the
+  for every strategy (it is what the entry rule, #849, and the exposure step read); `frame.told` is the
   part a strategy that implements the unexported optional `gapAware` (`onGaps`) is told:
   gaps that follow a bar it was given (never one before its first bar). In
   `trader.onFrame` the order is: broker, then `onGaps`, then feedback, then the bars. A frame the broker refuses tells it nothing, and
