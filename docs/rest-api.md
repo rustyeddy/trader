@@ -269,8 +269,8 @@ what cannot be judged prevents `qualified` and `complete`.
 ### The state as of an earlier time
 
 When `as_of` is earlier than now, `qualification` judges only what was due by it, on every
-page, so a replay sees nothing later and the same `as_of` gives the same state for every
-`to` after it:
+page, so the same `as_of` gives the same state for every `to` after it, except when the
+load itself is refused or fails (below):
 
 - a missing bar, unexplained or a known hole, counts only if it would have been available
   by `as_of`, wherever it lies; of a gap spanning `as_of` only the bars due by then count;
@@ -287,10 +287,22 @@ A selection with no month starting by `as_of` is `unknown`. Two limits:
 
 Only the state follows this rule. `complete`, `partial=false`, `summary`, `months` and
 `gaps` still count and list what lies later than `as_of`, so a strict replay can be
-refused for a later gap. A series whose months are not one series is still refused
-(`mixed_series`), wherever in the range they are. To keep later data out of those too,
-set `to` to `as_of`. Without `as_of`, or with one that is not earlier than now, nothing
-is left out. The audit and the manifest take no `as_of`.
+refused for a later gap. Without `as_of`, or with one that is not earlier than now,
+nothing is left out. The audit and the manifest take no `as_of`.
+
+The load comes before the state, so a month starting after `as_of` still counts when it
+stops the load:
+
+- months that are not one series are refused (`422 mixed_series`, state `invalid`), even if
+  only a later month differs
+  ([#863](https://github.com/rustyeddy/trader/issues/863));
+- a file that cannot be read because of an I/O error fails the whole read
+  (`500 internal`, no state). A malformed file is different: it is an unreadable month,
+  and a later one is ignored.
+
+Setting `to` to `as_of` keeps later months out of the load. It does not cut the month
+containing `as_of`: bad records count by month, so one later in a month already in the
+range still makes `complete` false and can refuse a strict read.
 
 Examples, for `EURUSD` `h1` over one Tuesday:
 

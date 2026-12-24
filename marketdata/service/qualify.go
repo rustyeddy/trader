@@ -56,7 +56,9 @@ func (r QualifyRequest) Ignores(m MonthStatus) bool {
 // unknown, and the rest of the selection is still judged. A bar is never created,
 // moved or filled.
 func Qualify(req QualifyRequest, got LoadResult) marketdata.Qualification {
-	got.Months = slices.DeleteFunc(slices.Clone(got.Months), req.Ignores)
+	if req.Replay {
+		got.Months = slices.DeleteFunc(slices.Clone(got.Months), req.Ignores)
+	}
 	var q marketdata.Qualification
 	var stale []time.Time // the first instant of each month no bar is judged in
 	read := false

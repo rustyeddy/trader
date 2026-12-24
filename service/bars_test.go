@@ -566,7 +566,7 @@ func rewriteRaw(t *testing.T, month time.Month, records ...oanda.Record) {
 	require.NoError(t, oanda.WritePartition(context.Background(), key, records, false))
 }
 
-// Later data does not change a replay's state, whatever `to` (#848): a gap after
+// Later data the load reads does not change a replay's state (#848): a gap after
 // as_of, a month that disagrees with its raw, a bad one, a missing one and a stale
 // one.
 func TestReadBars_AsOfStateIsTheSameForEveryToAfterIt(t *testing.T) {
@@ -735,4 +735,21 @@ func TestReadBars_AsOfStateOfARangeWithNothingDueYetHeld(t *testing.T) {
 		req.To = to
 		assert.Equal(t, want, qualificationOf(t, req), "to %s", to)
 	}
+}
+
+// The accepted exception to one as_of giving one state for every `to` (#863): the
+// load refuses months that are not one series before the state is judged, even
+// when only a month starting after as_of differs.
+func TestReadBars_AsOfStateOfASeriesMixedOnlyLaterDependsOnTo(t *testing.T) {
+	mixSPY(t)
+	req := BarsRequest{Source: SourceStooq, Instrument: "SPY", Interval: "d1",
+		From: utc(2024, 3, 28, 0), To: utc(2024, 4, 1, 0), AsOf: utc(2024, 3, 28, 20)}
+
+	assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageComplete}, qualificationOf(t, req))
+
+	req.To = req.To.Add(time.Nanosecond)
+	page, err := ReadBars(context.Background(), nil, req)
+
+	require.ErrorIs(t, err, ErrBarsMixed)
+	assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageInvalid}, page.Coverage.Qualification)
 }
