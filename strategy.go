@@ -44,8 +44,9 @@ type warmer interface {
 // none before the first bar of an instrument it was given (the engine keeps those, for
 // its own rules), and none after the last.
 // During the warm-up the gaps of the warm-up bars are told before those bars are given
-// to warm. A strategy that does not implement it, a remote one included, is not told and
-// behaves as it always did; the engine's own record of the gaps does not depend on it.
+// to warm. A strategy that does not implement it, a remote one included, is not told;
+// the engine's own record of the gaps does not depend on it, and its entries
+// are cancelled across a gap by the broker (GapRule) all the same.
 //
 // The gaps are borrowed: read-only, and valid only for the call. onGaps only updates
 // the strategy's own state (as EMAX notes the gap on its indicators). It returns no
@@ -123,12 +124,25 @@ func (e *emax) warm(_ context.Context, bars []marketdata.Bar) error {
 
 // onGaps tells both EMAs that observations are missing before the bar this frame
 // delivers, which is the next one they are fed, in the warm-up or in the run. The EMAs
-// keep running: the gap changes no value and no signal, only what they report in
+// keep running: the gap changes no value and no crossover, only what they report in
 // Gaps. EMAX trades one instrument, so every gap told to it is its own.
+//
+// It also drops the second half of a flip that a gap falls inside (#849). The crossover
+// chose the opposite side on the last bar before the gap and the close went out; the
+// open would be sent on this frame's bar, after the gap, on a signal from before it. The
+// engine's rule cancels entries that wait across a gap but does not see this one, which
+// is not yet sent. EMAX treats the signal as used, as after a rejected open: it sends no
+// open and stays flat until its next crossover, which can be the bar that closes the gap: a
+// signal decided on that bar is a new one. A gap on the crossover bar itself is told
+// before that bar, when nothing is pending, and changes nothing.
 func (e *emax) onGaps(gaps []marketdata.Gap) {
-	if len(gaps) > 0 {
-		e.emaShort.NoteGap()
-		e.emaLong.NoteGap()
+	if len(gaps) == 0 {
+		return
+	}
+	e.emaShort.NoteGap()
+	e.emaLong.NoteGap()
+	if e.pending != noDirection {
+		e.pos, e.pending, e.exited = e.pending, noDirection, true
 	}
 }
 

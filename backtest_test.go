@@ -885,32 +885,32 @@ func TestBacktestRunSeries_AStrategyThatIsNotGapAwareIsUnaffectedByGaps(t *testi
 	assert.Equal(t, plain, withGaps)
 }
 
-// orderSpy opens a position on the first bar and records, at each call, whether the
-// broker has filled it: the gap must be told before the broker processes its frame, and
-// the bars must be seen after.
+// orderSpy sends an open on the first bar and records, at each call, what became of it:
+// the strategy is told of a gap after the broker has processed the frame (the open
+// decided before the gap is cancelled there), and sees the bars after.
 type orderSpy struct {
 	account *account
-	opened  bool
+	order   *order
 	log     []string
 }
 
 func (s *orderSpy) name() string { return "orderspy" }
 func (s *orderSpy) init() error  { return nil }
 func (s *orderSpy) onGaps(gaps []marketdata.Gap) {
-	s.log = append(s.log, fmt.Sprintf("gap positions=%d", len(s.account.positions)))
+	s.log = append(s.log, fmt.Sprintf("gap cancelled=%t", s.order.state == stateCancelled))
 }
 
 func (s *orderSpy) onBars(_ context.Context, bars []marketdata.Bar) ([]*order, error) {
 	s.log = append(s.log, fmt.Sprintf("bars positions=%d", len(s.account.positions)))
-	if s.opened {
+	if s.order != nil {
 		return nil, nil
 	}
-	s.opened = true
-	return []*order{{instrument: "EURUSD", direction: long, action: open, orderType: marketOrder,
-		price: px(100000), stopLoss: px(99000), Time: bars[0].Time}}, nil
+	s.order = &order{instrument: "EURUSD", direction: long, action: open, orderType: marketOrder,
+		price: px(100000), stopLoss: px(99000), Time: bars[0].Time}
+	return []*order{s.order}, nil
 }
 
-// The order inside the frame: the broker processes the frame first (it fills the order
+// The order inside the frame: the broker processes the frame first (it cancels the open
 // decided on the bar before the gap), then the strategy is told of the gap, and only then
 // sees the frame's bars. The callback therefore cannot influence the frame's execution.
 func TestBacktestRunSeries_AGapIsToldAfterTheBrokerProcessesTheFrameAndBeforeTheBars(t *testing.T) {
@@ -921,7 +921,7 @@ func TestBacktestRunSeries_AGapIsToldAfterTheBrokerProcessesTheFrameAndBeforeThe
 	require.NoError(t, (&backtest{}).runSeries(context.Background(), tr,
 		gapped(hSeries("EURUSD", 0, 3), holeBetween("EURUSD", 1, 3))))
 
-	assert.Equal(t, []string{"bars positions=0", "gap positions=1", "bars positions=1"}, spy.log)
+	assert.Equal(t, []string{"bars positions=0", "gap cancelled=true", "bars positions=0"}, spy.log)
 }
 
 // kinds is the log without times: what was told, in order.
@@ -943,18 +943,15 @@ func TestBacktestRunSeriesFrom_AMixedWarmAndLiveFrameTellsEachGapWithItsOwnBars(
 		hbar("GBPUSD", hour(2), 100000, 100000), hbar("GBPUSD", hour(4).Add(30*time.Minute), 100000, 100000)}}
 	gbp.Bars[1].AvailableAt = hour(6) // with EURUSD's hour-5 bar
 	gbp.Gaps = []marketdata.Gap{{Instrument: "GBPUSD", Kind: marketdata.GapKnownHole, Start: hour(3), End: hour(4).Add(30 * time.Minute), Bars: 1}}
-	var frames []frame
 	tr, _ := pairTrader(usd(1000), spy)
 
-	require.NoError(t, (&backtest{tap: func(f frame) { frames = append(frames, f) }}).
-		runSeriesFrom(context.Background(), tr, hour(5).Add(-10*time.Minute), eur, gbp))
+	require.NoError(t, (&backtest{}).runSeriesFrom(context.Background(), tr, hour(5).Add(-10*time.Minute), eur, gbp))
 
 	assert.Equal(t, []string{"warm EURUSD", "warm GBPUSD", // the first frames, warm-up only
 		"gap GBPUSD", "warm GBPUSD", // the mixed frame's warm-up bar, with its gap before it
 		"gap EURUSD", "bar EURUSD"}, // its live bar, with its gap before it
 		spy.kinds())
-	require.Len(t, frames, 1, "only the live bar is a frame the trader processes")
-	assert.Equal(t, []marketdata.Gap{eur.Gaps[0]}, frames[0].gaps, "the warm-up bar's gap is not in the live frame")
+	assert.Equal(t, []marketdata.Gap{eur.Gaps[0]}, closedOf(tr), "the warm-up bar's gap is not in the live record")
 }
 
 // A closing frame the broker refuses tells the strategy nothing. Both series validate;
@@ -973,91 +970,78 @@ func TestBacktestRunSeries_ARefusedClosingFrameTellsTheStrategyNothing(t *testin
 	assert.Equal(t, []string{"bar EURUSD", "bar GBPUSD"}, spy.kinds(), "only the first frame; no gap, no bars of the refused one")
 }
 
-// plain strategies, for the engine's own record.
-func tapFrames(t *testing.T, strat strategy, tradeFrom time.Time, series ...marketdata.Series) []frame {
+// closedOf is the gaps the trader recorded as closed by traded frames: the engine's own
+// record, the same for every strategy.
+func closedOf(tr *trader) []marketdata.Gap {
+	var out []marketdata.Gap
+	for _, c := range tr.closed {
+		out = append(out, c.gap)
+	}
+	return out
+}
+
+// runRecord runs the series and returns the engine's record of the gaps it closed.
+func runRecord(t *testing.T, strat strategy, tradeFrom time.Time, series ...marketdata.Series) []marketdata.Gap {
 	t.Helper()
-	var got []frame
 	tr, _ := pairTrader(usd(1000), strat)
-	require.NoError(t, (&backtest{tap: func(f frame) { got = append(got, f) }}).runSeriesFrom(context.Background(), tr, tradeFrom, series...))
-	return got
+	require.NoError(t, (&backtest{}).runSeriesFrom(context.Background(), tr, tradeFrom, series...))
+	return closedOf(tr)
 }
 
 // The engine attaches each live gap to its closing frame whatever the strategy, so a
 // rule of the engine's own can use it: a strategy that is not gapAware, and a remote one.
-func TestBacktestRunSeries_TheFramesCarryTheGapsForEveryStrategy(t *testing.T) {
+// A gapAware one is told of it as well.
+func TestBacktestRunSeries_TheEnginesRecordHasTheGapsForEveryStrategy(t *testing.T) {
 	series := gapped(hSeries("EURUSD", 0, 1, 4, 5), holeBetween("EURUSD", 2, 4))
-	check := func(t *testing.T, frames []frame) {
-		var gaps, toldGaps int
-		for _, f := range frames {
-			gaps += len(f.gaps)
-			toldGaps += len(f.told)
-		}
-		assert.Equal(t, 1, gaps)
-		assert.Equal(t, 1, toldGaps, "eligible to be told: the strategy was given the earlier bar")
-	}
-	t.Run("not gapAware", func(t *testing.T) { check(t, tapFrames(t, &seenStrategy{}, time.Time{}, series)) })
+	t.Run("not gapAware", func(t *testing.T) {
+		assert.Equal(t, series.Gaps, runRecord(t, &seenStrategy{}, time.Time{}, series))
+	})
+	t.Run("gapAware", func(t *testing.T) {
+		g := &gapOnly{}
+		assert.Equal(t, series.Gaps, runRecord(t, g, time.Time{}, series))
+		assert.Equal(t, series.Gaps, g.told, "the strategy was given the earlier bar, so it is told")
+	})
 	t.Run("remote", func(t *testing.T) {
 		captureLogs(t)
 		w := startWorker(t, workerOpts{})
-		frames := tapFrames(t, w.remote("remote"), time.Time{}, series)
+		got := runRecord(t, w.remote("remote"), time.Time{}, series)
 		w.finish()
-		check(t, frames)
+		assert.Equal(t, series.Gaps, got)
 	})
 }
 
 // A strategy that is not given warm-up bars still has the boundary gap in the engine's
-// record: it is in frame.gaps, and not told, since the strategy was never given the bar
-// before it. The same series with a warmable strategy tells it.
-func TestBacktestRunSeriesFrom_TheBoundaryGapIsInTheFrameForAStrategyWithoutWarmup(t *testing.T) {
+// record, and is not told, since it was never given the bar before it. The same series
+// with a warmable strategy tells it.
+func TestBacktestRunSeriesFrom_TheBoundaryGapIsInTheRecordForAStrategyWithoutWarmup(t *testing.T) {
 	series := gapped(hSeries("EURUSD", 0, 1, 8, 9), holeBetween("EURUSD", 2, 8))
 
-	for name, tc := range map[string]struct {
-		strat strategy
-		told  int
-	}{"not warmable": {&gapOnly{}, 0}, "warmable": {&gapSpy{}, 1}} {
-		t.Run(name, func(t *testing.T) {
-			frames := tapFrames(t, tc.strat, hour(6), series)
-			require.Len(t, frames, 2)
-			assert.Equal(t, []marketdata.Gap{series.Gaps[0]}, frames[0].gaps, "the engine's record")
-			assert.Len(t, frames[0].told, tc.told)
-		})
-	}
 	g := &gapOnly{}
-	tapFrames(t, g, hour(6), series)
+	assert.Equal(t, series.Gaps, runRecord(t, g, hour(6), series), "the engine's record")
 	assert.Empty(t, g.told)
+	spy := &gapSpy{}
+	assert.Equal(t, series.Gaps, runRecord(t, spy, hour(6), series))
+	assert.Contains(t, spy.kinds(), "gap EURUSD")
 }
 
 // A gap before an instrument's first bar is attached to that bar like any other, for the
-// engine's own rules (#849), and no strategy is told of it: it follows no bar it was given.
-func TestBacktestRunSeriesFrom_AGapBeforeTheFirstLiveBarIsInTheFrameAndNotTold(t *testing.T) {
+// engine's own rule, and no strategy is told of it: it follows no bar it was given.
+func TestBacktestRunSeriesFrom_AGapBeforeTheFirstLiveBarIsInTheRecordAndNotTold(t *testing.T) {
 	series := gapped(hSeries("EURUSD", 3, 4), holeBetween("EURUSD", 0, 3))
-	for name, strat := range map[string]strategy{"gapAware": &gapOnly{}, "warmable": &gapSpy{}} {
-		t.Run(name, func(t *testing.T) {
-			frames := tapFrames(t, strat, time.Time{}, series)
-			require.Len(t, frames, 2)
-			assert.Equal(t, []marketdata.Gap{series.Gaps[0]}, frames[0].gaps)
-			assert.Empty(t, frames[0].told)
-			assert.Empty(t, frames[1].gaps)
-		})
-	}
 	g := &gapOnly{}
-	tapFrames(t, g, time.Time{}, series)
+	assert.Equal(t, series.Gaps, runRecord(t, g, time.Time{}, series))
 	assert.Empty(t, g.told)
 	s := &gapSpy{}
-	tapFrames(t, s, hour(2), series) // trading from before the first bar: the same
+	assert.Equal(t, series.Gaps, runRecord(t, s, hour(2), series), "trading from before the first bar: the same")
 	assert.NotContains(t, s.kinds(), "gap EURUSD")
 }
 
 // When the first bar is a warm-up bar, the gap before it belongs to that warm-up bar, in
-// no live frame, and is not told.
-func TestBacktestRunSeriesFrom_AGapBeforeAWarmupFirstBarIsInNoLiveFrame(t *testing.T) {
+// no live record, and is not told.
+func TestBacktestRunSeriesFrom_AGapBeforeAWarmupFirstBarIsInNoLiveRecord(t *testing.T) {
 	series := gapped(hSeries("EURUSD", 3, 8, 9), holeBetween("EURUSD", 0, 3))
 	spy := &gapSpy{}
-	frames := tapFrames(t, spy, hour(6), series)
-	for _, f := range frames {
-		assert.Empty(t, f.gaps)
-		assert.Empty(t, f.told)
-	}
+	assert.Empty(t, runRecord(t, spy, hour(6), series))
 	assert.NotContains(t, spy.kinds(), "gap EURUSD")
 }
 

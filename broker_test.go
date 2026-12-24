@@ -2,7 +2,10 @@ package trader
 
 import (
 	"context"
+	"fmt"
 	"math/big"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -2352,4 +2355,440 @@ func TestBroker_USDBasePairOffTickQuotesAreObservedNotEstimated(t *testing.T) {
 			assert.False(t, cl[0].conversion.estimated)
 		})
 	}
+}
+
+// listening is scripted with a record of what the strategy was told about its orders: each
+// cancelled event, with the index of the frame (the strategy's calls so far) it came in.
+type listening struct {
+	scripted
+	calls int
+	heard []string
+}
+
+func (l *listening) feedback(events []feedbackEvent) {
+	for _, ev := range events {
+		if ev.state == stateCancelled {
+			l.heard = append(l.heard, fmt.Sprintf("frame %d: %s %s %s", l.calls, ev.order.instrument, ev.order.orderType, ev.reason))
+		}
+	}
+}
+
+func (l *listening) onBars(ctx context.Context, bars []marketdata.Bar) ([]*order, error) {
+	defer func() { l.calls++ }()
+	return l.scripted.onBars(ctx, bars)
+}
+
+// entryOf is an entry of the given type: a market open at 1.00000, or a buy limit or stop
+// at it. The test bars are flat at 1.00000, so each fills at the open of the next bar of its
+// instrument.
+func entryOf(instrument string, typ orderType) *order {
+	o := openLong(instrument)
+	o.orderType = typ
+	return o
+}
+
+// runGapRule runs the plan over the series for a strategy that also records what it heard.
+func runGapRule(t *testing.T, plan map[int][]*order, series ...marketdata.Series) (*trader, *listening) {
+	t.Helper()
+	captureLogs(t)
+	l := &listening{scripted: scripted{plan: plan}}
+	tr, _ := pairTrader(usd(100000), l)
+	require.NoError(t, (&backtest{}).runSeries(context.Background(), tr, series...))
+	return tr, l
+}
+
+// cancelledEntries is the ids of the run's entries the rule cancelled.
+func cancelledEntries(tr *trader) []string {
+	var ids []string
+	for _, o := range tr.broker.completed {
+		if o.state == stateCancelled && o.action == open {
+			ids = append(ids, o.id)
+		}
+	}
+	return ids
+}
+
+// The rule's one test, for resting and market entries alike: an open is cancelled when it
+// was decided before the gap's End and kept when decided at or after it, at the first bar
+// after the gap and not before. EUR has a hole [h2,h4) and its next bar is at h6, two hours
+// after the End; GBP bars (available an hour after they open) decide the resting entries.
+func TestBroker_AnEntryDecidedBeforeAGapsEndIsCancelledAtTheFirstBarAfterIt(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		gap  marketdata.Gap
+		eur  []int
+	}{
+		{"interior", holeBetween("EURUSD", 2, 4), []int{0, 1, 6, 7, 8}},
+		{"head", holeBetween("EURUSD", 1, 4), []int{6, 7, 8}},
+	} {
+		for _, typ := range []orderType{limitOrder, stopOrder} {
+			for _, d := range []struct {
+				on        int // the GBP bar; the decision is when it is available, an hour later
+				cancelled bool
+			}{{1, true}, {2, true}, {3, false}, {4, false}, {5, false}} {
+				t.Run(fmt.Sprintf("%s %s decided at h%d", tc.name, typ, d.on+1), func(t *testing.T) {
+					eur := gapped(hSeries("EURUSD", tc.eur...), tc.gap)
+					gbp := hSeries("GBPUSD", 0, 1, 2, 3, 4, 5, 6, 7, 8, 9)
+
+					tr, l := runGapRule(t, map[int][]*order{d.on: {entryOf("EURUSD", typ)}}, eur, gbp)
+
+					if d.cancelled {
+						require.Len(t, cancelledEntries(tr), 1)
+						assert.Empty(t, tr.account.positions)
+						assert.Equal(t, 1, tr.broker.gapCancelled)
+						require.Len(t, l.heard, 1)
+						assert.Contains(t, l.heard[0], "frame 6:", "in the frame of the first bar after the gap, not before")
+						assert.Contains(t, l.heard[0], fmt.Sprintf("across a known_hole gap: %d bars missing from ", tc.gap.Bars))
+					} else {
+						assert.Empty(t, cancelledEntries(tr))
+						assert.Contains(t, tr.account.positions, "EURUSD", "decided at or after End: kept, and filled at h6")
+						assert.Empty(t, l.heard)
+						assert.Equal(t, 0, tr.broker.gapCancelled)
+					}
+				})
+			}
+		}
+	}
+}
+
+// A market entry cannot be decided on another instrument's bar (it has no price there), so it is
+// decided on the instrument's own bars: before the gap it is cancelled, on the first bar
+// after it kept.
+func TestBroker_AMarketEntryDecidedOnTheBarBeforeAGapIsCancelledAndOneOnTheBarAfterIsKept(t *testing.T) {
+	eur := func() marketdata.Series {
+		return gapped(hSeries("EURUSD", 0, 1, 6, 7, 8), holeBetween("EURUSD", 2, 4))
+	}
+	tr, l := runGapRule(t, map[int][]*order{1: {openLong("EURUSD")}}, eur())
+	assert.Len(t, cancelledEntries(tr), 1)
+	assert.Empty(t, tr.account.positions)
+	require.Len(t, l.heard, 1)
+	assert.Contains(t, l.heard[0], "frame 2: EURUSD market across a known_hole gap")
+
+	tr, l = runGapRule(t, map[int][]*order{6: {openLong("EURUSD")}}, eur())
+	assert.Empty(t, cancelledEntries(tr), "decided on the first bar after the gap")
+	assert.Contains(t, tr.account.positions, "EURUSD")
+	assert.Empty(t, l.heard)
+}
+
+// An entry placed on another instrument's bar before an instrument's first bar is cancelled
+// when a known hole ends right before that bar, and kept when there is no such hole, or when
+// the hole ended before the order was decided, however long before the first bar.
+func TestBroker_AnEntryBeforeAnInstrumentsFirstBarIsCancelledOnlyAfterAHoleThatEndedAfterIt(t *testing.T) {
+	gbp := func() marketdata.Series { return hSeries("GBPUSD", 0, 1, 2, 3, 4, 5, 6, 7, 8, 9) }
+	for _, tc := range []struct {
+		name      string
+		eur       marketdata.Series
+		on        int
+		cancelled bool
+	}{
+		{"a hole ends right before the first bar", gapped(hSeries("EURUSD", 6, 7), holeBetween("EURUSD", 3, 6)), 1, true},
+		{"no hole", hSeries("EURUSD", 6, 7), 1, false},
+		{"decided at the hole's End", gapped(hSeries("EURUSD", 6, 7), holeBetween("EURUSD", 2, 4)), 3, false},
+		{"decided before the hole's End, which ended well before the first bar", gapped(hSeries("EURUSD", 6, 7), holeBetween("EURUSD", 2, 4)), 2, true},
+		{"decided after a hole that ended well before the first bar", gapped(hSeries("EURUSD", 6, 7), holeBetween("EURUSD", 1, 3)), 4, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr, _ := runGapRule(t, map[int][]*order{tc.on: {entryOf("EURUSD", limitOrder)}}, tc.eur, gbp())
+
+			if tc.cancelled {
+				assert.Len(t, cancelledEntries(tr), 1)
+				assert.Empty(t, tr.account.positions)
+			} else {
+				assert.Empty(t, cancelledEntries(tr))
+				assert.Contains(t, tr.account.positions, "EURUSD")
+			}
+		})
+	}
+}
+
+// resting is a buy limit far below the bars, which waits.
+func resting(instrument string) *order {
+	o := entryOf(instrument, limitOrder)
+	o.price, o.stopLoss = px(95000), px(94000)
+	return o
+}
+
+// A close decided with a cancelled entry still fills: the old position goes, the opposite
+// open does not come in. Another instrument's pending entry is not touched by EUR's gap.
+func TestBroker_ACloseDecidedWithACancelledEntryStillFillsAndOtherInstrumentsKeepTheirs(t *testing.T) {
+	eur := gapped(hSeries("EURUSD", 0, 1, 2, 5, 6), holeBetween("EURUSD", 3, 5))
+	gbp := hSeries("GBPUSD", 0, 1, 2, 3, 4, 5, 6)
+	tr, _ := runGapRule(t, map[int][]*order{
+		0: {openLong("EURUSD")},
+		2: {closeIt("EURUSD"), openShort("EURUSD")},
+		3: {resting("GBPUSD")}, // decided at h4, before EUR's gap closes at h5, and never reached
+	}, eur, gbp)
+
+	assert.Len(t, tr.account.trades, 1, "the close went ahead")
+	assert.NotContains(t, tr.account.positions, "EURUSD")
+	assert.Len(t, cancelledEntries(tr), 1)
+	assert.Len(t, tr.broker.orders["GBPUSD"], 1, "a gap in one instrument does not cancel another's entry: still waiting")
+	assert.Equal(t, 1, tr.broker.gapCancelled)
+}
+
+// Several gaps closed by one bar each count: an entry decided before the first gap's End is
+// cancelled (once, by it), one decided between the two Ends is cancelled by the second, and one
+// decided after both is kept. (An account has one pending open per instrument, so each is its
+// own run.)
+func TestBroker_SeveralGapsOnOneFrameEachCancel(t *testing.T) {
+	g1, g2 := holeBetween("EURUSD", 1, 2), holeBetween("EURUSD", 3, 5)
+	gbp := hSeries("GBPUSD", 0, 1, 2, 3, 4, 5, 6, 7)
+	for _, tc := range []struct {
+		name      string
+		on        int // decided at on+1
+		cancelled bool
+		by        string
+	}{{"before both Ends", 0, true, "from " + g1.Start.UTC().Format(time.RFC3339)},
+		{"between the Ends", 1, true, "from " + g2.Start.UTC().Format(time.RFC3339)},
+		{"after both", 4, false, ""}} {
+		t.Run(tc.name, func(t *testing.T) {
+			eur := gapped(hSeries("EURUSD", 0, 6, 7), g1, g2)
+
+			tr, l := runGapRule(t, map[int][]*order{tc.on: {entryOf("EURUSD", limitOrder)}}, eur, gbp)
+
+			if !tc.cancelled {
+				assert.Empty(t, cancelledEntries(tr))
+				assert.Contains(t, tr.account.positions, "EURUSD")
+				return
+			}
+			assert.Len(t, cancelledEntries(tr), 1)
+			assert.Equal(t, 1, tr.broker.gapCancelled, "counted once")
+			require.Len(t, l.heard, 1)
+			assert.Contains(t, l.heard[0], tc.by)
+		})
+	}
+}
+
+// Weekends, scheduled closures and bars a session leaves out are not gaps: nothing is
+// cancelled, and an entry decided before one fills after it as it always did.
+func TestBroker_AnEntryDecidedBeforeAWeekendFillsAfterIt(t *testing.T) {
+	eur := hSeries("EURUSD", 0, 1, 50, 51) // two days with no bars and no gap listed
+	tr, l := runGapRule(t, map[int][]*order{1: {openLong("EURUSD")}}, eur)
+
+	assert.Empty(t, cancelledEntries(tr))
+	assert.Contains(t, tr.account.positions, "EURUSD")
+	assert.Empty(t, l.heard)
+	assert.Equal(t, 0, tr.broker.gapCancelled)
+}
+
+// A cancelled entry releases what it reserved, and the journal is the same on every run: two
+// instruments whose gaps close on the same bar are cancelled in instrument order, whatever
+// order they were sent in. The same orders with no gap keep their reservation, which shows
+// the amounts released are the entries' own.
+func TestBroker_CancelledEntriesReleaseTheirReservationInInstrumentOrder(t *testing.T) {
+	eurBars := func(g ...marketdata.Gap) marketdata.Series { return gapped(hSeries("EURUSD", 0, 1, 6, 7), g...) }
+	gbpBars := func(g ...marketdata.Gap) marketdata.Series { return gapped(hSeries("GBPUSD", 0, 1, 6, 7), g...) }
+	plan := func() map[int][]*order {
+		return map[int][]*order{1: {resting("GBPUSD"), resting("EURUSD")}}
+	}
+	cancelled := func(tr *trader) []string {
+		var out []string
+		for _, o := range tr.broker.completed {
+			out = append(out, fmt.Sprintf("%s %s %s %s", o.instrument, o.action, o.state, o.history[len(o.history)-1].reason))
+		}
+		return out
+	}
+
+	ctl, _ := runGapRule(t, plan(), eurBars(), gbpBars())
+	held, err := ctl.broker.reserved(ctl.account, nil)
+	require.NoError(t, err)
+	require.Len(t, ctl.broker.orders["EURUSD"], 1, "with no gap both entries wait")
+	require.Len(t, ctl.broker.orders["GBPUSD"], 1)
+	for name, m := range map[string]num.Money{"margin": held.margin, "notional": held.notional, "risk": held.risk} {
+		assert.False(t, m.IsZero(), "control: %s is reserved by the waiting entries", name)
+	}
+
+	tr, l := runGapRule(t, plan(), eurBars(holeBetween("EURUSD", 2, 4)), gbpBars(holeBetween("GBPUSD", 2, 5)))
+
+	assert.Equal(t, []string{
+		"EURUSD open cancelled across a known_hole gap: 2 bars missing from 2010-01-04T12:00:00Z to 2010-01-04T14:00:00Z",
+		"GBPUSD open cancelled across a known_hole gap: 3 bars missing from 2010-01-04T12:00:00Z to 2010-01-04T15:00:00Z",
+	}, cancelled(tr), "instrument order, not the order the entries were sent in")
+	require.Len(t, l.heard, 2)
+	assert.Contains(t, strings.Join(l.heard, "\n"), "EURUSD limit")
+	assert.Contains(t, strings.Join(l.heard, "\n"), "GBPUSD limit")
+	res, err := tr.broker.reserved(tr.account, nil)
+	require.NoError(t, err)
+	for name, m := range map[string]num.Money{"margin": res.margin, "notional": res.notional, "risk": res.risk, "heldRisk": res.heldRisk} {
+		assert.True(t, m.IsZero(), "%s is released with the entries", name)
+	}
+	tr2, l2 := runGapRule(t, plan(), eurBars(holeBetween("EURUSD", 2, 4)), gbpBars(holeBetween("GBPUSD", 2, 5)))
+	assert.Equal(t, l.heard, l2.heard)
+	assert.Equal(t, cancelled(tr), cancelled(tr2))
+}
+
+// afterAGap feeds the broker a frame whose bar closes a known hole of EURUSD (days 2 to 5
+// are missing), as the replay delivers it: the gap is in frame.gaps.
+func afterAGap(t *testing.T, br *broker, b marketdata.Bar) {
+	t.Helper()
+	g := marketdata.Gap{Instrument: "EURUSD", Kind: marketdata.GapKnownHole, Start: day(2), End: day(6), Bars: 4}
+	require.NoError(t, br.onFrame(context.Background(), frame{availableAt: b.AvailableAt, bars: []marketdata.Bar{b}, gaps: []marketdata.Gap{g}}))
+}
+
+// Exits are not changed by the rule: after a gap, a stop, a target, a trailing stop, a
+// strategy's close and a margin closeout fill at the prices of the first observed bar, as
+// they do after any bar, and never at a level assumed to have traded inside the gap. Each
+// case is a long entered at 1.10000 on day 1, with the stop at 1.08900.
+func TestBroker_ExitsAfterAGapFillAtTheObservedBarsPrices(t *testing.T) {
+	enter := func(t *testing.T, tp int64, trail int64) (*broker, *account, []*order) {
+		captureLogs(t)
+		br, act := newFillBroker()
+		o := openOrderAt("EURUSD", long, eurusd1_10)
+		o.accountID = "a"
+		if tp != 0 {
+			o.takeProfit = px(tp)
+		}
+		if trail != 0 {
+			o.trail = px(trail)
+		}
+		require.NoError(t, br.submit(context.Background(), o))
+		require.NoError(t, br.onBar(context.Background(), dayBar(1, 110000, 110000, 110000, 110000)))
+		require.Equal(t, stateFilled, o.state)
+		return br, act, slices.Clone(br.orders["EURUSD"])
+	}
+	lastFill := func(br *broker) *order { return br.completed[len(br.completed)-1] }
+
+	t.Run("a stop opened beyond fills at the open", func(t *testing.T) {
+		br, act, _ := enter(t, 0, 0)
+		afterAGap(t, br, dayBar(6, 108000, 108400, 107500, 108200))
+		assert.Empty(t, act.positions)
+		assert.Equal(t, px(108000), lastFill(br).fillPrice)
+	})
+	t.Run("a stop reached inside the bar fills at its level", func(t *testing.T) {
+		br, act, _ := enter(t, 0, 0)
+		afterAGap(t, br, dayBar(6, 110500, 110600, 108500, 109000))
+		assert.Empty(t, act.positions)
+		assert.Equal(t, px(108900), lastFill(br).fillPrice)
+	})
+	t.Run("a target opened beyond fills at the open", func(t *testing.T) {
+		br, act, exits := enter(t, 112000, 0)
+		afterAGap(t, br, dayBar(6, 112500, 112800, 112400, 112600))
+		assert.Empty(t, act.positions)
+		assert.Equal(t, px(112500), exits[1].fillPrice)
+	})
+	t.Run("a target reached inside the bar fills at its level", func(t *testing.T) {
+		br, act, exits := enter(t, 112000, 0)
+		afterAGap(t, br, dayBar(6, 111000, 112500, 110900, 112200))
+		assert.Empty(t, act.positions)
+		assert.Equal(t, px(112000), exits[1].fillPrice)
+	})
+	t.Run("a bar reaching both takes the stop", func(t *testing.T) {
+		br, act, exits := enter(t, 112000, 0)
+		afterAGap(t, br, dayBar(6, 110500, 112500, 108000, 110000))
+		assert.Empty(t, act.positions)
+		assert.Equal(t, px(108900), br.completed[len(br.completed)-2].fillPrice)
+		assert.Equal(t, stateCancelled, exits[1].state, "the target")
+	})
+	t.Run("a trailing stop keeps its level from before the gap", func(t *testing.T) {
+		br, act, exits := enter(t, 0, 1500)
+		stop := exits[0]
+		require.NoError(t, br.onBar(context.Background(), dayBar(2, 110500, 112000, 110200, 111500)))
+		require.Equal(t, px(110500), stop.price)
+		// Inside the gap the market may have gone anywhere: the stop is not moved or judged
+		// there. The bar after it opens above the level and reaches it.
+		afterAGap(t, br, dayBar(6, 111000, 111500, 110000, 110800))
+		assert.Empty(t, act.positions)
+		assert.Equal(t, px(110500), stop.fillPrice)
+	})
+	t.Run("a trailing stop opened beyond fills at the open", func(t *testing.T) {
+		br, act, exits := enter(t, 0, 1500)
+		require.NoError(t, br.onBar(context.Background(), dayBar(2, 110500, 112000, 110200, 111500)))
+		afterAGap(t, br, dayBar(6, 110200, 110300, 109000, 109500))
+		assert.Empty(t, act.positions)
+		assert.Equal(t, px(110200), exits[0].fillPrice)
+	})
+	t.Run("a close decided before the gap fills at the open after it", func(t *testing.T) {
+		br, act, _ := enter(t, 0, 0)
+		c := &order{id: br.nextID(), accountID: "a", instrument: "EURUSD", action: close, orderType: marketOrder,
+			price: px(110000), state: stateSubmitted, Time: day(1), decidedAt: day(2)}
+		br.orders["EURUSD"] = append(br.orders["EURUSD"], c)
+		afterAGap(t, br, dayBar(6, 109500, 109800, 109300, 109600))
+		assert.Empty(t, act.positions)
+		assert.Equal(t, px(109500), c.fillPrice)
+	})
+	t.Run("a margin closeout is judged on the frame after the gap and fills at its close", func(t *testing.T) {
+		gapless, gapAct := liquidationBroker(t, usd(2000))
+		require.NoError(t, gapless.onFrame(context.Background(), lossFrame()))
+		br, act := liquidationBroker(t, usd(2000))
+		f := lossFrame()
+		f.gaps = []marketdata.Gap{{Instrument: "EURUSD", Kind: marketdata.GapKnownHole, Start: day(0), End: day(1), Bars: 1}}
+		require.NoError(t, br.onFrame(context.Background(), f))
+
+		assert.Equal(t, gapAct.balance, act.balance, "the loss booked at the frame's close, gap or not")
+		assert.Equal(t, len(gapAct.positions), len(act.positions))
+		assert.Equal(t, lastFill(gapless).fillPrice, lastFill(br).fillPrice)
+		assert.Equal(t, px(110000), lastFill(br).fillPrice)
+	})
+}
+
+// frameAfterAGap is the frame of the first bar after a known hole of EURUSD (days 2 to 6 are
+// missing), as the replay delivers it, with the gap attached.
+func frameAfterAGap(b marketdata.Bar) frame {
+	g := marketdata.Gap{Instrument: "EURUSD", Kind: marketdata.GapKnownHole, Start: day(2), End: day(6), Bars: 4}
+	return frame{availableAt: b.AvailableAt, bars: []marketdata.Bar{b}, gaps: []marketdata.Gap{g}}
+}
+
+// The reason names the gap's kind, its missing bars and both its endpoints.
+const dayGapReason = "across a known_hole gap: 4 bars missing from 2010-01-06T00:00:00Z to 2010-01-10T00:00:00Z"
+
+// An open with no decision time was not made by the trader (a test or a caller of the broker
+// who seeded it): the rule has nothing to compare, so it is kept and fills on the reopening
+// bar, while the same order stamped before the gap's End is cancelled.
+func TestBroker_AnOpenWithNoDecisionTimeIsNotCancelledByAGap(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		decidedAt time.Time
+		cancelled bool
+	}{{"no decision time", time.Time{}, false}, {"decided before End", day(2), true}, {"decided at End", day(6), false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			captureLogs(t)
+			br, act := newFillBroker()
+			o := limitUntil(t, br, 30)
+			o.decidedAt = tc.decidedAt
+
+			require.NoError(t, br.onFrame(context.Background(), frameAfterAGap(dayBar(6, 109500, 109800, 108500, 109200))))
+
+			if tc.cancelled {
+				assert.Equal(t, stateCancelled, o.state)
+				assert.Equal(t, 1, br.gapCancelled)
+				return
+			}
+			assert.Equal(t, stateFilled, o.state, "kept, and filled on the reopening bar")
+			assert.Equal(t, 0, br.gapCancelled)
+			assert.Contains(t, act.positions, "EURUSD")
+		})
+	}
+}
+
+// A gap's bounds need not be whole seconds (a range can cut one), and the reason names them as
+// they are.
+func TestBroker_TheGapReasonKeepsAFractionalBound(t *testing.T) {
+	captureLogs(t)
+	br, _ := newFillBroker()
+	o := limitUntil(t, br, 30)
+	o.decidedAt = day(2)
+	f := frameAfterAGap(dayBar(6, 109500, 109800, 108500, 109200))
+	f.gaps[0].Start = f.gaps[0].Start.Add(500 * time.Millisecond)
+
+	require.NoError(t, br.onFrame(context.Background(), f))
+
+	assert.Contains(t, o.history[len(o.history)-1].reason, " from "+f.gaps[0].Start.UTC().Format(time.RFC3339Nano)+" to ")
+}
+
+// A limit that expires on the very bar that reopens after the gap is cancelled by the gap, with
+// its reason and in the count: the rule runs before expiry, so the entry does not end as merely
+// "expired", which would hide that it was decided across missing observations.
+func TestBroker_AnEntryThatWouldExpireOnTheReopeningBarIsCancelledByTheGap(t *testing.T) {
+	captureLogs(t)
+	br, act := newFillBroker()
+	o := limitUntil(t, br, 6) // expires on day 6, the reopening bar
+	o.decidedAt = day(2)
+
+	require.NoError(t, br.onFrame(context.Background(), frameAfterAGap(dayBar(6, 109500, 109800, 108500, 109200))))
+
+	assert.Equal(t, stateCancelled, o.state)
+	assert.Equal(t, dayGapReason, o.history[len(o.history)-1].reason, "not \"expired\"")
+	assert.Equal(t, 1, br.gapCancelled, "and counted")
+	assert.Empty(t, act.positions)
+	assert.Equal(t, day(6), o.Time)
 }

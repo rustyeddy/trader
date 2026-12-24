@@ -320,29 +320,43 @@ account and broker (`replay.go`, `backtest.go`):
   attached to it (the entry rule, #849, uses that); a gap with no bar after it is
   attached to nothing. A gap on a warm-up first bar belongs to that warm-up bar, not to a
   live frame. `frame.gaps` is that record for the live bars, the same
-  for every strategy (it is what #849 and the exposure step read); `frame.told` is the
+  for every strategy (it is what the entry rule, #849, and the exposure step read); `frame.told` is the
   part a strategy that implements the unexported optional `gapAware` (`onGaps`) is told:
   gaps that follow a bar it was given (never one before its first bar). In
-  `trader.onFrame` the order is: broker, then `onGaps`, then feedback, then the bars. A frame the broker refuses tells it nothing, and
+  `trader.onFrame` the order is: broker, then `onGaps`, then feedback, then the bars. In
+  the broker, `cancelAcrossGaps` runs right after the frame checks, before expiry and
+  fills: for each gap in `frame.gaps` it cancels, with `cancelWhere`, the opens of that
+  instrument whose `decidedAt` (the availability of the frame the strategy saw, stamped
+  by `trader.onFrame`) is before the gap's End, so the cancelled event reaches the
+  strategy's feedback in the same frame. The rule never cancels a close, or a stop or
+  target a fill placed. A frame the broker refuses tells it nothing, and
   the callback cannot influence the frame's execution; it gets borrowed, read-only gaps,
   only updates the strategy's own state and orders come from `onBars`. The gaps of a
-  warm-up bar are told before `warm`. EMAX calls `NoteGap` on its EMAs. A strategy that
-  does not implement it, a remote one included, is as before (the wire is #850), and the
-  scanner, the ATR study and `backtest.run` take bare bars and are not told. Nothing it
-  writes changes. Do not read `Series.Gaps` elsewhere in the engine.
+  warm-up bar are told before `warm`. EMAX calls `NoteGap` on its EMAs and, when a gap
+  is told while an opposite open is pending, treats the signal as used and sends no open
+  (`emax.onGaps`). A strategy that does not implement `gapAware`, a remote one included,
+  is not told of the gap (the wire is #850), but its entries are cancelled by the broker
+  like any other, and it sees the cancelled event. The scanner, the ATR study and
+  `backtest.run` take bare bars and are not told and have no broker rule to apply.
+  `NoteGap` alone changes no value and no trade. The rule does, for a run that crosses a
+  gap with an entry waiting or an EMAX flip half done, and any run that lists a gap records
+  the rule and its count. Do not read `Series.Gaps` elsewhere in the engine.
 - Exposure. `trader.noteClosed` (`exposure.go`) keeps each traded frame's `frame.gaps`
   with the closing bar's opening time once the broker accepted the frame, and
   `runSeriesFrom` stores `gapRevealer.counts` (every gap of the run, the warm-up's too)
   and `gapRevealer.unclosed` (the gaps after an instrument's last bar) in the trader: the
   only readers of `Series.Gaps` in the replay stay in `replay.go`. After the run
   `trader.missing` decides, for each trade and open position, `entry` (the open was decided
-  before the gap's `End` and the gap closed on or before the entry bar), `holding` (closed
+  before the gap's `End` and the gap closed on or before the entry bar; since the entry
+  rule, #849, cancels such an open, it is a check that no entry crossed a gap and a field
+  of older records, and in a new run it never fires), `holding` (closed
   after the entry bar, up to the exit bar), `exit` (closed on the exit bar) and `signal`
   (`order.gapSignal`: EMAX combines the EMA marks at the crossover, kept in `pendingSpan`,
   and at the order; `trade.openOrder` finds the order), and `Summary.Missing` carries only
   the affected ones (ADR-090 section 11 has the definitions and the cases beside the
-  boundaries). It reads, it changes no fill or money, and is nil, so absent from the
-  summary and its text, when no series lists a gap. A strategy other than `emaxEach` does
+  boundaries). The report reads and changes no fill or money (the entry rule, #849, is the
+  broker's, not the report's), and `missing` is nil, so absent from the summary and its
+  text, when no series lists a gap. A strategy other than `emaxEach` does
   not report a signal: `signal_known` is false. `cmd/trader`'s `wireSummary` cuts the
   result message to a strategy client to 1000 rows of each list; nothing else does.
 
