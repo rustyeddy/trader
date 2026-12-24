@@ -19,7 +19,8 @@ instructions).  There is no automated orchestration: people start each step.
 - *No vendor lock-in.*  Everything an assistant needs lives in the repository
   (=AGENTS.md=, =CONTRIBUTING.org=, =Makefile=, this file).  Assistant-specific
   files (=CLAUDE.md=, =.github/copilot-instructions.md=) only point to them.
-  Any assistant can take any role below.
+  Any assistant can take any role below; the maintainer's default models for
+  the roles are in =AGENTS.md= (Working rules).
 - *Humans decide.*  The maintainer decides every merge.  An assistant merges
   only a pull request it owns, and only when the maintainer explicitly says
   =merge= for it; a new commit cancels that approval.  See implement-issue in
@@ -114,7 +115,8 @@ Issue #123, "marketdata: reject bars outside their span".
    maintainer says =merge=.  Claude Code confirms the head is the approved
    commit and merges.  The issue closes, by hand if the PR's base is not the
    default branch.
-8. *Clean-up.*  Claude Code deletes the local and remote branches.
+8. *Clean-up.*  Claude Code removes the local worktree, if one was used, and
+   deletes the local and remote branches.
 
 * Posting guidance
 

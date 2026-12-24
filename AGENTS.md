@@ -91,6 +91,14 @@ indicators            public streaming indicators (EMA, SMA, ATR, WilderATR, ADX
   `94b6850539868a8b8a0edc9618cce9e6`.
 - Merge only when the owner says "merge", only after reading the reviews and inline
   comments, and not after a new commit has been pushed since the owner's review.
+- By default Claude Sonnet implements an issue and GPT Sol reviews its pull request,
+  each the newest version available, in separate sessions. Sonnet makes the fixes and
+  Sol checks them. The owner can name others; if one is not available, ask, do not
+  substitute.
+- After a merge, clean up without being asked: update local `main`, remove the issue's
+  worktree, then delete its local branch (`git worktree remove`, `git branch -d`) and
+  the remote branch if it is still there. Never force either: if git refuses, there is
+  uncommitted or unmerged work, so report it.
 - Report outcomes faithfully: a check not run, a failure, a skipped step.
 
 ## Review questions
