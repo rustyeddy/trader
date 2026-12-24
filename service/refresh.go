@@ -399,8 +399,15 @@ func refreshOANDA(ctx context.Context, log *slog.Logger, c CandleFetcher, it Ref
 		}
 		parts = append(parts, p)
 	}
-	if _, err := mdservice.BuildStaged(ctx, parts, now, it.From); err != nil {
+	built, err := mdservice.BuildStaged(ctx, parts, now, it.From)
+	if err != nil {
 		return fmt.Errorf("build: %w", err)
+	}
+	// Recorded now, so new data does not wait for the nightly sweep (#846).
+	for _, b := range built {
+		if err := recordMonth(ctx, log, it.Instrument, it.Interval, time.Date(b.Year, b.Month, 1, 0, 0, 0, 0, time.UTC)); err != nil {
+			return err
+		}
 	}
 	return nil
 }

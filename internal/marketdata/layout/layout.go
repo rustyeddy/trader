@@ -273,3 +273,26 @@ const EnrolledLockPath = "enrolled.yml.lock"
 // RefreshLockPath is the advisory lock a refresh holds, across processes, so two
 // refreshes never run at once. Its content says who holds it.
 const RefreshLockPath = "refresh.lock"
+
+// validationDir is the directory of a source that keeps the recorded validation
+// of its canonical months against raw (#846). It is not a Stage.
+const validationDir = "validation"
+
+// ValidationPath is the record of one series' validated months, relative to the
+// data root: <source>/validation/<instrument>/<instrument>-<interval>.json.
+func ValidationPath(source, instrument, interval string) (string, error) {
+	p := Partition{Source: source, Stage: Canonical, Instrument: instrument, Year: 2000, Month: time.January, Interval: interval}
+	if err := p.Validate(); err != nil {
+		return "", err
+	}
+	return filepath.Join(source, validationDir, instrument, instrument+"-"+interval+".json"), nil
+}
+
+// ValidationLockPath is the advisory lock a source's validation holds, across
+// processes, while it checks a month and records the result.
+func ValidationLockPath(source string) (string, error) {
+	if err := validComponent("source", source); err != nil {
+		return "", err
+	}
+	return filepath.Join(source, validationDir+".lock"), nil
+}

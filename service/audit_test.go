@@ -463,8 +463,8 @@ func TestQualifyAudit_WhatCannotBeReadIsUnknown(t *testing.T) {
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	got, err := qualifyAudit(context.Background(), nil, req, SourceOANDA, failed, nil)
-	_, cerr := qualifyAudit(cancelled, nil, auditReq("EURUSD"), SourceOANDA, failed, nil)
+	got, err := qualifyAudit(context.Background(), nil, req, SourceOANDA, failed)
+	_, cerr := qualifyAudit(cancelled, nil, auditReq("EURUSD"), SourceOANDA, failed)
 
 	require.NoError(t, err)
 	assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageUnknown}, got)

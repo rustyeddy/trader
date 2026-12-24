@@ -200,7 +200,10 @@ type PartitionResult struct {
 // month at a time, instrument by instrument, and calls report (when not nil)
 // after each. A partition that cannot be built is reported as Failed and the
 // build carries on with the rest; at the end ErrPartitionsFailed is returned if
-// any failed. Cancellation stops the run at once and returns the context's error.
+// any failed. Each month built or left unchanged is validated against its raw and
+// the result recorded (#846), unless the record already covers its files; a
+// record that cannot be made is logged and leaves the month unknown to reads.
+// Cancellation stops the run at once and returns the context's error.
 // Raw is only read. log may be nil.
 func BuildCanonical(ctx context.Context, log *slog.Logger, req BuildRequest, report func(PartitionResult)) error {
 	if log == nil {
@@ -232,6 +235,10 @@ func BuildCanonical(ctx context.Context, log *slog.Logger, req BuildRequest, rep
 			}
 			if res.Action == Failed {
 				failed++
+			} else if res.Action != Missing {
+				if err := recordMonth(ctx, log, symbol, req.Interval, ms); err != nil {
+					return err
+				}
 			}
 			if report != nil {
 				report(res)

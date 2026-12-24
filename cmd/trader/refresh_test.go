@@ -2,9 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"go/parser"
 	"go/token"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -154,4 +157,55 @@ func TestDataRefresh_RecordsTheSystemdInvocationAsTheRun(t *testing.T) {
 	out, _, err = runAt(t, map[string]string{envOANDAToken: testToken}, "data", "refresh", "--config", cfg, "--data-root", root)
 	require.NoError(t, err)
 	assert.True(t, strings.HasPrefix(out, "refresh run refresh-2024"), "without systemd a run id is generated: %s", out)
+}
+
+// The nightly unit runs the validation sweep after the refresh, also when the
+// refresh reports a failed series, and still fails with the refresh's status
+// (#846). The unit's command is run by a shell with a stand-in for trader.
+func TestRefreshUnit_SweepsAfterTheRefreshWithoutHidingItsFailure(t *testing.T) {
+	unit, err := os.ReadFile(filepath.Join("..", "..", "etc", "systemd", "trader-refresh.service"))
+	require.NoError(t, err)
+	var line string
+	for _, l := range strings.Split(string(unit), "\n") {
+		if rest, ok := strings.CutPrefix(l, "ExecStart=/bin/sh -c '"); ok {
+			line = strings.TrimSuffix(rest, "'")
+		}
+	}
+	require.NotEmpty(t, line)
+
+	for name, tt := range map[string]struct{ refresh, sweep, want int }{
+		"both succeed":      {0, 0, 0},
+		"the refresh fails": {3, 0, 3},
+		"the sweep fails":   {0, 4, 4},
+		"both fail":         {3, 4, 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			require.NoError(t, os.MkdirAll(filepath.Join(home, "go", "bin"), 0o750))
+			calls := filepath.Join(home, "calls")
+			fake := fmt.Sprintf("#!/bin/sh\necho \"$2 $3 ${TRADER_OANDA_TOKEN:-no-token}\" >>%q\n[ \"$2\" = refresh ] && exit %d\nexit %d\n",
+				calls, tt.refresh, tt.sweep)
+			require.NoError(t, os.WriteFile(filepath.Join(home, "go", "bin", "trader"), []byte(fake), 0o700))
+			token := filepath.Join(home, "token")
+			require.NoError(t, os.WriteFile(token, []byte("secret"), 0o600))
+			// What systemd does to the line: %h is the home, $$ a literal $.
+			script := strings.ReplaceAll(strings.ReplaceAll(line, "%h", home), "$$", "$")
+			cmd := exec.Command("/bin/sh", "-c", script)
+			cmd.Env = []string{"OANDA_TOKEN_FILE=" + token, "PATH=" + os.Getenv("PATH")}
+
+			err := cmd.Run()
+
+			code := 0
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				code = exit.ExitCode()
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tt.want, code)
+			got, err := os.ReadFile(calls)
+			require.NoError(t, err)
+			assert.Equal(t, "refresh --log-output secret\nverify --sweep no-token\n", string(got), "the sweep gets no credential")
+		})
+	}
 }

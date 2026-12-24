@@ -210,14 +210,15 @@ and [combines them](#go-client) for a read of several pages:
 
 ```json
 "qualification": {"state": "incomplete", "invalid_months": 0, "unexplained_bars": 3,
-                  "unknown_months": 0, "known_hole_bars": 22}
+                  "unknown_months": 0, "known_hole_bars": 22,
+                  "validated_at": "2026-12-24T10:00:12Z"}
 ```
 
 | `state` | Meaning |
 |---|---|
 | `invalid` | data fails validity requirements: a month with bad records or an unreadable file, months that are not one series, or an OANDA month that disagrees with its raw (or whose raw cannot be read) |
 | `incomplete` | expected bars are missing and nothing explains them |
-| `unknown` | the evidence is insufficient: no data held for the selection, a month whose file is from another build, a date the calendar does not cover, or an OANDA month with no raw to check it against, or one whose file was replaced or could not be read again while it was checked |
+| `unknown` | the evidence is insufficient: no data held for the selection, a month whose file is from another build, a date the calendar does not cover, or an OANDA month with no raw to check it against, or one with [no recorded validation](#recorded-validation) of the file read |
 | `qualified` | the only expected bars missing are on the reviewed list of known provider holes |
 | `complete` | every expected bar of the selection is present |
 
@@ -242,8 +243,8 @@ what cannot be judged prevents `qualified` and `complete`.
 - **Month granularity.** A month with bad records makes any selection that touches it
   `invalid`, even one that does not include the bad record's time, and even when the
   month is also from another build.
-- **Raw cross-check.** Every report and read checks each loaded OANDA month of the
-  selection against its raw partition (the checks of `trader data verify`), so each page of
+- **Raw cross-check.** Each loaded OANDA month of the selection is judged by its
+  [recorded validation](#recorded-validation) against its raw partition, so each page of
   this endpoint, `trader data audit` and the manifest give the same state for the same
   selection (`barclient`'s state for several pages is [combined](#go-client)). A raw problem
   is reported in the state only: the bars, `complete`, `partial=false` and the response
@@ -251,14 +252,17 @@ what cannot be judged prevents `qualified` and `complete`.
   `trader data audit` does. `audit --sample N` limits what the
   audit lists under `raw` and fails on, not the state. Trade-price series have no raw
   partitions.
-- **Same file.** The cross-check counts only for the very file the bars came from. When a
-  rebuild replaces the file in between, the month is `unknown`; ask again.
+- **`validated_at`** is when the raw evidence was recorded, UTC: for several months, the
+  oldest. It is absent when any month judged has no record of the file read, and for
+  trade-price series. It is how old the evidence is, not how fresh the data is.
 - **Refusals.** `404 no_data`, `422 incomplete` and `422 mixed_series` carry the state too, in
   their `coverage`. For `mixed_series` it is `invalid`; `complete` is
   `false` and the summary and lists are defaults, which describe nothing.
-- **Cost.** The cross-check reads and compares the raw and canonical files of every month
-  in the window, on every page: a later page checks the months from its own start to `to`
-  again. For long ranges use a large `limit`, and allow for it in `--request-timeout`.
+- **Cost.** A read opens no raw file: it reads the series' small record and compares it
+  with the canonical files it loaded anyway. On synthetic EURUSD H1 data on one machine,
+  `ReadBars` took 1.2 ms for one month, 0.55 s for ten years in 7 pages (`limit=10000`)
+  and 4.8 s in 63 pages (`limit=1000`); checking raw on every read took 2.1 ms, 1.13 s
+  and 9.5 s. For long ranges still use a large `limit`.
 - **Freshness and warnings are separate.** How recent a series is (`freshness`) and quality
   warnings such as `spread_shifts` never change the state.
 - **Manifest.** Bars are judged missing from a dataset's first observed bar to its last, and
@@ -267,6 +271,24 @@ what cannot be judged prevents `qualified` and `complete`.
   It matches the other interfaces for a selection with those bounds when every month held
   lies within them.
 - `--allow-bad` and `--allow-missing` decide whether an audit passes, not what the state is.
+
+### Recorded validation
+
+Stored data is validated against raw once, and again when it changes, not on every read
+(the checks of `trader data verify`). The result of each month, its time and the SHA-256
+fingerprints of the raw and canonical files checked are recorded in
+`<data root>/oanda/validation`.
+
+- `trader data refresh` and `trader data build` record the months they write.
+- `trader data verify --sweep` validates every month held that needs it; the nightly
+  systemd unit runs it after the refresh ([Users Guide](UsersGuide.md#validating-the-stored-data)).
+- A record speaks only of the canonical file it names. A month never validated, or
+  published again since, is `unknown` until it is validated; a failed validation is
+  `invalid`.
+- **A raw file changed without a rebuild is not noticed until the next sweep.**
+  `validated_at` shows how old the evidence is.
+- **After upgrading, every OANDA month is `unknown`** (unless something else makes the
+  selection `invalid` or `incomplete`) until the first sweep has run.
 
 ### The state as of an earlier time
 
@@ -418,9 +440,12 @@ the same data root and time. It reads only, and fetches nothing from a provider.
   months, judged strictly: `ok` is false for any bad, missing or stale month, any
   unexplained gap, or a month that disagrees with its OANDA raw partition or has none
   to be checked against. It counts the months by state and the bad records (with
-  `bad_reasons`), lists only the `problem_months` and `raw_problems`, and gives
+  `bad_reasons`), lists only the `problem_months` and `raw_problems`, counts in
+  `raw_unvalidated` the months with no recorded validation of the file held (which also
+  makes `ok` false), and gives
   `load_error` when the series could not be loaded. A trade-price series has no raw
-  partitions; `raw_skipped` says so.
+  partitions; `raw_skipped` says so. The raw results are the
+  [recorded validation](#recorded-validation): building the manifest opens no raw file.
 - **`default`** is `true` for the dataset a read that names no source reads (a REST
   bars request, a backtest, a strategy run). Today that is always `oanda`, for every
   instrument and interval, so an instrument OANDA does not hold (SPY) has no default
@@ -605,6 +630,8 @@ res, err := c.Bars(ctx, barclient.Request{Instrument: "EURUSD", Interval: "h1", 
   `Result.Coverage` and `Result.Data` are set only for a one-page result.
 - `Result.Qualification` is the [coverage state](#coverage-state) of the range, combined
   from the pages. Its `state` is the first page's, unless a later page's takes precedence.
+  `ValidatedAt` is the oldest any page reports, and zero when any page reports none (a
+  server that predates `validated_at` reports none).
   Each count is the largest any page reports, not their sum: the qualification windows
   overlap (a later page's lies inside the first's), although the bars the pages carry are
   separate. So the counts and the state can come from different pages.

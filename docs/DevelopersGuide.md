@@ -131,6 +131,10 @@ build:     raw partition --ReadSourcePartition--> marketdata.SourcePartition
   gaps, reported as `Status` reports them) and `VerifyCanonical` into one `AuditReport`
   that marshals to JSON; it adds no rule. A Stooq series has no raw partitions, so its
   raw cross-check is skipped and the report says so (`RawSkipped`). The command only chooses the format and exits non-zero on `ErrAuditFailed`.
+- Recorded validation (#846, ADR-090 section 10): `marketdata/service` owns the record
+  (`Validation`, fingerprints, lock); `service.SweepValidation` (`data verify --sweep`),
+  build and refresh write it through `validateMonth`; `service.qualify` and the manifest's
+  audit read it and open no raw file.
 - `marketdata/service.Inventory` (`trader data summary`) lists every series under the
   root (`canonical.Partitions` over each source's stages) and judges each from the
   headers of its canonical months (`canonical.ReadHeader`: build, bad-record count,

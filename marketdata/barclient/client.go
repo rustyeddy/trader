@@ -210,8 +210,16 @@ func (r *Result) join(p Result) error {
 
 // combine is the qualification of two pages: the state that takes precedence
 // and, independently of it, the larger of each count. Counts are not added,
-// since the windows of the pages overlap.
+// since the windows of the pages overlap. ValidatedAt is the older of the two,
+// and zero when either page has none: the range is not known to be validated
+// since any time.
 func combine(a, b marketdata.Qualification) marketdata.Qualification {
+	switch {
+	case a.ValidatedAt.IsZero() || b.ValidatedAt.IsZero():
+		a.ValidatedAt = time.Time{}
+	case b.ValidatedAt.Before(a.ValidatedAt):
+		a.ValidatedAt = b.ValidatedAt
+	}
 	if b.State.Supersedes(a.State) {
 		a.State = b.State
 	}

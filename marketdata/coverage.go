@@ -1,5 +1,7 @@
 package marketdata
 
+import "time"
+
 // CoverageState says how qualified the data of a selection is (#840). It is a
 // claim about completeness and validity only: how recent the data is (freshness)
 // and quality warnings such as spread shifts are reported separately and never
@@ -56,6 +58,11 @@ type Qualification struct {
 	// KnownHoleBars counts the expected bars that are missing and on the list of
 	// known provider holes.
 	KnownHoleBars int `json:"known_hole_bars"`
+	// ValidatedAt is when the raw evidence behind the state was recorded (#846):
+	// the oldest validation time over the months of quote data that were judged
+	// against raw. Zero, and absent from JSON, when there is no such month, or any
+	// of them has no validation of the file that was read.
+	ValidatedAt time.Time `json:"validated_at,omitzero"`
 }
 
 // Classify returns q with State set from its counts, by the precedence of the

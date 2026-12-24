@@ -769,7 +769,7 @@ func TestBars_TheCoverageStateOfSeveralPages(t *testing.T) {
 // The counts of several pages are the larger of each, whichever page's state
 // takes precedence (#847).
 func TestBars_TheCoverageCountsOfSeveralPages(t *testing.T) {
-	require.Equal(t, 5, reflect.TypeOf(marketdata.Qualification{}).NumField(),
+	require.Equal(t, 6, reflect.TypeOf(marketdata.Qualification{}).NumField(),
 		"a new field of Qualification needs a rule for combining pages")
 	type q = marketdata.Qualification
 	none := q{State: marketdata.CoverageUnknown}
@@ -836,6 +836,40 @@ func TestBars_TheCoverageCountsOfSeveralPages(t *testing.T) {
 				}
 				assert.Equal(t, want, got.Pages[i].Qualification, "page %d keeps its own", i+1)
 			}
+		})
+	}
+}
+
+// validated_at of several pages is the oldest, and absent when any page has none,
+// an older server's included (#846).
+func TestBars_TheValidatedAtOfSeveralPages(t *testing.T) {
+	older, newer := t0.Add(-48*time.Hour), t0.Add(-24*time.Hour)
+	for name, tt := range map[string]struct {
+		pages []time.Time // zero: the page reports none
+		want  time.Time
+	}{
+		"the later page is older": {[]time.Time{newer, older, newer}, older},
+		"the first page is older": {[]time.Time{older, newer}, older},
+		"the first reports none":  {[]time.Time{{}, older}, time.Time{}},
+		"a later reports none":    {[]time.Time{older, {}, newer}, time.Time{}},
+		"none reports one":        {[]time.Time{{}, {}}, time.Time{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var bodies [][]byte
+			for i, at := range tt.pages {
+				over := map[string]any{"coverage": map[string]any{"qualification": marketdata.Qualification{State: marketdata.CoverageComplete, ValidatedAt: at}}}
+				if i < len(tt.pages)-1 {
+					over["next_cursor"] = fmt.Sprintf("c%d", i)
+				}
+				bodies = append(bodies, mustJSON(t, envelope([]map[string]any{goodBar(t0.Add(time.Duration(i) * time.Hour))}, over)))
+			}
+			srv := newPagedServer(t, bodies...)
+
+			got, err := barclient.Client{BaseURL: srv.URL}.Bars(context.Background(), baseRequest())
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got.Qualification.ValidatedAt)
+			assert.Equal(t, tt.pages[0], got.Pages[0].Qualification.ValidatedAt, "a page keeps its own")
 		})
 	}
 }

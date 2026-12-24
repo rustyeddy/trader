@@ -61,7 +61,9 @@ of which series should be maintained or whether last night's update worked.
    results are also in the store (and the corpus manifest, #806). The server
    remembers its last twenty jobs.
 7. *Schedule.* One systemd timer runs =trader data refresh= nightly. Per-market
-   timers only if a market's data turns out to be late.
+   timers only if a market's data turns out to be late. The same unit then runs the
+   validation sweep, =trader data verify --sweep= (#846, ADR-090 section 10), also when
+   the refresh reports a failed series; the unit keeps the refresh's failure status.
 
 * Consequences
 

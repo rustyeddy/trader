@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"time"
 
@@ -11,57 +10,60 @@ import (
 )
 
 // qualify is the coverage state of a selection (#840), the one every report and
-// read gives: that of the canonical data (mdservice.Qualify) with the raw
-// cross-check of each loaded OANDA month. A month that disagrees with its raw, or
-// whose raw cannot be read, is invalid, and one with no raw to check it against is
-// unknown. A trade-price series has no raw partitions.
+// read gives: that of the canonical data (mdservice.Qualify) with the recorded
+// validation of each loaded OANDA month against its raw (#846). A month recorded
+// as disagreeing with its raw, or whose raw could not be read, is invalid, and
+// one with no raw to check it against is unknown. A trade-price series has no raw
+// partitions. No raw file is opened.
 //
-// A check counts only for the very file that was loaded (MonthStatus.Digest): when
-// the month was published again in between, the bars in got were never checked,
-// and the month is unknown.
+// A record counts only for the very file that was loaded (MonthStatus.Digest): a
+// month never validated, or published again since it was, is unknown.
 //
-// checked are the months the caller has already cross-checked; every other loaded
-// month, and one checked in another publication, is checked here (VerifyCanonical), so the state does not depend on how
-// much the caller checked. A raw problem is part of the state and never an error:
-// only a check that could not run, or cancellation, is one.
-func qualify(ctx context.Context, log *slog.Logger, req mdservice.QualifyRequest, got mdservice.LoadResult, checked []AuditPartition) (marketdata.Qualification, error) {
+// Qualification.ValidatedAt is the oldest validation behind the state, and zero
+// when any month judged has none. A record that cannot be read is logged and is
+// no record. Only cancellation is an error.
+func qualify(ctx context.Context, log *slog.Logger, req mdservice.QualifyRequest, got mdservice.LoadResult) (marketdata.Qualification, error) {
 	q := mdservice.Qualify(req, got)
 	if req.Source != SourceOANDA {
 		return q, nil
 	}
-	parts := make(map[[2]int]AuditPartition, len(checked))
-	for _, p := range checked {
-		parts[[2]int{p.Year, p.Month}] = p
+	if err := ctx.Err(); err != nil {
+		return marketdata.Qualification{}, err
 	}
+	records, err := mdservice.ReadValidations(req.Source, req.Instrument, req.Interval)
+	if err != nil && log != nil {
+		log.Warn("validation record unusable", "symbol", req.Instrument, "interval", req.Interval, "error", err)
+	}
+	var oldest time.Time
+	unvalidated := false
 	for _, m := range got.Months {
 		if m.State != MonthLoaded || req.Ignores(m) { // a bad or stale month is counted already
 			continue
 		}
-		p, ok := parts[[2]int{m.Year, int(m.Month)}]
-		if !ok || !judges(p, m) {
-			start := time.Date(m.Year, m.Month, 1, 0, 0, 0, 0, time.UTC)
-			err := VerifyCanonical(ctx, log, VerifyRequest{Instruments: []string{req.Instrument}, Interval: req.Interval,
-				From: start, To: start.AddDate(0, 1, 0)}, func(v PartitionVerification) { p = auditPartition(v) })
-			if err != nil && !errors.Is(err, ErrVerifyFailed) {
-				return marketdata.Qualification{}, err
-			}
-		}
-		switch {
-		case !judges(p, m): // published again since it was loaded, or not readable again
+		v, ok := records.Month(m.Year, m.Month)
+		if !ok || !recordOf(v, m.Digest) {
 			q.UnknownMonths++
-		case p.State == VerifyOK:
-		case p.State == VerifyBad:
+			unvalidated = true
+			continue
+		}
+		switch v.Result {
+		case mdservice.ValidationVerified:
+		case mdservice.ValidationFailed:
 			q.InvalidMonths++
 		default: // no raw partition to check against
 			q.UnknownMonths++
 		}
+		if oldest.IsZero() || v.ValidatedAt.Before(oldest) {
+			oldest = v.ValidatedAt
+		}
+	}
+	if !unvalidated {
+		q.ValidatedAt = oldest.UTC()
 	}
 	return q.Classify(), nil
 }
 
-// judges reports whether the check p says something about the file loaded as m: it
-// read that file, or it found the raw absent or unreadable, whatever the file. A
-// check that could not read the canonical file says nothing about the one loaded.
-func judges(p AuditPartition, m MonthStatus) bool {
-	return p.rawUnreadable || p.State == VerifyNoRaw || p.State == AuditUnverifiable || (p.digest != "" && p.digest == m.Digest)
+// recordOf reports whether v is a validation of the canonical file digest.
+func recordOf(v mdservice.Validation, digest string) bool {
+	return digest != "" && v.CanonicalFingerprint == digest && !v.ValidatedAt.IsZero()
 }

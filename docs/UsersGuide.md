@@ -387,6 +387,38 @@ spread from the first to the last of the range, each in full. A raw file edited 
 extended after a build shows as a fingerprint finding plus the rows it changed:
 rebuild with `trader data build`.
 
+### Validating the stored data
+
+```sh
+trader data verify --sweep           # validate what is new or changed, and record it
+trader data verify --sweep --full    # validate every month again
+```
+
+REST bars, the Go client, the manifest and the coverage state of `data audit` do not open
+raw files. They take the raw evidence from a record of past validations, in
+`<data root>/oanda/validation`, and say how old it is (`validated_at`). The sweep keeps
+that record. It goes over every OANDA `h1` and `d1` month held, enrolled or not, and
+validates a month (the checks above) when it has no record, when its raw or canonical
+file differs from the one recorded, or when its raw has become newer than its canonical
+file. Other months are skipped. `data refresh` and `data build` record the months they
+write, so new data does not wait for the night.
+
+- **First run, after upgrading:** run `trader data verify --sweep` once. Until then every
+  OANDA month reads `unknown` (unless it is `invalid` or `incomplete` for another
+  reason). It checks all the data held, so it takes a while.
+- `--instrument`, `--interval`, `--from` and `--to` are optional and only narrow the
+  sweep. The config file's instruments and interval do not.
+- It prints each month it checked and each failed one, then totals. It exits non-zero if
+  any month is failed, newly or on record, or could not be checked. To fix a failed
+  month, rebuild it (`trader data build`), then sweep.
+- A raw file changed with nothing rebuilt is not noticed by reads until the next sweep.
+- File times only suggest what to check again; fingerprints decide. `--full` checks every
+  month whatever its record says.
+- Without `--sweep`, `data verify` checks the range you give and records nothing.
+
+The nightly unit ([below](#keeping-series-current)) runs the sweep after the refresh,
+also when a series failed to refresh.
+
 ### Migrating the raw archive
 
 ```sh
@@ -488,6 +520,12 @@ systemctl --user daemon-reload && systemctl --user enable --now trader-refresh.t
 loginctl enable-linger "$USER"   # run while logged out
 journalctl --user -u trader-refresh   # each night's plan and results
 ```
+
+After the refresh the unit runs `trader data verify --sweep`
+([Validating the stored data](#validating-the-stored-data)), whether or not a series
+failed; the unit is failed if either command was. Run the sweep once by hand after
+installing or upgrading, and after an upgrade copy the unit again and run
+`systemctl --user daemon-reload`.
 
 The timer fires at 02:00 America/Los_Angeles, after the US equity session is
 final on Alpaca's free feed (04:15 New York) and the FX daily bar has closed.
@@ -628,7 +666,8 @@ For each dataset it gives:
   too, so freshness and soundness are separate.
 - **Validation**: what `trader data audit` finds, judged strictly (`Audit` is `OK` or
   `FAILED`): months bad, missing or stale, the bad records by reason, unexplained gaps
-  and, for OANDA, the cross-check of every month against its raw partition. The JSON
+  and, for OANDA, the recorded validation of every month against its raw partition
+  ([Validating the stored data](#validating-the-stored-data)). The JSON
   lists only the months and partitions with a problem. It judges the data held, so a
   missing tail does not fail it: how far a series reaches is its freshness.
 
@@ -692,9 +731,11 @@ For each instrument the report gives a **coverage state**: `complete`, `qualifie
 known provider holes are missing), `incomplete`, `invalid` or `unknown`, with the counts
 behind it, such as `coverage state: incomplete, 3 unexplained bars`. The manifest shows the
 same state for each dataset, and the REST bars endpoint and Go client give the same state
-as `audit` for the same range, raw cross-check included. `--allow-bad` and
-`--allow-missing` change whether the audit passes, not the state, and `--sample` still
-cross-checks every month for it. Definitions, precedence and how it differs from `complete` are in
+as `audit` for the same range. Its raw evidence is the
+[recorded validation](#validating-the-stored-data), in `audit` too (`validated_at` shows
+how old it is); `audit`'s `raw` list and verdict still check raw as it runs. `--allow-bad` and
+`--allow-missing` change whether the audit passes, not the state, and `--sample` does not
+limit it. Definitions, precedence and how it differs from `complete` are in
 [the REST API guide](rest-api.md#coverage-state).
 
 ### Checking a live account

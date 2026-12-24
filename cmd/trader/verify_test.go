@@ -4,6 +4,7 @@ import (
 	"context"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -118,5 +119,86 @@ func TestVerifyCommand_IsTransportOnly(t *testing.T) {
 		if path == mod || strings.HasPrefix(path, mod+"/") {
 			assert.True(t, allowed[path], "verify.go imports %s", path)
 		}
+	}
+}
+
+// The sweep validates what is held, records it, skips it the next time, and
+// needs no range and no token (#846).
+func TestDataVerifySweep_ValidatesRecordsAndSkips(t *testing.T) {
+	root := storetest.Root(t)
+	putRawMonth(t, "EURUSD", oanda.RawH1, 2024, time.January, rawRec(utc(2024, 1, 9, 0), true))
+	_, _, err := runData(t, nil, buildArgs(t, root, "2024-02-01")...)
+	require.NoError(t, err)
+	putRawMonth(t, "GBPUSD", oanda.RawH1, 2024, time.January, rawRec(utc(2024, 1, 9, 0), true))
+	require.NoError(t, os.RemoveAll(filepath.Join(root, "oanda", "validation", "EURUSD")))
+	sweep := []string{"data", "verify", "--sweep", "--config", writeConfig(t, ""), "--data-root", root}
+
+	first, _, err := runData(t, nil, sweep...)
+	require.NoError(t, err)
+	second, _, err := runData(t, nil, sweep...)
+	require.NoError(t, err)
+	full, _, err := runData(t, nil, append(sweep, "--full", "--instrument", "EURUSD", "--interval", "H1",
+		"--from", "2024-01-01", "--to", "2024-02-01")...)
+	require.NoError(t, err)
+
+	assert.Equal(t, "EURUSD h1 2024-01: verified\nGBPUSD h1 2024-01: no canonical\n"+
+		"total: months 2, checked 2, unchanged 0; verified 1, failed 0, no raw 0, no canonical 1\n", first)
+	assert.Equal(t, "total: months 2, checked 0, unchanged 2; verified 1, failed 0, no raw 0, no canonical 1\n", second)
+	assert.Contains(t, full, "total: months 1, checked 1, unchanged 0; verified 1,")
+}
+
+func TestDataVerifySweep_AFailedMonthFailsItAndStaysReported(t *testing.T) {
+	root := storetest.Root(t)
+	putRawMonth(t, "EURUSD", oanda.RawH1, 2024, time.January, rawRec(utc(2024, 1, 9, 0), true))
+	_, _, err := runData(t, nil, buildArgs(t, root, "2024-02-01")...)
+	require.NoError(t, err)
+	require.NoError(t, oanda.WritePartition(context.Background(),
+		oanda.PartitionKey{Symbol: "EURUSD", Interval: oanda.RawH1, Year: 2024, Month: time.January},
+		[]oanda.Record{rawRec(utc(2024, 1, 9, 0), true), rawRec(utc(2024, 1, 9, 1), true)}, false))
+	sweep := []string{"data", "verify", "--sweep", "--config", writeConfig(t, ""), "--data-root", root}
+
+	first, _, err := runData(t, nil, sweep...)
+	require.ErrorIs(t, err, service.ErrVerifyFailed)
+	second, _, err := runData(t, nil, sweep...)
+	require.ErrorIs(t, err, service.ErrVerifyFailed)
+
+	assert.Contains(t, first, "EURUSD h1 2024-01: FAILED, raw rows 2, bars 1, bad 0, ")
+	assert.Contains(t, first, "failed 1,")
+	assert.Contains(t, second, "EURUSD h1 2024-01: FAILED (on record since ")
+	assert.Contains(t, second, "checked 0, unchanged 1; verified 0, failed 1,")
+}
+
+// Without --sweep, verify records nothing.
+func TestDataVerify_WithoutSweepOnlyReads(t *testing.T) {
+	root := storetest.Root(t)
+	putRawMonth(t, "EURUSD", oanda.RawH1, 2024, time.January, rawRec(utc(2024, 1, 9, 0), true))
+	_, _, err := runData(t, nil, buildArgs(t, root, "2024-02-01")...)
+	require.NoError(t, err)
+	require.NoError(t, os.RemoveAll(filepath.Join(root, "oanda", "validation")))
+
+	_, _, err = runData(t, nil, "data", "verify", "--config", writeConfig(t, ""), "--data-root", root,
+		"--instrument", "EURUSD", "--interval", "h1", "--from", "2024-01-01", "--to", "2024-02-01")
+
+	require.NoError(t, err)
+	assert.NoDirExists(t, filepath.Join(root, "oanda", "validation"))
+}
+
+func TestDataVerifySweep_Refusals(t *testing.T) {
+	root := storetest.Root(t)
+	base := []string{"data", "verify", "--config", writeConfig(t, ""), "--data-root", root}
+	for name, tt := range map[string]struct {
+		args []string
+		want string
+	}{
+		"full without sweep": {[]string{"--full"}, "--full applies only with --sweep"},
+		"sample":             {[]string{"--sweep", "--sample", "1"}, "--sample does not apply"},
+		"bad from":           {[]string{"--sweep", "--from", "soon"}, "--from"},
+		"bad to":             {[]string{"--sweep", "--to", "soon"}, "--to"},
+		"reversed":           {[]string{"--sweep", "--from", "2024-02-01", "--to", "2024-01-01"}, "--to must be after"},
+		"interval":           {[]string{"--sweep", "--interval", "m1"}, "interval"},
+	} {
+		out, _, err := runData(t, nil, append(append([]string{}, base...), tt.args...)...)
+		assert.ErrorContains(t, err, tt.want, name)
+		assert.Empty(t, out, name)
 	}
 }

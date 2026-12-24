@@ -160,14 +160,18 @@ type ManifestValidation struct {
 	BadReasons map[string]int `json:"bad_reasons,omitempty"`
 	// ProblemMonths are the months not loaded clean: bad, missing or stale.
 	ProblemMonths []AuditMonth `json:"problem_months,omitempty"`
-	// The raw cross-check, as AuditSummary counts it; RawSkipped says why it was
+	// The raw cross-check, as AuditSummary counts it, from the recorded validation
+	// (#846): building the manifest opens no raw file. RawSkipped says why it was
 	// not run (a trade-price series is built from one snapshot).
-	RawChecked      int    `json:"raw_checked"`
-	RawVerified     int    `json:"raw_verified"`
-	RawFailed       int    `json:"raw_failed"`
-	RawUnverifiable int    `json:"raw_unverifiable"`
-	RawFindings     int    `json:"raw_findings"`
-	RawSkipped      string `json:"raw_skipped,omitempty"`
+	RawChecked      int `json:"raw_checked"`
+	RawVerified     int `json:"raw_verified"`
+	RawFailed       int `json:"raw_failed"`
+	RawUnverifiable int `json:"raw_unverifiable"`
+	RawFindings     int `json:"raw_findings"`
+	// RawUnvalidated counts canonical months with no validation on record of the
+	// file held (#846): run trader data verify --sweep. It fails OK.
+	RawUnvalidated int    `json:"raw_unvalidated"`
+	RawSkipped     string `json:"raw_skipped,omitempty"`
 	// RawProblems are the partitions that failed or cannot be certified, with
 	// their findings.
 	RawProblems []AuditPartition `json:"raw_problems,omitempty"`
@@ -421,7 +425,7 @@ func auditDataset(ctx context.Context, log *slog.Logger, s mdservice.SeriesInven
 	v := &ManifestValidation{OK: ia.OK && strict, Months: sum.Months, MonthsLoaded: sum.MonthsLoaded, MonthsBad: sum.MonthsBad,
 		MonthsMissing: sum.MonthsMissing, MonthsStale: sum.MonthsStale, RawChecked: sum.RawChecked,
 		RawVerified: sum.RawVerified, RawFailed: sum.RawFailed, RawUnverifiable: sum.RawUnverifiable,
-		RawFindings: sum.RawFindings, RawSkipped: report.RawSkipped, LoadError: ia.LoadError}
+		RawFindings: sum.RawFindings, RawUnvalidated: sum.rawUnvalidated, RawSkipped: report.RawSkipped, LoadError: ia.LoadError}
 	for _, month := range ia.Months {
 		v.BadRecords += month.Bad
 		for reason, n := range month.BadReasons {

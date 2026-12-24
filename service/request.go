@@ -281,6 +281,11 @@ func validates(ctx context.Context, log *slog.Logger, inv mdservice.SeriesInvent
 	if inv.Months == 0 || inv.FirstBar.IsZero() {
 		return false, "no canonical bars are published", nil
 	}
+	// The audit below reads the recorded validation: check first whatever of the
+	// series has none for its files as they are now.
+	if err := recordSeries(ctx, log, inv); err != nil {
+		return false, "", err
+	}
 	d, err := manifestDataset(ctx, log, inv, now, Audit)
 	if err != nil {
 		return false, "", err
@@ -303,7 +308,8 @@ func validates(ctx context.Context, log *slog.Logger, inv mdservice.SeriesInvent
 		n    int
 		what string
 	}{{v.MonthsBad, "bad months"}, {v.MonthsMissing, "missing months"}, {v.MonthsStale, "stale months"},
-		{v.BadRecords, "bad records"}, {v.RawFailed, "raw partitions failing verification"}} {
+		{v.BadRecords, "bad records"}, {v.RawFailed, "raw partitions failing verification"},
+		{v.RawUnvalidated, "months that could not be validated"}} {
 		if n.n > 0 {
 			why = append(why, fmt.Sprintf("%d %s", n.n, n.what))
 		}

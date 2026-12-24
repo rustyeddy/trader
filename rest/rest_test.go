@@ -891,6 +891,11 @@ func TestEndToEnd_TheWireFormatIsTheOldOnePlusTheNewFields(t *testing.T) {
 		assert.NotEmpty(t, in[k], k)
 	}
 	delete(coverage, "inputs") // its fingerprint is the fixture's, checked above
+	qualification := coverage["qualification"].(map[string]any)
+	at, err := time.Parse(time.RFC3339Nano, qualification["validated_at"].(string)) // added by #846
+	require.NoError(t, err)
+	assert.False(t, at.IsZero())
+	delete(qualification, "validated_at")
 	assert.Equal(t, map[string]any{"state": "complete", "invalid_months": 0.0, "unexplained_bars": 0.0,
 		"unknown_months": 0.0, "known_hole_bars": 0.0}, coverage["qualification"]) // added by #840
 	delete(coverage, "qualification")
@@ -1085,10 +1090,13 @@ func TestEndToEnd_TheCoverageStateAgreesThroughRESTAndTheSDK(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	manifest := decode[service.Manifest](t, rec)
 
-	assert.Equal(t, want, got.Qualification, "SDK")
-	assert.Equal(t, want, audit.Instruments[0].Qualification, "audit")
+	assert.Equal(t, want, counts(got.Qualification), "SDK")
+	assert.Equal(t, want, counts(audit.Instruments[0].Qualification), "audit")
 	require.Len(t, manifest.Datasets, 1)
-	assert.Equal(t, want, manifest.Datasets[0].Qualification, "manifest")
+	assert.Equal(t, want, counts(manifest.Datasets[0].Qualification), "manifest")
+	assert.False(t, got.Qualification.ValidatedAt.IsZero())
+	assert.Equal(t, got.Qualification.ValidatedAt, audit.Instruments[0].Qualification.ValidatedAt)
+	assert.Equal(t, got.Qualification.ValidatedAt, manifest.Datasets[0].Qualification.ValidatedAt)
 	assert.False(t, got.Complete)
 }
 
@@ -1126,6 +1134,9 @@ func TestEndToEnd_TheRawCrossCheckAgreesAcrossAuditRESTSDKAndManifest(t *testing
 			require.NoError(t, service.BuildCanonical(context.Background(), nil,
 				service.BuildRequest{Instruments: []string{"EURUSD"}, Interval: "h1", From: utc(2024, 1, 1, 0), To: utc(2024, 3, 1, 0)}, nil))
 			tt.spoil(t, root)
+			if err := service.SweepValidation(context.Background(), nil, service.SweepRequest{}, nil); !errors.Is(err, service.ErrVerifyFailed) {
+				require.NoError(t, err)
+			}
 
 			srv := httptest.NewServer(realHandler())
 			defer srv.Close()
@@ -1143,13 +1154,18 @@ func TestEndToEnd_TheRawCrossCheckAgreesAcrossAuditRESTSDKAndManifest(t *testing
 			manifest, err := service.BuildManifest(context.Background(), nil, utc(2024, 2, 2, 0))
 			require.NoError(t, err)
 
-			assert.Equal(t, tt.want, audit.Instruments[0].Qualification, "audit")
-			assert.Equal(t, tt.want, body.Coverage.Qualification, "REST")
-			assert.Equal(t, tt.want, sdk.Qualification, "SDK")
+			at := audit.Instruments[0].Qualification.ValidatedAt
+			assert.False(t, at.IsZero())
+			assert.Equal(t, tt.want, counts(audit.Instruments[0].Qualification), "audit")
+			assert.Equal(t, tt.want, counts(body.Coverage.Qualification), "REST")
+			assert.Equal(t, tt.want, counts(sdk.Qualification), "SDK")
 			require.Len(t, sdk.Pages, 4)
-			assert.Equal(t, tt.want, sdk.Pages[0].Qualification, "the first page describes the whole range")
+			assert.Equal(t, tt.want, counts(sdk.Pages[0].Qualification), "the first page describes the whole range")
 			require.Len(t, manifest.Datasets, 1)
-			assert.Equal(t, tt.want, manifest.Datasets[0].Qualification, "manifest: the same bounds")
+			assert.Equal(t, tt.want, counts(manifest.Datasets[0].Qualification), "manifest: the same bounds")
+			assert.Equal(t, at, body.Coverage.Qualification.ValidatedAt, "REST validated_at")
+			assert.Equal(t, at, sdk.Qualification.ValidatedAt, "SDK validated_at")
+			assert.Equal(t, at, manifest.Datasets[0].Qualification.ValidatedAt, "manifest validated_at")
 			assert.True(t, sdk.Complete)
 			assert.True(t, body.Coverage.Complete)
 			assert.Len(t, sdk.Bars, 4)
@@ -1195,7 +1211,13 @@ func TestEndToEnd_ARefusalKeepsTheCoverageState(t *testing.T) {
 			require.ErrorIs(t, err, tt.is)
 			var refused *barclient.CoverageError
 			require.ErrorAs(t, err, &refused)
-			assert.Equal(t, tt.want, refused.Qualification)
+			assert.Equal(t, tt.want, counts(refused.Qualification))
 		})
 	}
+}
+
+// counts is q without when it was validated, which its own tests check.
+func counts(q marketdata.Qualification) marketdata.Qualification {
+	q.ValidatedAt = time.Time{}
+	return q
 }

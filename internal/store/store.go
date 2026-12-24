@@ -80,6 +80,22 @@ func resolve(rel string) (string, error) {
 	return filepath.Join(Root(), rel), nil
 }
 
+// Stat returns what Inventory records for the file at the root-relative path,
+// without following a symbolic link. A missing file is an error satisfying
+// errors.Is(err, fs.ErrNotExist).
+func Stat(path string) (Entry, error) {
+	abs, err := resolve(path)
+	if err != nil {
+		return Entry{}, err
+	}
+	info, err := os.Lstat(abs)
+	if err != nil {
+		return Entry{}, fmt.Errorf("store: %w", err)
+	}
+	return Entry{Path: filepath.Clean(path), Size: info.Size(), ModTime: info.ModTime(), Inode: inodeOf(info),
+		Symlink: info.Mode()&fs.ModeSymlink != 0}, nil
+}
+
 // Read returns the bytes of the file at the root-relative path. A missing file
 // is an error that satisfies errors.Is(err, fs.ErrNotExist).
 func Read(path string) ([]byte, error) {
