@@ -1422,7 +1422,8 @@ missing). Three files are enough to read a run:
   `unexplained`; the warm-up always allows them. So does the start of the range: of
   the bars missing between the warm-up's last bar and the range's first, each run that
   nothing explains is listed whole and once, wherever the range starts in or after it
-  (a known hole or a weekend between them splits them into several runs), and the run
+  (a known hole between them splits them into several runs, and in FX data so does a
+  weekend; missing equity sessions on both sides of a weekend are one run), and the run
   completes even without `--allow-missing`. Missing bars at the start of a range with no warm-up
   bar before them, or after its last bar, are not judged. A year-end closure and a weekend are
   never warnings. A known hole is not counted as a missing bar after the last one, so

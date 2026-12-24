@@ -2376,10 +2376,7 @@ func legacyTradeSPY(t *testing.T, year int, month time.Month, rows ...string) {
 	t.Helper()
 	storetest.Root(t)
 	buildSPY(t, rows...)
-	series, err := filepath.Glob(filepath.Join(store.Root(), "stooq", "*", "SPY", "d1", "*", fmt.Sprint(year), fmt.Sprintf("%02d", month), "*.csv"))
-	require.NoError(t, err)
-	require.Len(t, series, 1)
-	data, err := os.ReadFile(series[0])
+	data, err := store.Read(currentPath(t, SourceStooq, "SPY", utc(year, month, 1, 0)))
 	require.NoError(t, err)
 	path, err := layout.Partition{Source: "stooq", Instrument: "SPY", Stage: layout.Canonical, Year: year, Month: month, Interval: "d1"}.Path()
 	require.NoError(t, err)
@@ -2387,8 +2384,8 @@ func legacyTradeSPY(t *testing.T, year int, month time.Month, rows ...string) {
 	require.NoError(t, store.Write(context.Background(), path, data))
 }
 
-// legacyQuoteSPY puts quote bars where SPY d1 of Stooq lies. No builder makes such a
-// month; a load accepts it.
+// legacyQuoteSPY puts quote bars where SPY d1 of Stooq lies. No normal provider build
+// path writes such a month (the generic Build used here does); a load accepts it.
 func legacyQuoteSPY(t *testing.T, at ...time.Time) {
 	t.Helper()
 	var rows []marketdata.SourceRow
@@ -2453,7 +2450,5 @@ func TestRunBacktest_QuoteBarsUnderATradeSourceAreNotJudgedAcrossTheBoundary(t *
 	res, err := RunBacktest(context.Background(), nil, req)
 
 	require.NoError(t, err)
-	for _, w := range res.Warnings {
-		assert.Equal(t, GapKnownHole, w.Kind)
-	}
+	assert.Equal(t, []RunWarning{spyHole}, res.Warnings, "the known hole, and nothing judged by the FX calendar")
 }
