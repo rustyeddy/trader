@@ -51,8 +51,9 @@ Input: an issue number.
    and that required CI passed on it, then merge with
    =gh pr merge <pr-number> --merge --match-head-commit <sha>=.
 10. After the merge, close the linked issue by hand if the PR's base is not the
-    default branch, delete the local and remote branches, and update the base
-    branch locally.
+    default branch, update the base branch locally, remove the issue's worktree
+    if one was used, and delete the local and remote branches.  Do not force a
+    removal git refuses; report it.
 
 * Workflow 2: review-pr
 
