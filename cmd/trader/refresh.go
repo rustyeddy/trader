@@ -167,7 +167,8 @@ usable snapshot, the others go on, and the command exits non-zero. A series whos
 steps all ran but which still ends before the latest bar the plan expected (the
 provider had not served it) is incomplete, which also exits non-zero. So is one
 published whose validation could not be recorded (it is failed; trader data
-verify --sweep records it, with nothing downloaded again). Only one refresh
+verify --sweep records it, with nothing downloaded again). A validation recorded
+as failed does not fail the series: reads say invalid. Only one refresh
 runs at a time, across processes: it holds an OS lock on
 <data root>/refresh.lock, released by the kernel if the process ends.
 

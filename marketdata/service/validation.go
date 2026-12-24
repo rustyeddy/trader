@@ -63,6 +63,34 @@ type Validation struct {
 	Findings  []Finding      `json:"findings,omitempty"`
 	Omitted   int            `json:"omitted_findings,omitempty"`
 	Error     string         `json:"error,omitempty"`
+	// Checksum is of the entry and its month, set by WriteValidation. An entry
+	// without it, or that no longer matches it, was damaged and is no record. It
+	// guards against accidental corruption, not forgery.
+	Checksum string `json:"checksum"`
+}
+
+// checksum is the fingerprint of v, without its Checksum, as month's entry.
+func (v Validation) checksum(month string) (string, error) {
+	v.Checksum = ""
+	data, err := json.Marshal(v)
+	if err != nil {
+		return "", fmt.Errorf("service: encode validation: %w", err)
+	}
+	return canonical.Fingerprint(append([]byte(month+"\n"), data...)), nil
+}
+
+// sealed is v as it will be read back, with its checksum.
+func (v Validation) sealed(month string) (Validation, error) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return Validation{}, fmt.Errorf("service: encode validation: %w", err)
+	}
+	var read Validation // strings that are not UTF-8 change on the way
+	if err := json.Unmarshal(data, &read); err != nil {
+		return Validation{}, fmt.Errorf("service: encode validation: %w", err)
+	}
+	read.Checksum, err = read.checksum(month)
+	return read, err
 }
 
 // Covers reports whether v still speaks of the files as they are, so the month
@@ -73,28 +101,6 @@ type Validation struct {
 func (v Validation) Covers(f MonthFiles) bool {
 	return v.RawFingerprint == f.RawFingerprint && v.CanonicalFingerprint == f.CanonicalFingerprint &&
 		v.RawModified.Equal(f.RawModified) && v.CanonicalModified.Equal(f.CanonicalModified)
-}
-
-// consistent reports whether v's result agrees with what the rest of it says:
-// which files it names and what was found. One that does not was damaged or
-// edited, and is no evidence.
-func (v Validation) consistent() bool {
-	found := len(v.Findings) > 0 || v.Omitted > 0 || v.Error != ""
-	raw, canon := v.RawFingerprint != "", v.CanonicalFingerprint != ""
-	if v.ValidatedAt.IsZero() {
-		return false
-	}
-	switch v.Result {
-	case ValidationVerified:
-		return !found && raw && canon && v.RawFingerprint != UnreadableFingerprint && v.CanonicalFingerprint != UnreadableFingerprint
-	case ValidationFailed:
-		return found && raw
-	case ValidationNoRaw:
-		return !found && !raw && canon
-	case ValidationNoCanonical:
-		return !found && raw && !canon
-	}
-	return false
 }
 
 // MonthKey names one month of a series held by a source.
@@ -159,10 +165,18 @@ type validationFile struct {
 // Validations are the recorded months of one series.
 type Validations struct{ months map[string]Validation }
 
-// Month returns the record of a month, and whether there is one.
+// Month returns the record of a month, and whether there is one: an entry that
+// does not match its checksum is none. Only the entry asked for is verified.
 func (v Validations) Month(year int, month time.Month) (Validation, bool) {
-	r, ok := v.months[monthName(year, month)]
-	return r, ok
+	name := monthName(year, month)
+	r, ok := v.months[name]
+	if !ok {
+		return Validation{}, false
+	}
+	if sum, err := r.checksum(name); err != nil || sum != r.Checksum {
+		return Validation{}, false
+	}
+	return r, true
 }
 
 func monthName(year int, month time.Month) string { return fmt.Sprintf("%04d-%02d", year, int(month)) }
@@ -178,11 +192,9 @@ func decodeValidations(data []byte) (validationFile, error) {
 	return f, nil
 }
 
-// ReadValidations returns a series' recorded validation. A month whose entry
-// contradicts itself (its result against its fingerprints and findings) has no
-// record. A series with no record
-// has none, which is not an error. A record that cannot be read or decoded is an
-// error (ErrValidationRecord for its content) with no months.
+// ReadValidations returns a series' recorded validation. A series with no record
+// has none, which is not an error. A record that cannot be read or decoded is an error
+// (ErrValidationRecord for its content) with no months.
 func ReadValidations(source, instrument, interval string) (Validations, error) {
 	path, err := layout.ValidationPath(source, instrument, interval)
 	if err != nil {
@@ -198,11 +210,6 @@ func ReadValidations(source, instrument, interval string) (Validations, error) {
 	f, err := decodeValidations(data)
 	if err != nil {
 		return Validations{}, fmt.Errorf("%s: %w", path, err)
-	}
-	for name, v := range f.Months {
-		if !v.consistent() {
-			delete(f.Months, name)
-		}
 	}
 	return Validations{months: f.Months}, nil
 }
@@ -225,7 +232,7 @@ func LockValidation(ctx context.Context, source string) (release func() error, e
 
 // WriteValidation records a month, keeping the series' other months, in one
 // atomic replace of the series' record. The caller holds LockValidation. A record
-// whose content cannot be used is replaced.
+// whose content cannot be used is replaced. The entry's Checksum is set here.
 func WriteValidation(ctx context.Context, k MonthKey, v Validation) error {
 	path, err := layout.ValidationPath(k.Source, k.Instrument, k.Interval)
 	if err != nil {
@@ -241,12 +248,47 @@ func WriteValidation(ctx context.Context, k MonthKey, v Validation) error {
 		if f.Months == nil {
 			f.Months = map[string]Validation{}
 		}
-		f.Months[monthName(k.Year, k.Month)] = v
-		data, err := json.MarshalIndent(f, "", " ")
+		name := monthName(k.Year, k.Month)
+		entry, err := v.sealed(name)
 		if err != nil {
-			return nil, fmt.Errorf("service: encode validation: %w", err)
+			return nil, err
 		}
-		return append(data, '\n'), nil
+		f.Months[name] = entry
+		return f.encode()
+	})
+}
+
+func (f validationFile) encode() ([]byte, error) {
+	data, err := json.MarshalIndent(f, "", " ")
+	if err != nil {
+		return nil, fmt.Errorf("service: encode validation: %w", err)
+	}
+	return append(data, '\n'), nil
+}
+
+// WithdrawPass removes a month's entry that says verified, in one atomic replace
+// of the series' record, so that the month reads unknown until it is recorded
+// again. Any other entry claims no more than unknown does or less, and stays; with
+// nothing to withdraw, nothing is written. The caller holds LockValidation.
+func WithdrawPass(ctx context.Context, k MonthKey) error {
+	path, err := layout.ValidationPath(k.Source, k.Instrument, k.Interval)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidRequest, err)
+	}
+	return store.Update(ctx, path, func(old []byte, exists bool) ([]byte, error) {
+		if !exists {
+			return nil, store.ErrUnchanged
+		}
+		f, err := decodeValidations(old)
+		if err != nil { // no reader takes anything from it
+			return nil, store.ErrUnchanged
+		}
+		name := monthName(k.Year, k.Month)
+		if f.Months[name].Result != ValidationVerified {
+			return nil, store.ErrUnchanged
+		}
+		delete(f.Months, name)
+		return f.encode()
 	})
 }
 

@@ -47,9 +47,10 @@ type MonthValidation struct {
 // month held whose record does not cover its files, records each result and its
 // time, and calls report (when not nil) for every month, skipped ones included.
 // A month needs validating when it has no record, either file differs from the
-// one recorded, or its raw has become newer than its canonical file
+// one recorded, in content or modification time
 // (mdservice.Validation.Covers). Months are recorded one at a time, so an
-// interrupted sweep leaves whole records and the rest as they were. A raw
+// interrupted sweep leaves whole records and the rest as they were, except the
+// month being checked, which has no pass (validateMonth). A raw
 // partition of an instrument or interval outside OANDA's scope is not held data
 // and is passed over.
 //
@@ -119,11 +120,17 @@ var checkMonth = verifyMonth
 
 // validateMonth validates one month, unless full is false and its record covers
 // its files, and records the result. It holds the source's validation lock from
-// before the files are read until the record is written. A result is recorded
-// only when the files are the same before and after the check and are exactly the
-// ones it read (checked); a month that keeps changing, or whose canonical file
-// cannot be read, is reported as failed and not recorded. Cancellation and a
-// record that cannot be locked or written are errors.
+// before the files are read until the record is written.
+//
+// A recorded pass is withdrawn before the month is checked
+// (mdservice.WithdrawPass), so a check that finds a mismatch and cannot save it
+// never leaves the pass readable: the month reads unknown from then until the new
+// result is saved. When the pass cannot be withdrawn, the month is not checked.
+//
+// A result is recorded only when the files are the same before and after the
+// check and are exactly the ones it read (checked); a month that keeps changing,
+// or whose canonical file cannot be read, is reported as failed and not recorded.
+// Cancellation and a record that cannot be locked or written are errors.
 func validateMonth(ctx context.Context, log *slog.Logger, k mdservice.MonthKey, full bool) (MonthValidation, error) {
 	out := MonthValidation{Interval: k.Interval}
 	out.Instrument, out.Year, out.Month = k.Instrument, k.Year, k.Month
@@ -138,22 +145,29 @@ func validateMonth(ctx context.Context, log *slog.Logger, k mdservice.MonthKey, 
 	}()
 	records := recorded(log, k.Source, k.Instrument, k.Interval)
 	start := time.Date(k.Year, k.Month, 1, 0, 0, 0, 0, time.UTC)
+	before, err := mdservice.ReadMonthFiles(k)
+	if err != nil {
+		return out, err
+	}
+	if v, ok := records.Month(k.Year, k.Month); ok && !full && v.Covers(before) {
+		out.State, out.RawRows, out.Bars, out.Bad = string(v.Result), v.RawRows, v.Bars, v.Bad
+		out.Explained, out.Findings, out.Omitted = v.Explained, v.Findings, v.Omitted
+		out.Digest, out.RawFingerprint, out.ValidatedAt, out.Skipped = v.CanonicalFingerprint, v.RawFingerprint, v.ValidatedAt, true
+		if v.Error != "" {
+			out.Err = errors.New(v.Error)
+		}
+		return out, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return out, err
+	}
+	if err := mdservice.WithdrawPass(ctx, k); err != nil {
+		return out, fmt.Errorf("not checked: the recorded pass of %s %s %04d-%02d cannot be withdrawn: %w",
+			k.Instrument, k.Interval, k.Year, int(k.Month), err)
+	}
 	for range validateAttempts {
 		if err := ctx.Err(); err != nil {
 			return out, err
-		}
-		before, err := mdservice.ReadMonthFiles(k)
-		if err != nil {
-			return out, err
-		}
-		if v, ok := records.Month(k.Year, k.Month); ok && !full && v.Covers(before) {
-			out.State, out.RawRows, out.Bars, out.Bad = string(v.Result), v.RawRows, v.Bars, v.Bad
-			out.Explained, out.Findings, out.Omitted = v.Explained, v.Findings, v.Omitted
-			out.Digest, out.RawFingerprint, out.ValidatedAt, out.Skipped = v.CanonicalFingerprint, v.RawFingerprint, v.ValidatedAt, true
-			if v.Error != "" {
-				out.Err = errors.New(v.Error)
-			}
-			return out, nil
 		}
 		res := checkMonth(ctx, log, k.Instrument, oanda.RawInterval(k.Interval), start)
 		if err := ctx.Err(); err != nil {
@@ -168,10 +182,12 @@ func validateMonth(ctx context.Context, log *slog.Logger, k mdservice.MonthKey, 
 			return out, err
 		}
 		if !checked(res, before, after) {
+			before = after
 			continue
 		}
 		v := mdservice.Validation{ValidatedAt: clock.Clock(), Result: mdservice.ValidationResult(res.State),
-			RawFingerprint: after.RawFingerprint, CanonicalFingerprint: after.CanonicalFingerprint, RawModified: before.RawModified, CanonicalModified: before.CanonicalModified,
+			RawFingerprint: after.RawFingerprint, CanonicalFingerprint: after.CanonicalFingerprint,
+			RawModified: before.RawModified, CanonicalModified: before.CanonicalModified,
 			RawRows: res.RawRows, Bars: res.Bars, Bad: res.Bad, Explained: res.Explained, Findings: res.Findings, Omitted: res.Omitted}
 		if res.Err != nil {
 			v.Error = res.Err.Error()
@@ -235,7 +251,7 @@ func recordMonth(ctx context.Context, log *slog.Logger, symbol, interval string,
 // recordedCrossCheck is crossCheck from the recorded validation: it opens no raw
 // file. A canonical month with no record of the file the load read is not
 // validated and fails ia.
-func recordedCrossCheck(ctx context.Context, req AuditRequest, r SeriesResult, records mdservice.Validations,
+func recordedCrossCheck(ctx context.Context, r SeriesResult, records mdservice.Validations,
 	ia *InstrumentAudit, sum *AuditSummary) error {
 	for _, m := range r.Months {
 		if err := ctx.Err(); err != nil {

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -465,9 +466,22 @@ func TestSweepValidation_OneSeriesThatCannotBeRecordedDoesNotStopTheRest(t *test
 // A result that does not agree with what the record says was found is no
 // evidence: reads are unknown and the sweep checks the month again.
 func TestReads_ADamagedRecordIsNoEvidence(t *testing.T) {
-	for name, damage := range map[string][2]string{
-		"failed turned verified": {`"result": "failed"`, `"result": "verified"`},
-		"an unknown result":      {`"result": "failed"`, `"result": "fine"`},
+	edit := func(old, with string) func(t *testing.T, entry map[string]any) {
+		return func(t *testing.T, entry map[string]any) {
+			require.Equal(t, old, entry["result"])
+			entry["result"] = with
+		}
+	}
+	for name, damage := range map[string]func(t *testing.T, entry map[string]any){
+		"failed turned verified": edit("failed", "verified"),
+		"an unknown result":      edit("failed", "fine"),
+		"failed turned verified and its findings gone": func(t *testing.T, entry map[string]any) {
+			entry["result"] = "verified"
+			delete(entry, "findings")
+			delete(entry, "omitted_findings")
+			delete(entry, "error")
+		},
+		"no checksum": func(t *testing.T, entry map[string]any) { delete(entry, "checksum") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			storetest.Root(t)
@@ -477,8 +491,12 @@ func TestReads_ADamagedRecordIsNoEvidence(t *testing.T) {
 			require.ErrorIs(t, err, ErrVerifyFailed)
 			data, err := store.Read(eurRecords)
 			require.NoError(t, err)
-			require.Contains(t, string(data), damage[0])
-			require.NoError(t, store.Write(context.Background(), eurRecords, []byte(strings.Replace(string(data), damage[0], damage[1], 1))))
+			var file map[string]any
+			require.NoError(t, json.Unmarshal(data, &file))
+			damage(t, file["months"].(map[string]any)["2024-01"].(map[string]any))
+			data, err = json.Marshal(file)
+			require.NoError(t, err)
+			require.NoError(t, store.Write(context.Background(), eurRecords, data))
 
 			q := qualificationOf(t, barsReq(utc(2024, 1, 9, 0), utc(2024, 1, 9, 3)))
 			d := datasetOf(t, manifestAt(t, manifestNow), "oanda", "EURUSD", "h1")
@@ -858,7 +876,7 @@ func TestReads_AMonthNotValidatedAsItIsIsUnknown(t *testing.T) {
 
 // Accepting a held series validates what has no record, so a series is not judged
 // unsound only for not having been swept.
-func TestValidates_RecordsWhatHasNoRecordFirst(t *testing.T) {
+func TestValidates_ChecksRawItselfAndRecordsNothing(t *testing.T) {
 	storetest.Root(t)
 	threeHours(t)
 	forget(t)
@@ -869,4 +887,168 @@ func TestValidates_RecordsWhatHasNoRecordFirst(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.True(t, ok, why)
+}
+
+// unwritable makes EURUSD's record directory refuse new files while its record
+// stays readable, and returns how to undo it.
+func unwritable(t *testing.T) func() {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root writes regardless of permissions")
+	}
+	dir := filepath.Join(store.Root(), "oanda", "validation", "EURUSD")
+	require.NoError(t, os.Chmod(dir, 0o500))
+	restore := func() { require.NoError(t, os.Chmod(dir, 0o700)) }
+	t.Cleanup(restore)
+	return restore
+}
+
+// duringCheck runs do after each check of a month, before its result is saved.
+func duringCheck(t *testing.T, do func()) {
+	t.Helper()
+	checkMonth = func(ctx context.Context, log *slog.Logger, symbol string, interval oanda.RawInterval, ms time.Time) PartitionVerification {
+		res := verifyMonth(ctx, log, symbol, interval, ms)
+		do()
+		return res
+	}
+	t.Cleanup(func() { checkMonth = verifyMonth })
+}
+
+// mismatched is a recorded pass whose raw has since changed under it.
+func mismatched(t *testing.T) {
+	t.Helper()
+	threeHours(t)
+	replaceRaw(t, time.January, rec(utc(2024, 1, 9, 0), true))
+}
+
+func requireNoPass(t *testing.T) {
+	t.Helper()
+	q := qualificationOf(t, barsReq(utc(2024, 1, 9, 0), utc(2024, 1, 9, 3)))
+	d := datasetOf(t, manifestAt(t, manifestNow), "oanda", "EURUSD", "h1")
+	assert.Equal(t, marketdata.CoverageUnknown, q.State)
+	assert.True(t, q.ValidatedAt.IsZero())
+	assert.Equal(t, marketdata.CoverageUnknown, d.Qualification.State)
+	assert.False(t, d.Validation.OK)
+}
+
+func TestSweepValidation_AMismatchItCannotSaveLeavesNoPass(t *testing.T) {
+	storetest.Root(t)
+	mismatched(t)
+	var restore func()
+	duringCheck(t, func() { restore = unwritable(t) })
+
+	got, err := swept(t, SweepRequest{})
+
+	require.ErrorIs(t, err, ErrVerifyFailed)
+	assert.Error(t, got["EURUSD h1 2024-01"].Err)
+	restore()
+	requireNoPass(t)
+
+	checkMonth = verifyMonth
+	next, err := swept(t, SweepRequest{})
+
+	require.ErrorIs(t, err, ErrVerifyFailed)
+	assert.False(t, next["EURUSD h1 2024-01"].Skipped)
+	q := qualificationOf(t, barsReq(utc(2024, 1, 9, 0), utc(2024, 1, 9, 3)))
+	assert.Equal(t, marketdata.CoverageInvalid, q.State)
+}
+
+// If the pass cannot even be withdrawn, the month is not checked: there is no
+// known mismatch behind the pass that stays.
+func TestSweepValidation_APassItCannotWithdrawIsNotCheckedOn(t *testing.T) {
+	storetest.Root(t)
+	mismatched(t)
+	restore := unwritable(t)
+	checks := 0
+	duringCheck(t, func() { checks++ })
+
+	got, err := swept(t, SweepRequest{})
+
+	require.ErrorIs(t, err, ErrVerifyFailed)
+	assert.Zero(t, checks)
+	month := got["EURUSD h1 2024-01"]
+	assert.Equal(t, VerifyBad, month.State)
+	assert.ErrorContains(t, month.Err, "not checked")
+	assert.Empty(t, month.Findings)
+	restore()
+}
+
+// The month reads unknown while it is being checked, and only it: months not yet
+// reached keep their record. Cancellation then leaves it unknown.
+func TestSweepValidation_OnlyTheMonthBeingCheckedIsUnknown(t *testing.T) {
+	storetest.Root(t)
+	buildHours(t, "EURUSD", utc(2024, 1, 31, 23), 2) // January and February
+	feb := janKey("EURUSD")
+	feb.Month = time.February
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	duringCheck(t, func() {
+		_, january := recordFor(t, janKey("EURUSD"))
+		_, february := recordFor(t, feb)
+		assert.False(t, january, "withdrawn before it is checked")
+		assert.True(t, february, "not yet reached")
+		cancel()
+	})
+
+	err := SweepValidation(ctx, nil, SweepRequest{Full: true}, nil)
+
+	require.ErrorIs(t, err, context.Canceled)
+	_, january := recordFor(t, janKey("EURUSD"))
+	_, february := recordFor(t, feb)
+	assert.False(t, january)
+	assert.True(t, february)
+}
+
+// A failure stays on record while its month is checked again: unknown would be
+// the better claim.
+func TestSweepValidation_AFailureStaysOnRecordWhileCheckedAgain(t *testing.T) {
+	storetest.Root(t)
+	mismatched(t)
+	_, err := swept(t, SweepRequest{})
+	require.ErrorIs(t, err, ErrVerifyFailed)
+	duringCheck(t, func() {
+		v, ok := recordFor(t, janKey("EURUSD"))
+		assert.True(t, ok)
+		assert.Equal(t, mdservice.ValidationFailed, v.Result)
+	})
+
+	_, err = swept(t, SweepRequest{Full: true})
+
+	require.ErrorIs(t, err, ErrVerifyFailed)
+}
+
+// A build that rechecks a month whose canonical file is unchanged, and cannot
+// save, leaves no pass for it either.
+func TestBuildCanonical_AResultItCannotSaveLeavesNoPass(t *testing.T) {
+	storetest.Root(t)
+	threeHours(t)
+	later := time.Now().Add(time.Hour)
+	require.NoError(t, os.Chtimes(monthPath(t, "raw", "EURUSD"), later, later))
+	var restore func()
+	duringCheck(t, func() { restore = unwritable(t) })
+
+	_, err := run(t, janToMar("EURUSD"))
+
+	require.ErrorIs(t, err, ErrNotValidated)
+	restore()
+	requireNoPass(t)
+}
+
+// A published month whose validation fails is not an error of the build (owner
+// decision): the record says failed and reads say invalid.
+func TestBuildCanonical_AFailedValidationStillSucceeds(t *testing.T) {
+	storetest.Root(t)
+	checkMonth = func(ctx context.Context, log *slog.Logger, symbol string, interval oanda.RawInterval, ms time.Time) PartitionVerification {
+		res := verifyMonth(ctx, log, symbol, interval, ms)
+		if res.State == VerifyOK {
+			res.State, res.Findings = VerifyBad, []Finding{{Kind: "mismatch", Detail: "injected"}}
+		}
+		return res
+	}
+	defer func() { checkMonth = verifyMonth }()
+
+	threeHours(t)
+
+	q := qualificationOf(t, barsReq(utc(2024, 1, 9, 0), utc(2024, 1, 9, 3)))
+	assert.Equal(t, marketdata.CoverageInvalid, q.State)
 }

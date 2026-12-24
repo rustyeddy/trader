@@ -46,7 +46,8 @@ of which series should be maintained or whether last night's update worked.
    later clock.
    A series whose data was published but whose validation could not be recorded (#846)
    is =failed=, with that reason: the bars stay, and =trader data verify --sweep=
-   records them without downloading.
+   records them without downloading. A validation that is recorded as failed does not fail
+   the series: reads say =invalid=.
    A failing series keeps its last usable snapshot; the others go on, and the
    attempt (times, result, error, last bar, state) is recorded in the store.
 4. *OS locks, across processes.* A refresh holds an exclusive advisory lock

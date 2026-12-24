@@ -263,7 +263,7 @@ func Audit(ctx context.Context, log *slog.Logger, req AuditRequest) (AuditReport
 		records := recorded(log, source, symbol, req.Interval)
 		if source == SourceOANDA {
 			if req.observedOnly && !req.checkRaw { // the manifest: a read, which opens no raw file
-				err = recordedCrossCheck(ctx, req, r, records, &ia, &report.Summary)
+				err = recordedCrossCheck(ctx, r, records, &ia, &report.Summary)
 			} else {
 				err = crossCheck(ctx, log, req, r, &ia, &report.Summary)
 			}
@@ -307,7 +307,7 @@ func qualifyAudit(ctx context.Context, log *slog.Logger, req AuditRequest, sourc
 			return marketdata.Qualification{State: marketdata.CoverageUnknown}, nil
 		}
 	}
-	return qualify(ctx, log, mdservice.QualifyRequest{Source: source, Instrument: r.Instrument, Interval: req.Interval,
+	return qualify(ctx, mdservice.QualifyRequest{Source: source, Instrument: r.Instrument, Interval: req.Interval,
 		From: req.From.UTC(), To: req.To.UTC(), AsOf: clock.Clock(), ObservedOnly: req.observedOnly}, got, records)
 }
 

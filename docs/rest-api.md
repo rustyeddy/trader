@@ -285,8 +285,17 @@ fingerprints of the raw and canonical files checked are recorded in
 - `trader data refresh` and `trader data build` record the months they write.
 - `trader data verify --sweep` validates every month held that needs it; the nightly
   systemd unit runs it after the refresh ([Users Guide](UsersGuide.md#validating-the-stored-data)).
-- An entry whose result contradicts its own findings or files (damaged or edited) is no
-  record. This is a consistency check, not a signature.
+- Each entry carries a checksum of its contents. One that is missing or does not match is
+  no record: the month is `unknown` and the next sweep checks it again. It guards against
+  accidental corruption, not forgery.
+- Before a month with a recorded pass is checked again, the pass is withdrawn, so a check
+  that finds a mismatch and cannot save it does not leave the pass readable. The month is
+  `unknown` while it is checked, and stays so if the result cannot be saved or the run is
+  cancelled. If the pass cannot be withdrawn (the record cannot be written at all), the
+  month is **not checked**, the attempt fails, and the old pass stays with its old
+  `validated_at`.
+- A failed validation of newly built or refreshed data is recorded and reads `invalid`;
+  the build or refresh itself still succeeds. Only a failure to record fails it.
 - A record speaks only of the canonical file it names. A month never validated, or
   published again since, is `unknown` until it is validated; a failed validation is
   `invalid`.

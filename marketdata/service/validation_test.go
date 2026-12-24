@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -48,50 +49,87 @@ func TestValidation_Covers(t *testing.T) {
 	}
 }
 
-// A record whose result and findings or files disagree is no evidence; the
-// series' other months keep theirs.
-func TestReadValidations_AContradictoryEntryIsNoRecord(t *testing.T) {
+// An entry that no longer matches its checksum is no record, whether or not it
+// still makes sense; the series' other months keep theirs.
+func TestReadValidations_ADamagedEntryIsNoRecord(t *testing.T) {
 	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	found := []Finding{{Kind: FindMismatch, Detail: "x"}}
-	good := Validation{ValidatedAt: at, Result: ValidationVerified, RawFingerprint: "r", CanonicalFingerprint: "c"}
-	for name, tt := range map[string]struct {
-		change func(v *Validation)
-		kept   bool
-	}{
-		"verified":                       {func(*Validation) {}, true},
-		"verified with findings":         {func(v *Validation) { v.Findings = found }, false},
-		"verified with omitted findings": {func(v *Validation) { v.Omitted = 1 }, false},
-		"verified with an error":         {func(v *Validation) { v.Error = "x" }, false},
-		"verified without raw":           {func(v *Validation) { v.RawFingerprint = "" }, false},
-		"verified without canonical":     {func(v *Validation) { v.CanonicalFingerprint = "" }, false},
-		"verified of an unreadable raw":  {func(v *Validation) { v.RawFingerprint = UnreadableFingerprint }, false},
-		"failed with findings":           {func(v *Validation) { v.Result, v.Findings = ValidationFailed, found }, true},
-		"failed with an error":           {func(v *Validation) { v.Result, v.Error = ValidationFailed, "x" }, true},
-		"failed with nothing found":      {func(v *Validation) { v.Result = ValidationFailed }, false},
-		"no raw":                         {func(v *Validation) { v.Result, v.RawFingerprint = ValidationNoRaw, "" }, true},
-		"no raw that names one":          {func(v *Validation) { v.Result = ValidationNoRaw }, false},
-		"no canonical":                   {func(v *Validation) { v.Result, v.CanonicalFingerprint = ValidationNoCanonical, "" }, true},
-		"no canonical that names one":    {func(v *Validation) { v.Result = ValidationNoCanonical }, false},
-		"an unknown result":              {func(v *Validation) { v.Result = "passed" }, false},
-		"no result":                      {func(v *Validation) { v.Result = "" }, false},
-		"no time":                        {func(v *Validation) { v.ValidatedAt = time.Time{} }, false},
+	path := filepath.Join("oanda", "validation", "EURUSD", "EURUSD-h1.json")
+	failed := Validation{ValidatedAt: at, Result: ValidationFailed, RawFingerprint: "r", CanonicalFingerprint: "c",
+		Bars: 2, Findings: []Finding{{Kind: FindMismatch, Detail: "not UTF-8: \xff <>&"}}}
+	for name, damage := range map[string]func(months map[string]any){
+		"failed made a consistent pass": func(m map[string]any) {
+			e := m["2024-01"].(map[string]any)
+			e["result"] = "verified"
+			delete(e, "findings")
+		},
+		"a count":          func(m map[string]any) { m["2024-01"].(map[string]any)["bars"] = 3 },
+		"the time":         func(m map[string]any) { m["2024-01"].(map[string]any)["validated_at"] = "2026-12-02T00:00:00Z" },
+		"a finding lost":   func(m map[string]any) { delete(m["2024-01"].(map[string]any), "findings") },
+		"no checksum":      func(m map[string]any) { delete(m["2024-01"].(map[string]any), "checksum") },
+		"another checksum": func(m map[string]any) { m["2024-01"].(map[string]any)["checksum"] = "sha256:0" },
+		"moved to another month": func(m map[string]any) {
+			m["2024-03"], m["2024-01"] = m["2024-01"], map[string]any{}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			storetest.Root(t)
-			v := good
-			tt.change(&v)
-			require.NoError(t, WriteValidation(context.Background(), validationKey(time.January), v))
-			require.NoError(t, WriteValidation(context.Background(), validationKey(time.February), good))
+			require.NoError(t, WriteValidation(context.Background(), validationKey(time.January), failed))
+			require.NoError(t, WriteValidation(context.Background(), validationKey(time.February), failed))
+			before, err := ReadValidations("oanda", "EURUSD", "h1")
+			require.NoError(t, err)
+			_, ok := before.Month(2024, time.January)
+			require.True(t, ok, "as written it is a record")
+			data, err := store.Read(path)
+			require.NoError(t, err)
+			var file map[string]any
+			require.NoError(t, json.Unmarshal(data, &file))
+			damage(file["months"].(map[string]any))
+			data, err = json.Marshal(file)
+			require.NoError(t, err)
+			require.NoError(t, store.Write(context.Background(), path, data))
 
 			got, err := ReadValidations("oanda", "EURUSD", "h1")
 
 			require.NoError(t, err)
-			_, ok := got.Month(2024, time.January)
-			assert.Equal(t, tt.kept, ok)
+			for _, month := range []time.Month{time.January, time.March} {
+				_, ok = got.Month(2024, month)
+				assert.False(t, ok, month.String())
+			}
 			_, ok = got.Month(2024, time.February)
 			assert.True(t, ok)
 		})
 	}
+}
+
+func TestWithdrawPass_RemovesOnlyAPass(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	path := filepath.Join("oanda", "validation", "EURUSD", "EURUSD-h1.json")
+	require.NoError(t, WithdrawPass(ctx, validationKey(time.January)))
+	assert.NoFileExists(t, filepath.Join(store.Root(), path), "nothing to withdraw writes nothing")
+	for month, result := range map[time.Month]ValidationResult{time.January: ValidationVerified, time.February: ValidationFailed,
+		time.March: ValidationVerified} {
+		require.NoError(t, WriteValidation(ctx, validationKey(month), Validation{Result: result}))
+	}
+
+	require.NoError(t, WithdrawPass(ctx, validationKey(time.January)))
+	require.NoError(t, WithdrawPass(ctx, validationKey(time.February)))
+
+	got, err := ReadValidations("oanda", "EURUSD", "h1")
+	require.NoError(t, err)
+	for month, kept := range map[time.Month]bool{time.January: false, time.February: true, time.March: true} {
+		_, ok := got.Month(2024, month)
+		assert.Equal(t, kept, ok, month.String())
+	}
+	require.NoError(t, store.Write(ctx, path, []byte("{")))
+	require.NoError(t, WithdrawPass(ctx, validationKey(time.March)))
+	data, err := store.Read(path)
+	require.NoError(t, err)
+	assert.Equal(t, "{", string(data), "an unusable record claims nothing and is left")
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	assert.ErrorIs(t, WithdrawPass(cancelled, validationKey(time.March)), context.Canceled)
+	assert.ErrorIs(t, WithdrawPass(ctx, MonthKey{Source: ".."}), ErrInvalidRequest)
 }
 
 func TestReadMonthFiles(t *testing.T) {
@@ -140,6 +178,8 @@ func TestWriteValidation_KeepsTheOtherMonthsAndReplacesAnUnusableRecord(t *testi
 	require.NoError(t, err)
 	read, ok := got.Month(2024, time.January)
 	require.True(t, ok)
+	assert.NotEmpty(t, read.Checksum)
+	read.Checksum = ""
 	assert.Equal(t, jan, read)
 	_, ok = got.Month(2024, time.February)
 	assert.True(t, ok)

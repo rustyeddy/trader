@@ -27,7 +27,7 @@ import (
 // validation of those, and zero when any of them has none. A bad, stale or
 // missing month is stated from the canonical data alone: it neither gives a time
 // nor takes one away. Only cancellation is an error.
-func qualify(ctx context.Context, log *slog.Logger, req mdservice.QualifyRequest, got mdservice.LoadResult,
+func qualify(ctx context.Context, req mdservice.QualifyRequest, got mdservice.LoadResult,
 	records mdservice.Validations) (marketdata.Qualification, error) {
 	q := mdservice.Qualify(req, got)
 	if req.Source != SourceOANDA {
@@ -67,7 +67,7 @@ func qualify(ctx context.Context, log *slog.Logger, req mdservice.QualifyRequest
 
 // recordOf reports whether v is a validation of the canonical file digest.
 func recordOf(v mdservice.Validation, digest string) bool {
-	return digest != "" && v.CanonicalFingerprint == digest && !v.ValidatedAt.IsZero()
+	return digest != "" && v.CanonicalFingerprint == digest
 }
 
 // recorded is a series' recorded validation; a series of a source with no raw

@@ -60,9 +60,11 @@ find damage the rules above would not. --instrument, --interval, --from and --to
 are optional with --sweep and only narrow it (the config file's instruments and
 interval do not); --sample does not apply. Each month's result, time and file
 fingerprints go to <data root>/oanda/validation. A month read before it has been
-recorded, or rebuilt since, is unknown. The command exits non-zero if any month is
-failed, newly or on record, or could not be checked or recorded; that month does
-not stop the others. Run it once after
+recorded, or rebuilt since, is unknown, as is one while it is being checked again
+or whose new result could not be saved. A month whose recorded pass cannot be
+withdrawn is not checked. The command exits non-zero if any month is failed, newly
+or on record, or could not be checked or recorded; that month does not stop the
+others. Run it once after
 upgrading, and nightly after the refresh (etc/systemd).
 
 It needs no token or network. The data root is --data-root, then

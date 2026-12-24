@@ -63,7 +63,7 @@ func TestQualify_TakesTheRawEvidenceFromTheRecordOfTheFileLoaded(t *testing.T) {
 				record(t, tt.result, tt.digest, at)
 			}
 
-			q, err := qualify(context.Background(), nil, req, got, recorded(nil, req.Source, req.Instrument, req.Interval))
+			q, err := qualify(context.Background(), req, got, recorded(nil, req.Source, req.Instrument, req.Interval))
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, q.State)
@@ -81,13 +81,13 @@ func TestQualify_ValidatedAtIsTheOldestAndAbsentWhenAMonthHasNone(t *testing.T) 
 	got.Months = append(got.Months, MonthStatus{Year: 2024, Month: time.February, State: MonthLoaded, Digest: "sha256:b"})
 	record(t, mdservice.ValidationVerified, "sha256:a", utc(2026, 12, 2, 0))
 
-	none, err := qualify(context.Background(), nil, req, got, recorded(nil, req.Source, req.Instrument, req.Interval))
+	none, err := qualify(context.Background(), req, got, recorded(nil, req.Source, req.Instrument, req.Interval))
 	require.NoError(t, err)
 	recordMonthOf(t, time.February, mdservice.ValidationVerified, "sha256:b", utc(2026, 12, 1, 0))
-	both, err := qualify(context.Background(), nil, req, got, recorded(nil, req.Source, req.Instrument, req.Interval))
+	both, err := qualify(context.Background(), req, got, recorded(nil, req.Source, req.Instrument, req.Interval))
 	require.NoError(t, err)
 	req.Replay, req.AsOf = true, utc(2024, 1, 20, 0)
-	replay, err := qualify(context.Background(), nil, req, got, recorded(nil, req.Source, req.Instrument, req.Interval))
+	replay, err := qualify(context.Background(), req, got, recorded(nil, req.Source, req.Instrument, req.Interval))
 	require.NoError(t, err)
 
 	assert.True(t, none.ValidatedAt.IsZero())
@@ -108,13 +108,13 @@ func TestQualify_BadStaleAndMissingMonthsNeitherGiveNorSuppressValidatedAt(t *te
 			record(t, mdservice.ValidationVerified, "sha256:a", at)
 			records := func() mdservice.Validations { return recorded(nil, req.Source, req.Instrument, req.Interval) }
 
-			without, err := qualify(context.Background(), nil, req, got, records())
+			without, err := qualify(context.Background(), req, got, records())
 			require.NoError(t, err)
 			recordMonthOf(t, time.February, mdservice.ValidationVerified, "sha256:b", utc(2026, 12, 1, 0))
-			with, err := qualify(context.Background(), nil, req, got, records())
+			with, err := qualify(context.Background(), req, got, records())
 			require.NoError(t, err)
 			got.Months = got.Months[1:]
-			alone, err := qualify(context.Background(), nil, req, got, records())
+			alone, err := qualify(context.Background(), req, got, records())
 			require.NoError(t, err)
 
 			assert.Equal(t, at, without.ValidatedAt, "no record of it takes nothing away")
@@ -136,7 +136,7 @@ func TestQualify_ALoadOlderThanTheRecordIsUnknown(t *testing.T) {
 		From: utc(2024, 1, 9, 0), To: utc(2024, 1, 9, 3), AsOf: utc(2024, 2, 1, 0)}
 	publishHours(t, 0, 1, 2, 3)
 
-	q, err := qualify(context.Background(), nil, req, got, recorded(nil, req.Source, req.Instrument, req.Interval))
+	q, err := qualify(context.Background(), req, got, recorded(nil, req.Source, req.Instrument, req.Interval))
 
 	require.NoError(t, err)
 	assert.Equal(t, marketdata.CoverageUnknown, q.State)
@@ -162,7 +162,7 @@ func TestQualify_AnUnusableRecordIsNoRecord(t *testing.T) {
 	req, got := oneLoadedMonth(SourceOANDA)
 	require.NoError(t, store.Write(context.Background(), "oanda/validation/EURUSD/EURUSD-h1.json", []byte("{")))
 
-	q, err := qualify(context.Background(), nil, req, got, recorded(nil, req.Source, req.Instrument, req.Interval))
+	q, err := qualify(context.Background(), req, got, recorded(nil, req.Source, req.Instrument, req.Interval))
 
 	require.NoError(t, err)
 	assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageUnknown, UnknownMonths: 1}, q)
@@ -174,7 +174,7 @@ func TestQualify_OnlyOANDAHasARawCrossCheck(t *testing.T) {
 	got.Data = &DataInfo{AvailabilityPolicy: "us-equity-close-v2"}
 	req.ObservedOnly = true
 
-	q, err := qualify(context.Background(), nil, req, got, recorded(nil, req.Source, req.Instrument, req.Interval))
+	q, err := qualify(context.Background(), req, got, recorded(nil, req.Source, req.Instrument, req.Interval))
 
 	require.NoError(t, err)
 	assert.Equal(t, marketdata.CoverageComplete, q.State)
@@ -187,7 +187,7 @@ func TestQualify_CancellationIsAnErrorNotAState(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, err := qualify(ctx, nil, req, got, recorded(nil, req.Source, req.Instrument, req.Interval))
+	_, err := qualify(ctx, req, got, recorded(nil, req.Source, req.Instrument, req.Interval))
 
 	assert.ErrorIs(t, err, context.Canceled)
 }

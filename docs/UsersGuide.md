@@ -407,7 +407,13 @@ If one of those cannot record a month (the validation directory is not writable,
 bars stay published and read as `unknown`, the other months and series go on, and the
 command fails: `data build` prints the month, `data refresh` marks the series `failed`
 with `published, but its validation was not recorded`. Fix the cause and run the sweep;
-nothing needs downloading again.
+nothing needs downloading again. A month that is recorded and **fails** validation does
+not fail the build or refresh: it reads `invalid`, and the sweep reports it.
+
+A sweep, build or refresh withdraws a month's recorded pass before checking it again, so
+the month reads `unknown` while it is checked, and a mismatch that cannot be saved leaves
+no pass behind. If the record cannot be written at all, the month is not checked, the run
+fails, and the old pass stays readable: fix the storage and sweep again.
 
 - **First run, after upgrading:** run `trader data verify --sweep` once. Until then every
   OANDA month reads `unknown` (unless it is `invalid` or `incomplete` for another

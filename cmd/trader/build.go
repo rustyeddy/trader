@@ -52,7 +52,8 @@ that cannot be built is reported as failed and the rest carry on. A file already
 built from the same raw bytes is left alone; one from a different build is
 replaced. Each month built or unchanged is validated against raw and the result
 recorded for reads (trader data verify --sweep); if it cannot be recorded the
-month is still published, the others go on and the command fails. Raw is only read. The command needs no token and makes no network call.
+month is still published, the others go on and the command fails. A validation
+that is recorded as failed does not fail the build. Raw is only read. The command needs no token and makes no network call.
 The data root is --data-root, then ` + envDataRoot + `, then marketdata.root in
 the config file, then the default ` + store.DefaultRoot + `; --instrument and
 --interval also fall back to that file.
