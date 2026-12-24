@@ -180,10 +180,11 @@ type LoadResult struct {
 	// Data describes a trade-price series, from its files; nil for quote data and
 	// when no file was read. It is set on a failure after the files agreed.
 	Data *DataInfo
-	// FirstBar and LastBar are when the first and the last bar read in [From, To)
-	// open: the observed coverage, zero when no bar was read. They are the bars of
-	// the months that could be used (Loaded, and Bad when allowed), and are set on
-	// an ErrIncomplete failure too, when those bars are not returned.
+	// FirstBar and LastBar are when the first and the last bar selected in [From, To)
+	// open, zero when none was: bars in Excluded do not count, so a range can have
+	// been observed (ObservedEnds) and have neither. They are bars of the months
+	// that could be used (Loaded, and Bad when allowed), and are set on an
+	// ErrIncomplete failure too, when those bars are not returned.
 	FirstBar, LastBar time.Time
 	// Excluded is when each bar read in [From, To) that the regular-session
 	// selection left out opens, in order; empty when LoadRequest.AsRecorded and
@@ -564,15 +565,29 @@ func classified(g canonical.Gap) Gap {
 	return Gap{Kind: kind, Start: g.Start.UTC(), End: g.End.UTC(), Bars: g.Bars}
 }
 
-// UnexplainedBetween returns the unexplained gaps between a bar of the series that
-// opens at prev and the one that opens at next, judged as Load judges two bars of one
-// load: by the US equity calendar when trade (LoadResult.Data not nil), by the FX
-// calendar otherwise. It is for a caller that loaded the two sides separately, such as
-// a run's warm-up and range, and names two observed bars (LoadResult.ObservedEnds).
+// UnexplainedBetween returns the unexplained gaps between two bars of one series, the
+// one that opens at prev and the one that opens at next, judged as Load judges two
+// bars of one load: by the US equity calendar when trade (LoadResult.Data not nil), by
+// the FX calendar otherwise. It is for a caller that loaded the two sides separately,
+// such as a run's warm-up and range.
+//
+// prev and next must be opens of observed bars (LoadResult.ObservedEnds) of the same
+// series, both of the schema trade says: the calendar of one cannot place the bars of
+// the other. That they are is not checked here.
+//
 // Weekends, closures and known holes are not returned (see KnownHolesIn). It reads and
-// creates no bar, and returns nothing when next is not after prev.
+// creates no bar. An interval other than h1 or d1, or other than d1 when trade, is
+// ErrUnsupportedInterval. Otherwise it returns nothing when next is not after prev;
+// when it is, a trade open that is no session of the calendar is an error.
 func UnexplainedBetween(source, instrument, interval string, trade bool, prev, next time.Time) ([]Gap, error) {
-	gs, err := interiorGaps(source, instrument, canonical.Interval(interval), trade,
+	i := canonical.Interval(interval)
+	if !i.Valid() || (trade && i != canonical.D1) {
+		return nil, fmt.Errorf("%w: %q (quote data is h1 or d1, trade data d1)", ErrUnsupportedInterval, interval)
+	}
+	if !next.After(prev) {
+		return nil, nil
+	}
+	gs, err := interiorGaps(source, instrument, i, trade,
 		[]marketdata.Bar{{Time: prev.UTC()}, {Time: next.UTC()}})
 	if err != nil {
 		return nil, err

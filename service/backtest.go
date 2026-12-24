@@ -89,10 +89,11 @@ type BacktestRun struct {
 	Data []RunData
 	// Session is run.json's session: the selection, and what it left out.
 	Session RunSession
-	// Warnings are run.json's warnings (RunWarning): the known provider holes, and
-	// the gaps nothing explains when the run allowed missing data, that the run was
-	// replayed across (in its warm-up, the range and between them), and the spread
-	// shifts in it.
+	// Warnings are run.json's warnings (RunWarning): the known provider holes and
+	// the gaps nothing explains that the run was replayed across, and the spread
+	// shifts in it. An unexplained gap of the warm-up, or across the start of the
+	// range, is listed by a strict run too; one between two bars of the range only
+	// when the run allowed missing data, since it fails a strict run.
 	Warnings []RunWarning
 }
 
@@ -250,7 +251,10 @@ func gapWarnings(instrument string, gs []marketdata.Gap) []RunWarning {
 //   - Neither load judges the stretch from the last bar the warm-up observed to the
 //     first the range observed (excluded bars count), so its unexplained gaps are
 //     judged here, as between two bars of one load (mdservice.UnexplainedBetween).
-//     Without a bar on both sides nothing bounds a stretch, and none is made up.
+//     Without a bar on both sides nothing bounds a stretch, and none is made up. Nor
+//     is it judged unless both bars are of the source's own schema, trade or quote:
+//     the source's calendar and known holes cannot place others. warmupBars does not
+//     check a warm-up with no selected bar, so it can differ from the range.
 //   - Known holes are asked for once over the stretch the loads left unjudged, [lo, hi),
 //     uncut: from the last warm-up bar (or the request's From when the warm-up
 //     selected none) to the first bar of the range (or the request's To when the range
@@ -303,8 +307,9 @@ func runGaps(source, interval string, from, to time.Time, r SeriesResult, warm *
 		g.Instrument = r.Instrument
 		out = append(out, g)
 	}
-	if warm != nil && !warm.observedLast.IsZero() && !r.observedFirst.IsZero() {
-		across, err := mdservice.UnexplainedBetween(source, r.Instrument, interval, r.Data != nil, warm.observedLast, r.observedFirst)
+	trade := tradeSource(source)
+	if warm != nil && !warm.observedLast.IsZero() && !r.observedFirst.IsZero() && (warm.Data != nil) == trade && (r.Data != nil) == trade {
+		across, err := mdservice.UnexplainedBetween(source, r.Instrument, interval, trade, warm.observedLast, r.observedFirst)
 		if err != nil {
 			return nil, err
 		}

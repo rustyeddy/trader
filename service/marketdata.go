@@ -395,9 +395,10 @@ type SeriesResult struct {
 	// whether or not the gaps failed the load. Series.Gaps is what a consumer of the
 	// bars gets (the missing ones only, with the known holes at either end too).
 	Gaps []Gap
-	// FirstBar and LastBar are when the first and last bar read in the range open,
-	// zero when none was: the observed coverage, set also when Err is (see
-	// marketdata/service.LoadResult).
+	// FirstBar and LastBar are when the first and last bar selected in the range
+	// open, zero when none was, set also when Err is: the bars the regular session
+	// left out do not count (see marketdata/service.LoadResult, and its
+	// ObservedEnds).
 	FirstBar, LastBar time.Time
 	// Data describes a trade-price series (a Stooq one) from its files: the
 	// snapshot it was built from, its adjustment and its calendar. Nil for quote

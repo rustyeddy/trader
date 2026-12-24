@@ -21,9 +21,12 @@ import (
 	"github.com/rustyeddy/trader"
 	"github.com/rustyeddy/trader/examples/emax/emax"
 	"github.com/rustyeddy/trader/internal/id"
+	"github.com/rustyeddy/trader/internal/marketdata/layout"
 	"github.com/rustyeddy/trader/internal/results"
+	"github.com/rustyeddy/trader/internal/store"
 	"github.com/rustyeddy/trader/internal/store/storetest"
 	"github.com/rustyeddy/trader/marketdata"
+	mdservice "github.com/rustyeddy/trader/marketdata/service"
 	"github.com/rustyeddy/trader/num"
 	"github.com/rustyeddy/trader/provider/oanda"
 	"github.com/rustyeddy/trader/strategy"
@@ -2365,4 +2368,92 @@ func TestRunBacktest_AGapAcrossTheStartOfTheRangeCancelsAnEntryWaitingThroughIt(
 	assert.Contains(t, cancelled[0].Reason, "across a unexplained gap: 2 bars missing")
 	assert.Zero(t, got.run.Summary().Trades)
 	assert.Empty(t, got.run.Summary().Open)
+}
+
+// legacyTradeSPY puts the SPY d1 trade bars of one month, built from the Stooq rows, at
+// the pre-version path of a fresh root, beside which other legacy partitions can lie.
+func legacyTradeSPY(t *testing.T, year int, month time.Month, rows ...string) {
+	t.Helper()
+	storetest.Root(t)
+	buildSPY(t, rows...)
+	series, err := filepath.Glob(filepath.Join(store.Root(), "stooq", "*", "SPY", "d1", "*", fmt.Sprint(year), fmt.Sprintf("%02d", month), "*.csv"))
+	require.NoError(t, err)
+	require.Len(t, series, 1)
+	data, err := os.ReadFile(series[0])
+	require.NoError(t, err)
+	path, err := layout.Partition{Source: "stooq", Instrument: "SPY", Stage: layout.Canonical, Year: year, Month: month, Interval: "d1"}.Path()
+	require.NoError(t, err)
+	storetest.Root(t)
+	require.NoError(t, store.Write(context.Background(), path, data))
+}
+
+// legacyQuoteSPY puts quote bars where SPY d1 of Stooq lies. No builder makes such a
+// month; a load accepts it.
+func legacyQuoteSPY(t *testing.T, at ...time.Time) {
+	t.Helper()
+	var rows []marketdata.SourceRow
+	for i, x := range at {
+		r := quote(x, "1.10000", 2)
+		rows = append(rows, marketdata.SourceRow{Row: i + 1, Complete: true, Bar: marketdata.Bar{Time: x, Volume: 100,
+			Bid: marketdata.OHLC{Open: r.BidOpen, High: r.BidHigh, Low: r.BidLow, Close: r.BidClose},
+			Ask: marketdata.OHLC{Open: r.AskOpen, High: r.AskHigh, Low: r.AskLow, Close: r.AskClose}}})
+	}
+	_, err := mdservice.Build(context.Background(), marketdata.SourcePartition{Source: "stooq", Instrument: "SPY", Interval: "d1",
+		Year: at[0].Year(), Month: at[0].Month(), Fingerprint: "sha256:aaa", Rows: rows}, utc(2026, 11, 15, 12))
+	require.NoError(t, err)
+}
+
+// A warm-up of which the regular session left out every bar is not checked against the
+// range's data (warmupBars), so it can hold quote bars before a range of trade bars.
+// The trade calendar cannot place them: the boundary is left unjudged, and the run
+// completes as it did (#870 review).
+func TestRunBacktest_AnExcludedOnlyQuoteWarmupBeforeTradeBarsIsNotJudged(t *testing.T) {
+	for name, saturday := range map[string]time.Time{
+		"before the calendar starts": utc(1998, 12, 26, 22),
+		"inside the calendar":        utc(2011, 1, 29, 22),
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The first two sessions of the month after the Saturday.
+			from := utc(saturday.Year(), saturday.Month()+1, 1, 0)
+			days := []int{4, 5}
+			if from.Year() == 2011 {
+				days = []int{1, 2}
+			}
+			var rows []string
+			for _, d := range days {
+				rows = append(rows, fmt.Sprintf("SPY.US,D,%04d%02d%02d,000000,100.5,101.9,99.1,100,1000,0\r\n", from.Year(), int(from.Month()), d))
+			}
+			legacyTradeSPY(t, from.Year(), from.Month(), rows...)
+			legacyQuoteSPY(t, saturday)
+			req := BacktestRequest{Source: SourceStooq, Instruments: []string{"SPY"}, Interval: "d1",
+				From: from, To: from.AddDate(0, 0, days[1]), ResearchOnly: true, ResultsRoot: t.TempDir()}
+
+			res, err := RunBacktest(context.Background(), nil, req)
+
+			require.NoError(t, err)
+			assert.Empty(t, res.Warnings)
+			assert.Nil(t, res.Summary().Missing)
+			require.Len(t, res.Session.Instruments, 1)
+			require.NotNil(t, res.Session.Instruments[0].WarmupExcludedBars, "the warm-up was read")
+			assert.Equal(t, 1, *res.Session.Instruments[0].WarmupExcludedBars)
+		})
+	}
+}
+
+// Quote bars under a trade source on both sides are not what it publishes, and the
+// known holes of that source are written for its sessions: judging the boundary by the
+// FX calendar would list a gap over one of them, which no series may.
+func TestRunBacktest_QuoteBarsUnderATradeSourceAreNotJudgedAcrossTheBoundary(t *testing.T) {
+	storetest.Root(t)
+	legacyQuoteSPY(t, utc(2011, 1, 31, 22))
+	legacyQuoteSPY(t, utc(2011, 2, 21, 22))
+	req := BacktestRequest{Source: SourceStooq, Instruments: []string{"SPY"}, Interval: "d1",
+		From: utc(2011, 2, 1, 0), To: utc(2011, 2, 23, 0), ResearchOnly: true, ResultsRoot: t.TempDir()}
+
+	res, err := RunBacktest(context.Background(), nil, req)
+
+	require.NoError(t, err)
+	for _, w := range res.Warnings {
+		assert.Equal(t, GapKnownHole, w.Kind)
+	}
 }

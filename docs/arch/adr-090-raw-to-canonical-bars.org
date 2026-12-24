@@ -544,8 +544,11 @@ service's =Gap= and =GapKind= are aliases. A =Series= has =Gaps=, next to =Bars=
   its load classified between the bars it saw. Unexplained gaps are all kept. Neither load
   judges the stretch from the last bar the warm-up observed to the first bar the range
   observed, so the join judges it (=UnexplainedBetween=, #869), by the calendar, as a gap
-  between two bars of one load is judged: an unexplained gap there is listed whole and
-  once, wherever it lies across =From=. Excluded bars are observed, so one bounds such a
+  between two bars of one load is judged: each unexplained gap there is listed whole and
+  once, wherever it lies across =From=. Both bars must be of the source's own schema,
+  trade or quote: a warm-up with no selected bar is not checked against the range's data,
+  and the source's calendar and known holes cannot place bars of the other, so such a
+  boundary is left unjudged. Excluded bars are observed, so one bounds such a
   gap and is never counted as missing. With no observed bar on one side nothing bounds a
   stretch, and missing bars at the start of a range with no warm-up bar, or after its last
   bar, stay unjudged. A strict run *completes with a warning* for such a gap (owner

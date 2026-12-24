@@ -1150,15 +1150,47 @@ func TestUnexplainedBetween(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
-	t.Run("an unsupported interval", func(t *testing.T) {
-		_, err := UnexplainedBetween("oanda", "EURUSD", "m5", false, at(2024, 1, 9, 1), at(2024, 1, 9, 5))
+	t.Run("an interval the series does not have", func(t *testing.T) {
+		for _, tc := range []struct {
+			interval   string
+			trade      bool
+			prev, next time.Time
+		}{
+			{interval: "m5", prev: at(2024, 1, 9, 1), next: at(2024, 1, 9, 5)},
+			{interval: "", prev: at(2024, 1, 9, 1), next: at(2024, 1, 9, 5)},
+			{interval: "m5", trade: true, prev: open(2011, 2, 18), next: open(2011, 2, 23)},
+			{interval: "h1", trade: true, prev: open(2011, 2, 18), next: open(2011, 2, 23)},
+			{interval: "m5", prev: at(2024, 1, 9, 1), next: at(2024, 1, 9, 1)},
+		} {
+			got, err := UnexplainedBetween("stooq", "SPY", tc.interval, tc.trade, tc.prev, tc.next)
 
-		assert.Error(t, err)
+			assert.ErrorIs(t, err, ErrUnsupportedInterval, "%q trade=%v", tc.interval, tc.trade)
+			assert.Empty(t, got)
+		}
+	})
+	// The calendar is not consulted: after the last session it covers there is none,
+	// and these times need not be sessions at all.
+	t.Run("nothing to judge at the end of the calendar or outside it", func(t *testing.T) {
+		for name, tc := range map[string]struct{ prev, next time.Time }{
+			"equal, the last covered session": {prev: open(2028, 12, 29), next: open(2028, 12, 29)},
+			"equal, before the calendar":      {prev: at(1998, 12, 26, 22), next: at(1998, 12, 26, 22)},
+			"reversed, no session opens":      {prev: at(2030, 1, 1, 0), next: at(1998, 1, 1, 0)},
+		} {
+			got, err := UnexplainedBetween("stooq", "SPY", "d1", true, tc.prev, tc.next)
+
+			assert.NoError(t, err, name)
+			assert.Empty(t, got, name)
+		}
 	})
 	t.Run("a trade bar that is no session open", func(t *testing.T) {
 		_, err := UnexplainedBetween("stooq", "SPY", "d1", true, at(2011, 2, 18, 0), open(2011, 2, 23))
 
 		assert.Error(t, err)
+	})
+	t.Run("a trade bar outside the calendar", func(t *testing.T) {
+		_, err := UnexplainedBetween("stooq", "SPY", "d1", true, at(1998, 12, 26, 22), open(2011, 2, 23))
+
+		assert.ErrorIs(t, err, ErrOutsideCalendar)
 	})
 }
 

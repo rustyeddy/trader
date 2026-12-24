@@ -1419,10 +1419,11 @@ missing). Three files are enough to read a run:
   of the range is one warning from where it began (from the start of the range when
   the warm-up has no bar the run uses). A run that allows missing data
   (`--allow-missing`) also lists the gaps nothing explains, with `kind`
-  `unexplained`; the warm-up always allows them. So does the start of the range: bars
-  missing between the warm-up's last bar and the range's first are listed as one
-  `unexplained` gap, wherever the range starts in or after it, and the run completes
-  even without `--allow-missing`. Missing bars at the start of a range with no warm-up
+  `unexplained`; the warm-up always allows them. So does the start of the range: of
+  the bars missing between the warm-up's last bar and the range's first, each run that
+  nothing explains is listed whole and once, wherever the range starts in or after it
+  (a known hole or a weekend between them splits them into several runs), and the run
+  completes even without `--allow-missing`. Missing bars at the start of a range with no warm-up
   bar before them, or after its last bar, are not judged. A year-end closure and a weekend are
   never warnings. A known hole is not counted as a missing bar after the last one, so
   a strict read of a range that ends on one is complete. Each is also logged as a
