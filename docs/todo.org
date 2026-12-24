@@ -8,11 +8,12 @@
 - [X] [[https://github.com/rustyeddy/trader/issues/841][#841]] Non-rejecting suspect-observation audit. Heuristics: few quotes, flat sides, repeated bid/ask. [PRs #855–#856](https://github.com/rustyeddy/trader/pull/856)
 
 * TODO 1. Fix point-in-time coverage and pagination
-- [ ] [[https://github.com/rustyeddy/trader/issues/848][#848]] Qualify only evidence due as of the replay cutoff. Extend =as_of= qualification checks to known-hole and raw/validation evidence; ensure future windows/bars cannot mark an earlier read qualified or incomplete. Raw validation remains correctly versioned and can be cached (#846), but its use in a historical decision must be point-in-time. Add positive/negative REST and SDK tests at gap, bad-month, tail and page boundaries. Keep operators' current full-archive audit unchanged.
-- [ ] [[https://github.com/rustyeddy/trader/issues/847][#847]] Combine page qualifications without losing earlier counts; preserve states, per-page evidence and identity/consistency. Ensure a data mutation between pages cannot be hidden by choosing a newer state alone.
+- [X] [[https://github.com/rustyeddy/trader/issues/848][#848]] Qualify only evidence due as of the replay cutoff. Extend =as_of= qualification checks to known-hole and raw/validation evidence; ensure future windows/bars cannot mark an earlier read qualified or incomplete. Raw validation remains correctly versioned and can be cached (#846), but its use in a historical decision must be point-in-time. Add positive/negative REST and SDK tests at gap, bad-month, tail and page boundaries. Keep operators' current full-archive audit unchanged. [[https://github.com/rustyeddy/trader/pull/862][PR #862]]
+- [X] [[https://github.com/rustyeddy/trader/issues/847][#847]] Combine page qualifications without losing earlier counts; preserve states, per-page evidence and identity/consistency. Ensure a data mutation between pages cannot be hidden by choosing a newer state alone. [[https://github.com/rustyeddy/trader/pull/866][PR #866]]
+- [ ] [[https://github.com/rustyeddy/trader/issues/863][#863]] Decide whether a replay ignores a =mixed_series= mismatch found only in months starting after =as_of=. Today the read is refused; no misleading bars are served. Accepted in #862 as a documented exception.
 
-* TODO 2. Prevent backtests from crossing missing observations
-- [ ] [[https://github.com/rustyeddy/trader/issues/849][#849]] Owner decisions: cancel pending market/limit/stop entries on first post-gap frame; retain protective exits; post-gap signals allowed and flagged; old EMAX flip must not open after gap; unexplained gaps admitted with =--allow-missing= follow same rule. Validate outcomes against actual gap End and decision time, including first-bar/head gaps, multi-instrument frames and DST. Preserve deterministic no-gap baseline.
+* DONE 2. Prevent backtests from crossing missing observations
+- [X] [[https://github.com/rustyeddy/trader/issues/849][#849]] Owner decisions: cancel pending market/limit/stop entries on first post-gap frame; retain protective exits; post-gap signals allowed and flagged; old EMAX flip must not open after gap; unexplained gaps admitted with =--allow-missing= follow same rule. Validate outcomes against actual gap End and decision time, including first-bar/head gaps, multi-instrument frames and DST. Preserve deterministic no-gap baseline. [[https://github.com/rustyeddy/trader/pull/859][PR #859]]
 
 * TODO 3. Deliver gaps to remote strategies
 - [ ] [[https://github.com/rustyeddy/trader/issues/850][#850]] Opt-in wire protocol: legacy no-option message stays byte-identical. Send exact gaps with first closing frame, after its availability, including warmup. Strict old server refusal; SDK exposes without breaking existing methods. No future gap delivery or synthetic bars.
@@ -21,9 +22,9 @@
 - [ ] [[https://github.com/rustyeddy/trader/issues/846][#846]] Nightly/file-revision-keyed raw validation. **Before merge/rollout, measure:** review issue & PR; per-month record keys include file digest (also qualified canonic file identity); raw/canonical changed or unknown fails/unknown not stale green. Audit, REST and manifest surface staleness. User root env token loader/service unit path; tests assume env? Check integration. Validate cache invalidation by mutate contents while preserving mtime (force rescan only if force all; digest stat maybe caveat). Background update conflicts? Inspect targeted files. concurrency race, atomic writer.
 - [ ] #846 acceptance gate: exact data store bound to production service; full audit. CI run.
 
-* TODO 5. Document market data audit scope
-- [ ] [[https://github.com/rustyeddy/trader/issues/857][#857]] Merge ADR-090 documentation correction once accepted; clarify provider/sessions/manifest.
-- [ ] Review [[https://github.com/rustyeddy/trader/pull/858][PR #858]]. It was open when this todo was drafted; do not infer merged.
+* DONE 5. Document market data audit scope
+- [X] [[https://github.com/rustyeddy/trader/issues/857][#857]] Merge ADR-090 documentation correction; clarify provider/sessions/manifest.
+- [X] Review [[https://github.com/rustyeddy/trader/pull/858][PR #858]]. Merged.
 
 * Trader checks
 - [ ] Clean merged-head `make check` including linter (Go 1.26.12 or later; current offline Go 1.25 cannot run golangci-lint v2.13 because it requires Go >=1.26). Verify CI separately. Historical tests: no live/account credentials.
@@ -36,7 +37,8 @@
 - [ ] No vendor price swapping/replacement. Signal missingness and sessions as research covariates. Independent-source prices only corroborate.
 
 * Acceptance rule
-Do not close an umbrella or mark data fully fit merely because child PRs merged or `make check` passed. Verify the exact integrated revision against each criterion, exercise real CLI/REST consumer behavior offline, and separately report: (a) observations present, (b) policy-excluded observations, (c) known missing observations, (d) suspect present bars, (e) unknown/unchecked intervals, (f) validation provenance & time, and (g) operational freshness. Satisfy 847–850 / 846 before calling end-to-end gap-safe; #850 is necessary for remote systems.
+Do not close an umbrella or mark data fully fit merely because child PRs merged or `make check` passed. Verify the exact integrated revision against each criterion, exercise real CLI/REST consumer behavior offline, and separately report: (a) observations present, (b) policy-excluded observations, (c) known missing observations, (d) suspect present bars, (e) unknown/unchecked intervals, (f) validation provenance & time, and (g) operational freshness. #847, #848 and #849 are merged; satisfy #846 and #850 before calling end-to-end gap-safe. #850 is necessary for remote systems.
 
 * Changelog
+- 2026-12-24: #847, #848, #849 and #857 are closed (PRs #866, #862, #859, #858). Backtests no longer enter a trade across missing observations, and coverage is judged as of the replay cutoff. Left in this list: #846, #850, and #863 (found in the review of #862).
 - 2026-12-23 (update from next-day user review): Fixed /8/40/41/42/43 are merged, but gaps can still cross the backtest fill path (#849) and remote worker protocol (#850) is unimplemented. The first 4 original enhancements aren't the end of the safeguard chain. Point-in-time qualification (#848) is critical for model development. Current research consumers remain on old Trader pin.
