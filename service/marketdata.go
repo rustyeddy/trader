@@ -194,6 +194,9 @@ type PartitionResult struct {
 	Good, Bad int
 	// Err is why a Failed partition failed.
 	Err error
+	// NotValidated is why the partition's validation could not be recorded
+	// (ErrNotValidated); the partition itself is published.
+	NotValidated error
 }
 
 // BuildCanonical converts the raw OANDA partitions in req to canonical files, one
@@ -201,8 +204,10 @@ type PartitionResult struct {
 // after each. A partition that cannot be built is reported as Failed and the
 // build carries on with the rest; at the end ErrPartitionsFailed is returned if
 // any failed. Each month built or left unchanged is validated against its raw and
-// the result recorded (#846), unless the record already covers its files; a
-// record that cannot be made is logged and leaves the month unknown to reads.
+// the result recorded (#846), unless the record already covers its files. A
+// record that cannot be made leaves the month published and unknown to reads: it
+// is reported (PartitionResult.NotValidated), the build carries on, and
+// ErrNotValidated is returned at the end.
 // Cancellation stops the run at once and returns the context's error.
 // Raw is only read. log may be nil.
 func BuildCanonical(ctx context.Context, log *slog.Logger, req BuildRequest, report func(PartitionResult)) error {
@@ -223,7 +228,7 @@ func BuildCanonical(ctx context.Context, log *slog.Logger, req BuildRequest, rep
 		}
 	}
 
-	failed := 0
+	failed, unrecorded := 0, 0
 	for _, symbol := range req.Instruments {
 		for ms := monthStart(req.From); ms.Before(req.To); ms = ms.AddDate(0, 1, 0) {
 			if err := ctx.Err(); err != nil {
@@ -236,8 +241,12 @@ func BuildCanonical(ctx context.Context, log *slog.Logger, req BuildRequest, rep
 			if res.Action == Failed {
 				failed++
 			} else if res.Action != Missing {
-				if err := recordMonth(ctx, log, symbol, req.Interval, ms); err != nil {
+				res.NotValidated = recordMonth(ctx, log, symbol, req.Interval, ms)
+				if err := ctx.Err(); err != nil {
 					return err
+				}
+				if res.NotValidated != nil {
+					unrecorded++
 				}
 			}
 			if report != nil {
@@ -245,10 +254,14 @@ func BuildCanonical(ctx context.Context, log *slog.Logger, req BuildRequest, rep
 			}
 		}
 	}
+	var errs []error
 	if failed > 0 {
-		return fmt.Errorf("%w: %d", ErrPartitionsFailed, failed)
+		errs = append(errs, fmt.Errorf("%w: %d", ErrPartitionsFailed, failed))
 	}
-	return nil
+	if unrecorded > 0 {
+		errs = append(errs, fmt.Errorf("%w: %d partitions", ErrNotValidated, unrecorded))
+	}
+	return errors.Join(errs...)
 }
 
 func buildMonth(ctx context.Context, log *slog.Logger, symbol string, interval oanda.RawInterval, ms time.Time, builtAt time.Time) PartitionResult {

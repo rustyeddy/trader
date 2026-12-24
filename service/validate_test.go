@@ -2,9 +2,12 @@ package service
 
 import (
 	"context"
+	"io/fs"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -149,6 +152,10 @@ func TestSweepValidation_ValidatesAgainWhatChanged(t *testing.T) {
 		"canonical damaged, its time kept": {func(t *testing.T) {
 			rewrite(t, monthPath(t, "canonical", "EURUSD"), func([]byte) []byte { return []byte("damaged\n") })
 		}, mdservice.ValidationFailed},
+		"canonical restored with an older time": {func(t *testing.T) {
+			old := time.Now().Add(-1000 * time.Hour)
+			require.NoError(t, os.Chtimes(monthPath(t, "canonical", "EURUSD"), old, old))
+		}, mdservice.ValidationVerified},
 		"never validated": {forget, mdservice.ValidationVerified},
 		"the record cannot be used": {func(t *testing.T) {
 			require.NoError(t, store.Write(context.Background(), "oanda/validation/EURUSD/EURUSD-h1.json", []byte("{")))
@@ -373,7 +380,16 @@ func TestSweepValidation_BesideABuildLeavesNoWrongRecord(t *testing.T) {
 	}
 }
 
-func TestBuildCanonical_RecordsTheMonthsItWritesAndSurvivesNotBeingAbleTo(t *testing.T) {
+const eurRecords = "oanda/validation/EURUSD/EURUSD-h1.json"
+
+// obstruct puts a file where a series' records, or all of them, would go.
+func obstruct(t *testing.T, path string) {
+	t.Helper()
+	require.NoError(t, store.Remove(context.Background(), path))
+	require.NoError(t, store.Write(context.Background(), path, []byte("in the way")))
+}
+
+func TestBuildCanonical_ReportsAMonthItCouldNotRecordAndCarriesOn(t *testing.T) {
 	storetest.Root(t)
 	threeHours(t)
 	v, ok := recordFor(t, janKey("EURUSD"))
@@ -381,11 +397,380 @@ func TestBuildCanonical_RecordsTheMonthsItWritesAndSurvivesNotBeingAbleTo(t *tes
 	assert.Equal(t, mdservice.ValidationVerified, v.Result)
 
 	storetest.Root(t)
-	require.NoError(t, store.Write(context.Background(), "oanda/validation", []byte("in the way")))
-	threeHours(t) // the build succeeds
+	obstruct(t, "oanda/validation/EURUSD")
+	putRaw(t, "EURUSD", 2024, time.January, rec(utc(2024, 1, 9, 0), true))
+	putRaw(t, "GBPUSD", 2024, time.January, rec(utc(2024, 1, 9, 0), true))
 
-	q := qualificationOf(t, barsReq(utc(2024, 1, 9, 0), utc(2024, 1, 9, 3)))
-	assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageUnknown, UnknownMonths: 1}, q)
+	got, err := run(t, janToMar("EURUSD", "GBPUSD"))
+
+	require.ErrorIs(t, err, ErrNotValidated)
+	require.Len(t, got, 4)
+	assert.ErrorIs(t, got[0].NotValidated, ErrNotValidated)
+	assert.Equal(t, Built, got[0].Action, "the bars are published")
+	assert.NoError(t, got[2].NotValidated)
+	_, ok = recordFor(t, janKey("GBPUSD"))
+	assert.True(t, ok, "the other series is recorded")
+}
+
+// A refresh that publishes and cannot record says so, keeps the bars, and goes on
+// to the other series; a sweep records them without downloading anything.
+func TestRefresh_ASeriesThatCannotBeRecordedFailsAndTheOthersProceed(t *testing.T) {
+	storetest.Root(t)
+	gbp := SeriesKey{Source: SourceOANDA, Instrument: "GBPUSD", Interval: "h1"}
+	enroll(t, refreshEURUSD, "2024-01-02")
+	enroll(t, gbp, "2024-01-02")
+	obstruct(t, "oanda/validation/EURUSD")
+	f := &dlFetcher{series: dlHourly(utc(2024, 1, 2, 0), 36)}
+
+	got, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", "run-1", refreshNow, nil, nil)
+
+	require.ErrorIs(t, err, ErrSeriesRefreshFailed)
+	require.Len(t, got.Results, 2)
+	eur, other := got.Results[0], got.Results[1]
+	assert.Equal(t, RefreshFailed, eur.Record.Result)
+	assert.Contains(t, eur.Record.Error, "validation was not recorded")
+	assert.False(t, eur.Record.LastBar.IsZero(), "the bars are published")
+	assert.Equal(t, RefreshOK, other.Record.Result)
+
+	require.NoError(t, store.Remove(context.Background(), "oanda/validation/EURUSD"))
+	asked := len(f.reqs)
+	_, err = swept(t, SweepRequest{})
+
+	require.NoError(t, err)
+	assert.Len(t, f.reqs, asked)
+	v, ok := recordFor(t, janKey("EURUSD"))
+	require.True(t, ok)
+	assert.Equal(t, mdservice.ValidationVerified, v.Result)
+}
+
+func TestSweepValidation_OneSeriesThatCannotBeRecordedDoesNotStopTheRest(t *testing.T) {
+	storetest.Root(t)
+	threeHours(t)
+	buildHours(t, "GBPUSD", utc(2024, 1, 9, 0), 3)
+	forget(t)
+	obstruct(t, "oanda/validation/EURUSD")
+
+	got, err := swept(t, SweepRequest{})
+
+	require.ErrorIs(t, err, ErrVerifyFailed)
+	eur := got["EURUSD h1 2024-01"]
+	assert.Equal(t, VerifyBad, eur.State)
+	assert.Error(t, eur.Err)
+	assert.True(t, eur.ValidatedAt.IsZero())
+	assert.Equal(t, VerifyOK, got["GBPUSD h1 2024-01"].State)
+	_, ok := recordFor(t, janKey("GBPUSD"))
+	assert.True(t, ok)
+}
+
+// A result that does not agree with what the record says was found is no
+// evidence: reads are unknown and the sweep checks the month again.
+func TestReads_ADamagedRecordIsNoEvidence(t *testing.T) {
+	for name, damage := range map[string][2]string{
+		"failed turned verified": {`"result": "failed"`, `"result": "verified"`},
+		"an unknown result":      {`"result": "failed"`, `"result": "fine"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storetest.Root(t)
+			threeHours(t)
+			replaceRaw(t, time.January, rec(utc(2024, 1, 9, 0), true))
+			_, err := swept(t, SweepRequest{})
+			require.ErrorIs(t, err, ErrVerifyFailed)
+			data, err := store.Read(eurRecords)
+			require.NoError(t, err)
+			require.Contains(t, string(data), damage[0])
+			require.NoError(t, store.Write(context.Background(), eurRecords, []byte(strings.Replace(string(data), damage[0], damage[1], 1))))
+
+			q := qualificationOf(t, barsReq(utc(2024, 1, 9, 0), utc(2024, 1, 9, 3)))
+			d := datasetOf(t, manifestAt(t, manifestNow), "oanda", "EURUSD", "h1")
+			got, err := swept(t, SweepRequest{})
+
+			assert.Equal(t, marketdata.CoverageUnknown, q.State)
+			assert.False(t, d.Validation.OK)
+			assert.Len(t, checkedMonths(got), 1)
+			assert.ErrorIs(t, err, ErrVerifyFailed)
+		})
+	}
+}
+
+// The result recorded and the fingerprints beside it are of the same bytes, also
+// when a file is briefly something else while it is checked.
+func TestSweepValidation_AFileThatIsBrieflyOtherDuringTheCheckIsCheckedAgain(t *testing.T) {
+	for name, stage := range map[string]struct {
+		dir     string
+		briefly func(t *testing.T, path string)
+	}{
+		"canonical gone":      {"canonical", func(t *testing.T, path string) {}},
+		"canonical malformed": {"canonical", func(t *testing.T, path string) { require.NoError(t, os.WriteFile(path, []byte("junk\n"), 0o600)) }},
+		"raw gone":            {"raw", func(t *testing.T, path string) {}},
+		"raw malformed":       {"raw", func(t *testing.T, path string) { require.NoError(t, os.WriteFile(path, []byte("junk\n"), 0o600)) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storetest.Root(t)
+			threeHours(t)
+			forget(t)
+			checks := 0
+			checkMonth = func(ctx context.Context, log *slog.Logger, symbol string, interval oanda.RawInterval, ms time.Time) PartitionVerification {
+				if checks++; checks > 1 {
+					return verifyMonth(ctx, log, symbol, interval, ms)
+				}
+				path := monthPath(t, stage.dir, "EURUSD")
+				info, err := os.Stat(path)
+				require.NoError(t, err)
+				require.NoError(t, os.Rename(path, path+".kept"))
+				stage.briefly(t, path)
+				res := verifyMonth(ctx, log, symbol, interval, ms)
+				require.NoError(t, os.Rename(path+".kept", path))
+				require.NoError(t, os.Chtimes(path, info.ModTime(), info.ModTime()))
+				return res
+			}
+			defer func() { checkMonth = verifyMonth }()
+
+			_, err := swept(t, SweepRequest{})
+
+			require.NoError(t, err)
+			assert.Equal(t, 2, checks)
+			v, ok := recordFor(t, janKey("EURUSD"))
+			require.True(t, ok)
+			assert.Equal(t, mdservice.ValidationVerified, v.Result)
+		})
+	}
+}
+
+// The manifest's validation counts and its coverage state come from one reading
+// of the record, whatever is committed meanwhile.
+func TestBuildManifest_ARowReadsTheRecordOnce(t *testing.T) {
+	storetest.Root(t)
+	threeHours(t)
+	v, ok := recordFor(t, janKey("EURUSD"))
+	require.True(t, ok)
+	reads := 0
+	readValidations = func(source, instrument, interval string) (mdservice.Validations, error) {
+		got, err := mdservice.ReadValidations(source, instrument, interval)
+		if reads++; reads == 1 {
+			failed := v
+			failed.Result, failed.Error = mdservice.ValidationFailed, "committed by a sweep"
+			require.NoError(t, mdservice.WriteValidation(context.Background(), janKey("EURUSD"), failed))
+		}
+		return got, err
+	}
+	defer func() { readValidations = mdservice.ReadValidations }()
+
+	d := datasetOf(t, manifestAt(t, manifestNow), "oanda", "EURUSD", "h1")
+
+	assert.Equal(t, 1, d.Validation.RawVerified)
+	assert.True(t, d.Validation.OK)
+	assert.Equal(t, marketdata.CoverageComplete, d.Qualification.State)
+}
+
+// A dry run writes nothing and takes no validation lock (ADR-102), and answers as
+// the request would.
+func TestRequest_ADryRunWritesNothingAndTakesNoValidationLock(t *testing.T) {
+	storetest.Root(t)
+	threeHours(t)
+	forget(t)
+	release, err := mdservice.LockValidation(context.Background(), SourceOANDA)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, release()) }()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	before := files(t)
+	sets := []DatasetRequest{{SeriesKey: refreshEURUSD, From: "2024-01-09"}}
+
+	got, err := Request(ctx, nil, RequestConfig{DryRun: true, Refresh: RefreshConfig{Now: utc(2024, 1, 9, 3)}}, "c", sets, nil, nil)
+
+	require.NoError(t, err)
+	require.Len(t, got.Answers.Datasets, 1)
+	assert.Equal(t, AnswerAvailable, got.Answers.Datasets[0].Answer, got.Answers.Datasets[0].Reason)
+	assert.Equal(t, before, files(t))
+}
+
+// files is every file under the data root with its content.
+func files(t *testing.T) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	require.NoError(t, filepath.WalkDir(store.Root(), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, rerr := os.ReadFile(path)
+		out[path] = string(data)
+		return rerr
+	}))
+	return out
+}
+
+// A sweep beside a staged refresh. The refresh publishes while the sweep is
+// checking the month, then has to wait for the lock to record it.
+func TestSweepValidation_ARefreshPublishingDuringACheckLeavesNoWrongRecord(t *testing.T) {
+	storetest.Root(t)
+	enroll(t, refreshEURUSD, "2024-01-02")
+	ctx := context.Background()
+	f := &dlFetcher{series: dlHourly(utc(2024, 1, 2, 0), 24)}
+	_, err := refreshEnrolled(ctx, nil, oandaOnly(f), "test", "run-1", utc(2024, 1, 3, 0).Add(5*time.Minute), nil, nil)
+	require.NoError(t, err)
+	forget(t)
+	f.series = dlHourly(utc(2024, 1, 2, 0), 36)
+
+	refreshed := make(chan error, 1)
+	checks := 0
+	checkMonth = func(ctx context.Context, log *slog.Logger, symbol string, interval oanda.RawInterval, ms time.Time) PartitionVerification {
+		res := verifyMonth(ctx, log, symbol, interval, ms)
+		if checks++; checks == 1 {
+			old, err := store.Read("oanda/canonical/EURUSD/2024/01/EURUSD-2024-01-h1.csv")
+			require.NoError(t, err)
+			go func() {
+				_, err := refreshEnrolled(context.Background(), nil, oandaOnly(f), "test", "run-2", refreshNow, nil, nil)
+				refreshed <- err
+			}()
+			require.Eventually(t, func() bool {
+				now, err := store.Read("oanda/canonical/EURUSD/2024/01/EURUSD-2024-01-h1.csv")
+				return err == nil && string(now) != string(old)
+			}, 10*time.Second, time.Millisecond, "the refresh publishes while the sweep holds the lock")
+			// Published and not yet recorded: unknown, never a pass for the old file.
+			q := qualificationOf(t, barsReq(utc(2024, 1, 2, 0), utc(2024, 1, 3, 12)))
+			assert.Equal(t, marketdata.CoverageUnknown, q.State)
+		}
+		return res
+	}
+	defer func() { checkMonth = verifyMonth }()
+
+	_, err = swept(t, SweepRequest{})
+	require.NoError(t, err)
+	require.NoError(t, <-refreshed)
+
+	k := janKey("EURUSD")
+	now, err := mdservice.ReadMonthFiles(k)
+	require.NoError(t, err)
+	v, ok := recordFor(t, k)
+	require.True(t, ok)
+	assert.True(t, v.Covers(now))
+	assert.Equal(t, mdservice.ValidationVerified, v.Result)
+}
+
+// The same under the race detector, unsteered: sweeps run while refreshes extend
+// the series.
+func TestSweepValidation_BesideRefreshesLeavesNoWrongRecord(t *testing.T) {
+	storetest.Root(t)
+	enroll(t, refreshEURUSD, "2024-01-02")
+	ctx := context.Background()
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if err := SweepValidation(ctx, nil, SweepRequest{Full: true}, nil); err != nil {
+				assert.ErrorIs(t, err, ErrVerifyFailed)
+			}
+		}
+	}()
+	for n := 12; n <= 36; n += 2 {
+		_, err := refreshEnrolled(ctx, nil, oandaOnly(&dlFetcher{series: dlHourly(utc(2024, 1, 2, 0), n)}), "test", "run",
+			utc(2024, 1, 2, 0).Add(time.Duration(n)*time.Hour+5*time.Minute), nil, nil)
+		assert.NoError(t, err)
+	}
+	close(stop)
+	wg.Wait()
+
+	k := janKey("EURUSD")
+	now, err := mdservice.ReadMonthFiles(k)
+	require.NoError(t, err)
+	v, ok := recordFor(t, k)
+	require.True(t, ok)
+	assert.True(t, v.Covers(now))
+	assert.Equal(t, mdservice.ValidationVerified, v.Result)
+}
+
+// envSweepRoot makes the test binary a second sweeping process: it sweeps the
+// months from envSweepFrom to envSweepTo under that root.
+const (
+	envSweepRoot = "TRADER_TEST_SWEEP_ROOT"
+	envSweepFrom = "TRADER_TEST_SWEEP_FROM"
+	envSweepTo   = "TRADER_TEST_SWEEP_TO"
+)
+
+func TestSweepHelperProcess(t *testing.T) {
+	root := os.Getenv(envSweepRoot)
+	if root == "" {
+		t.Skip("run by TestSweepValidation_TwoProcessesLoseNoRecord")
+	}
+	require.NoError(t, store.SetRoot(root))
+	from, err := time.Parse(time.RFC3339, os.Getenv(envSweepFrom))
+	require.NoError(t, err)
+	to, err := time.Parse(time.RFC3339, os.Getenv(envSweepTo))
+	require.NoError(t, err)
+	require.NoError(t, SweepValidation(context.Background(), nil, SweepRequest{From: from, To: to, Full: true}, nil))
+}
+
+// Two processes writing months of one series' record lose none of them.
+func TestSweepValidation_TwoProcessesLoseNoRecord(t *testing.T) {
+	root := storetest.Root(t)
+	for m := time.January; m <= time.December; m++ {
+		putRaw(t, "EURUSD", 2024, m, rec(utc(2024, m, 10, 0), true))
+	}
+	req := janToMar("EURUSD")
+	req.To = utc(2025, 1, 1, 0)
+	require.NoError(t, BuildCanonical(context.Background(), nil, req, nil))
+	forget(t)
+	release, err := mdservice.LockValidation(context.Background(), SourceOANDA)
+	require.NoError(t, err)
+	var cmds []*exec.Cmd
+	var outs []*strings.Builder
+	for _, half := range [][2]time.Time{{utc(2024, 1, 1, 0), utc(2024, 7, 1, 0)}, {utc(2024, 7, 1, 0), utc(2025, 1, 1, 0)}} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestSweepHelperProcess$", "-test.v")
+		cmd.Env = append(os.Environ(), envSweepRoot+"="+root,
+			envSweepFrom+"="+half[0].Format(time.RFC3339), envSweepTo+"="+half[1].Format(time.RFC3339))
+		out := &strings.Builder{}
+		cmd.Stdout, cmd.Stderr = out, out
+		require.NoError(t, cmd.Start())
+		cmds, outs = append(cmds, cmd), append(outs, out)
+	}
+	require.NoError(t, release()) // both contend from here
+	for i, cmd := range cmds {
+		require.NoError(t, cmd.Wait(), outs[i].String())
+		assert.Contains(t, outs[i].String(), "--- PASS: TestSweepHelperProcess")
+	}
+
+	for m := time.January; m <= time.December; m++ {
+		k := janKey("EURUSD")
+		k.Month = m
+		v, ok := recordFor(t, k)
+		require.True(t, ok, m.String())
+		assert.Equal(t, mdservice.ValidationVerified, v.Result)
+	}
+}
+
+func TestChecked(t *testing.T) {
+	both := mdservice.MonthFiles{RawFingerprint: "r", CanonicalFingerprint: "c"}
+	with := func(raw, canon string) mdservice.MonthFiles {
+		return mdservice.MonthFiles{RawFingerprint: raw, CanonicalFingerprint: canon}
+	}
+	ok := PartitionVerification{State: VerifyOK, RawFingerprint: "r", Digest: "c"}
+	for name, tt := range map[string]struct {
+		res           PartitionVerification
+		before, after mdservice.MonthFiles
+		want          bool
+	}{
+		"the files read":                 {ok, both, both, true},
+		"changed between":                {ok, with("r", "x"), both, false},
+		"read other raw":                 {PartitionVerification{State: VerifyOK, RawFingerprint: "x", Digest: "c"}, both, both, false},
+		"read other canonical":           {PartitionVerification{State: VerifyOK, RawFingerprint: "r", Digest: "x"}, both, both, false},
+		"saw no canonical, one there":    {PartitionVerification{State: VerifyNoCanonical, RawFingerprint: "r"}, both, both, false},
+		"no canonical":                   {PartitionVerification{State: VerifyNoCanonical, RawFingerprint: "r"}, with("r", ""), with("r", ""), true},
+		"saw no raw, one there":          {PartitionVerification{State: VerifyNoRaw}, both, both, false},
+		"no raw":                         {PartitionVerification{State: VerifyNoRaw}, with("", "c"), with("", "c"), true},
+		"neither file":                   {PartitionVerification{State: VerifyNoRaw}, with("", ""), with("", ""), false},
+		"raw that cannot be parsed":      {PartitionVerification{State: VerifyBad, RawUnreadable: true, RawFingerprint: "r"}, both, both, true},
+		"raw that cannot be read":        {PartitionVerification{State: VerifyBad, RawUnreadable: true}, with(mdservice.UnreadableFingerprint, "c"), with(mdservice.UnreadableFingerprint, "c"), true},
+		"raw could not be read, can now": {PartitionVerification{State: VerifyBad, RawUnreadable: true}, both, both, false},
+	} {
+		assert.Equal(t, tt.want, checked(tt.res, tt.before, tt.after), name)
+	}
 }
 
 func TestRefresh_RecordsTheValidationOfTheMonthsItWrites(t *testing.T) {

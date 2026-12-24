@@ -19,20 +19,22 @@ import (
 // A record counts only for the very file that was loaded (MonthStatus.Digest): a
 // month never validated, or published again since it was, is unknown.
 //
-// Qualification.ValidatedAt is the oldest validation behind the state, and zero
-// when any month judged has none. A record that cannot be read is logged and is
-// no record. Only cancellation is an error.
-func qualify(ctx context.Context, log *slog.Logger, req mdservice.QualifyRequest, got mdservice.LoadResult) (marketdata.Qualification, error) {
+// records are the series' (recorded), read once by the caller so that everything
+// it reports of them agrees.
+//
+// The months judged against raw are those that loaded clean (MonthLoaded) and
+// that req does not ignore (as_of). Qualification.ValidatedAt is the oldest
+// validation of those, and zero when any of them has none. A bad, stale or
+// missing month is stated from the canonical data alone: it neither gives a time
+// nor takes one away. Only cancellation is an error.
+func qualify(ctx context.Context, log *slog.Logger, req mdservice.QualifyRequest, got mdservice.LoadResult,
+	records mdservice.Validations) (marketdata.Qualification, error) {
 	q := mdservice.Qualify(req, got)
 	if req.Source != SourceOANDA {
 		return q, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return marketdata.Qualification{}, err
-	}
-	records, err := mdservice.ReadValidations(req.Source, req.Instrument, req.Interval)
-	if err != nil && log != nil {
-		log.Warn("validation record unusable", "symbol", req.Instrument, "interval", req.Interval, "error", err)
 	}
 	var oldest time.Time
 	unvalidated := false
@@ -66,4 +68,17 @@ func qualify(ctx context.Context, log *slog.Logger, req mdservice.QualifyRequest
 // recordOf reports whether v is a validation of the canonical file digest.
 func recordOf(v mdservice.Validation, digest string) bool {
 	return digest != "" && v.CanonicalFingerprint == digest && !v.ValidatedAt.IsZero()
+}
+
+// recorded is a series' recorded validation; a series of a source with no raw
+// partitions has none. A record that cannot be read is logged and is no record.
+func recorded(log *slog.Logger, source, instrument, interval string) mdservice.Validations {
+	if source != SourceOANDA {
+		return mdservice.Validations{}
+	}
+	records, err := readValidations(source, instrument, interval)
+	if err != nil && log != nil {
+		log.Warn("validation record unusable", "symbol", instrument, "interval", interval, "error", err)
+	}
+	return records
 }

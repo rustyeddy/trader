@@ -612,6 +612,7 @@ func loadMonth(ctx context.Context, req LoadRequest, series canonical.Series, ms
 			schema = canonical.SchemaTrade
 		}
 		st.State, st.Reason, st.Unreadable = Stale, "not readable as "+schema+": "+firstLine(err), true
+		st.Digest = f.Digest
 		return st, canonical.File{}, nil
 	case err != nil:
 		return st, canonical.File{}, err

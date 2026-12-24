@@ -274,7 +274,7 @@ func ReadPartitionSnapshot(ctx context.Context, key PartitionKey) (PartitionSnap
 	}
 	records, err := decodeRecords(ctx, path, data)
 	if err != nil {
-		return PartitionSnapshot{}, err
+		return PartitionSnapshot{Fingerprint: fingerprintBytes(data)}, err
 	}
 	return PartitionSnapshot{Records: records, Fingerprint: fingerprintBytes(data)}, nil
 }

@@ -430,11 +430,17 @@ cannot be judged prevents =qualified= and =complete=. The counts (=invalid_month
   changed: the record holds when, the result and the SHA-256 fingerprints of the raw and
   canonical files checked (=<data root>/oanda/validation=, one file per series, written
   atomically under a cross-process lock, and only when the files are the same before and
-  after the check). A record counts only for the very canonical file loaded, so a month
+  after the check and are the bytes the check read). A month is checked again when a
+  fingerprint or a file's modification time differs from the record. An entry whose
+  result contradicts its findings or files is no record. A record counts only for the very canonical file loaded, so a month
   never validated or published again is =unknown=. Build and refresh record what they
   write; =trader data verify --sweep=, nightly (ADR-101), covers the rest. No
   state-giving read opens a raw file, so a raw change with no rebuild is unseen until the
-  next sweep (accepted); =validated_at=, the oldest over the months judged, shows the age.
+  next sweep (accepted); =validated_at=, the oldest over the months judged against raw
+  (loaded and not ignored by =as_of=; bad, stale and missing months neither give nor
+  suppress it), shows the age. A build or refresh that cannot record what it published
+  fails, keeping the bars. A dataset request's admission check reads raw itself and records
+  nothing.
   The audit's =raw= list and verdict still check raw when it runs, so they can differ
   from its state.
 - *Not missing.* Scheduled closures and bars the regular session leaves out are not

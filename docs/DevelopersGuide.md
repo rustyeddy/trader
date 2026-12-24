@@ -134,7 +134,8 @@ build:     raw partition --ReadSourcePartition--> marketdata.SourcePartition
 - Recorded validation (#846, ADR-090 section 10): `marketdata/service` owns the record
   (`Validation`, fingerprints, lock); `service.SweepValidation` (`data verify --sweep`),
   build and refresh write it through `validateMonth`; `service.qualify` and the manifest's
-  audit read it and open no raw file.
+  audit read it and open no raw file. Each selection reads a series' records once. The
+  operator audit's `raw` list and a dataset request's admission read raw and record nothing.
 - `marketdata/service.Inventory` (`trader data summary`) lists every series under the
   root (`canonical.Partitions` over each source's stages) and judges each from the
   headers of its canonical months (`canonical.ReadHeader`: build, bad-record count,

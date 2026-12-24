@@ -14,6 +14,7 @@ import (
 	"github.com/rustyeddy/trader/internal/store"
 	"github.com/rustyeddy/trader/internal/store/storetest"
 	"github.com/rustyeddy/trader/marketdata"
+	mdservice "github.com/rustyeddy/trader/marketdata/service"
 	"github.com/rustyeddy/trader/provider/oanda"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -463,8 +464,8 @@ func TestQualifyAudit_WhatCannotBeReadIsUnknown(t *testing.T) {
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	got, err := qualifyAudit(context.Background(), nil, req, SourceOANDA, failed)
-	_, cerr := qualifyAudit(cancelled, nil, auditReq("EURUSD"), SourceOANDA, failed)
+	got, err := qualifyAudit(context.Background(), nil, req, SourceOANDA, failed, mdservice.Validations{})
+	_, cerr := qualifyAudit(cancelled, nil, auditReq("EURUSD"), SourceOANDA, failed, mdservice.Validations{})
 
 	require.NoError(t, err)
 	assert.Equal(t, marketdata.Qualification{State: marketdata.CoverageUnknown}, got)

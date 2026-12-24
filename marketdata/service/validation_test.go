@@ -29,21 +29,68 @@ func writeStored(t *testing.T, stage, content string, modified time.Time) string
 
 func TestValidation_Covers(t *testing.T) {
 	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	v := Validation{RawFingerprint: "r", CanonicalFingerprint: "c", RawModified: at}
-	for name, tt := range map[string]struct {
-		files MonthFiles
-		want  bool
-	}{
-		"as recorded":        {MonthFiles{RawFingerprint: "r", CanonicalFingerprint: "c", RawModified: at}, true},
-		"touched, not newer": {MonthFiles{RawFingerprint: "r", CanonicalFingerprint: "c", RawModified: at.Add(time.Hour)}, true},
-		"newer as recorded":  {MonthFiles{RawFingerprint: "r", CanonicalFingerprint: "c", RawModified: at, RawNewer: true}, true},
-		"become newer":       {MonthFiles{RawFingerprint: "r", CanonicalFingerprint: "c", RawModified: at.Add(time.Hour), RawNewer: true}, false},
-		"other raw":          {MonthFiles{RawFingerprint: "x", CanonicalFingerprint: "c", RawModified: at}, false},
-		"other canonical":    {MonthFiles{RawFingerprint: "r", CanonicalFingerprint: "x", RawModified: at}, false},
-		"canonical is gone":  {MonthFiles{RawFingerprint: "r", RawModified: at}, false},
-		"raw cannot be read": {MonthFiles{RawFingerprint: UnreadableFingerprint, CanonicalFingerprint: "c", RawModified: at}, false},
+	v := Validation{RawFingerprint: "r", CanonicalFingerprint: "c", RawModified: at, CanonicalModified: at}
+	same := MonthFiles{RawFingerprint: "r", CanonicalFingerprint: "c", RawModified: at, CanonicalModified: at}
+	assert.True(t, v.Covers(same))
+	for name, change := range map[string]func(f *MonthFiles){
+		"raw time later":         func(f *MonthFiles) { f.RawModified = at.Add(time.Hour) },
+		"raw time earlier":       func(f *MonthFiles) { f.RawModified = at.Add(-time.Hour) },
+		"canonical time later":   func(f *MonthFiles) { f.CanonicalModified = at.Add(time.Hour) },
+		"canonical time earlier": func(f *MonthFiles) { f.CanonicalModified = at.Add(-time.Hour) },
+		"other raw":              func(f *MonthFiles) { f.RawFingerprint = "x" },
+		"other canonical":        func(f *MonthFiles) { f.CanonicalFingerprint = "x" },
+		"canonical is gone":      func(f *MonthFiles) { f.CanonicalFingerprint, f.CanonicalModified = "", time.Time{} },
+		"raw cannot be read":     func(f *MonthFiles) { f.RawFingerprint = UnreadableFingerprint },
 	} {
-		assert.Equal(t, tt.want, v.Covers(tt.files), name)
+		f := same
+		change(&f)
+		assert.False(t, v.Covers(f), name)
+	}
+}
+
+// A record whose result and findings or files disagree is no evidence; the
+// series' other months keep theirs.
+func TestReadValidations_AContradictoryEntryIsNoRecord(t *testing.T) {
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	found := []Finding{{Kind: FindMismatch, Detail: "x"}}
+	good := Validation{ValidatedAt: at, Result: ValidationVerified, RawFingerprint: "r", CanonicalFingerprint: "c"}
+	for name, tt := range map[string]struct {
+		change func(v *Validation)
+		kept   bool
+	}{
+		"verified":                       {func(*Validation) {}, true},
+		"verified with findings":         {func(v *Validation) { v.Findings = found }, false},
+		"verified with omitted findings": {func(v *Validation) { v.Omitted = 1 }, false},
+		"verified with an error":         {func(v *Validation) { v.Error = "x" }, false},
+		"verified without raw":           {func(v *Validation) { v.RawFingerprint = "" }, false},
+		"verified without canonical":     {func(v *Validation) { v.CanonicalFingerprint = "" }, false},
+		"verified of an unreadable raw":  {func(v *Validation) { v.RawFingerprint = UnreadableFingerprint }, false},
+		"failed with findings":           {func(v *Validation) { v.Result, v.Findings = ValidationFailed, found }, true},
+		"failed with an error":           {func(v *Validation) { v.Result, v.Error = ValidationFailed, "x" }, true},
+		"failed with nothing found":      {func(v *Validation) { v.Result = ValidationFailed }, false},
+		"no raw":                         {func(v *Validation) { v.Result, v.RawFingerprint = ValidationNoRaw, "" }, true},
+		"no raw that names one":          {func(v *Validation) { v.Result = ValidationNoRaw }, false},
+		"no canonical":                   {func(v *Validation) { v.Result, v.CanonicalFingerprint = ValidationNoCanonical, "" }, true},
+		"no canonical that names one":    {func(v *Validation) { v.Result = ValidationNoCanonical }, false},
+		"an unknown result":              {func(v *Validation) { v.Result = "passed" }, false},
+		"no result":                      {func(v *Validation) { v.Result = "" }, false},
+		"no time":                        {func(v *Validation) { v.ValidatedAt = time.Time{} }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storetest.Root(t)
+			v := good
+			tt.change(&v)
+			require.NoError(t, WriteValidation(context.Background(), validationKey(time.January), v))
+			require.NoError(t, WriteValidation(context.Background(), validationKey(time.February), good))
+
+			got, err := ReadValidations("oanda", "EURUSD", "h1")
+
+			require.NoError(t, err)
+			_, ok := got.Month(2024, time.January)
+			assert.Equal(t, tt.kept, ok)
+			_, ok = got.Month(2024, time.February)
+			assert.True(t, ok)
+		})
 	}
 }
 
@@ -60,7 +107,7 @@ func TestReadMonthFiles(t *testing.T) {
 	got, err := ReadMonthFiles(validationKey(time.January))
 	require.NoError(t, err)
 	assert.Equal(t, MonthFiles{RawFingerprint: canonical.Fingerprint([]byte("raw")),
-		CanonicalFingerprint: canonical.Fingerprint([]byte("canonical")), RawModified: late, RawNewer: true}, got)
+		CanonicalFingerprint: canonical.Fingerprint([]byte("canonical")), RawModified: late, CanonicalModified: early}, got)
 
 	require.NoError(t, os.Remove(canon))
 	require.NoError(t, os.Remove(raw))
@@ -69,7 +116,6 @@ func TestReadMonthFiles(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, UnreadableFingerprint, got.RawFingerprint)
 	assert.Empty(t, got.CanonicalFingerprint)
-	assert.False(t, got.RawNewer)
 
 	_, err = ReadMonthFiles(MonthKey{Source: "oanda", Instrument: "../x", Interval: "h1", Year: 2024, Month: time.January})
 	assert.ErrorIs(t, err, ErrInvalidRequest)
@@ -89,7 +135,7 @@ func TestWriteValidation_KeepsTheOtherMonthsAndReplacesAnUnusableRecord(t *testi
 	assert.False(t, ok)
 
 	require.NoError(t, WriteValidation(ctx, validationKey(time.January), jan))
-	require.NoError(t, WriteValidation(ctx, validationKey(time.February), Validation{Result: ValidationVerified}))
+	require.NoError(t, WriteValidation(ctx, validationKey(time.February), Validation{ValidatedAt: jan.ValidatedAt, Result: ValidationVerified, RawFingerprint: "r", CanonicalFingerprint: "c"}))
 	got, err := ReadValidations("oanda", "EURUSD", "h1")
 	require.NoError(t, err)
 	read, ok := got.Month(2024, time.January)
@@ -105,7 +151,7 @@ func TestWriteValidation_KeepsTheOtherMonthsAndReplacesAnUnusableRecord(t *testi
 		_, ok = bad.Month(2024, time.January)
 		assert.False(t, ok, name)
 
-		require.NoError(t, WriteValidation(ctx, validationKey(time.February), Validation{Result: ValidationVerified}))
+		require.NoError(t, WriteValidation(ctx, validationKey(time.February), Validation{ValidatedAt: jan.ValidatedAt, Result: ValidationVerified, RawFingerprint: "r", CanonicalFingerprint: "c"}))
 		fixed, err := ReadValidations("oanda", "EURUSD", "h1")
 		require.NoError(t, err, name)
 		_, ok = fixed.Month(2024, time.February)

@@ -398,10 +398,16 @@ REST bars, the Go client, the manifest and the coverage state of `data audit` do
 raw files. They take the raw evidence from a record of past validations, in
 `<data root>/oanda/validation`, and say how old it is (`validated_at`). The sweep keeps
 that record. It goes over every OANDA `h1` and `d1` month held, enrolled or not, and
-validates a month (the checks above) when it has no record, when its raw or canonical
-file differs from the one recorded, or when its raw has become newer than its canonical
-file. Other months are skipped. `data refresh` and `data build` record the months they
-write, so new data does not wait for the night.
+validates a month (the checks above) when it has no record, or when the content or the
+modification time of its raw or canonical file differs from the one recorded (so a raw
+file that has become newer is checked). Other months are skipped. `data refresh` and
+`data build` record the months they write, so new data does not wait for the night.
+
+If one of those cannot record a month (the validation directory is not writable, say), the
+bars stay published and read as `unknown`, the other months and series go on, and the
+command fails: `data build` prints the month, `data refresh` marks the series `failed`
+with `published, but its validation was not recorded`. Fix the cause and run the sweep;
+nothing needs downloading again.
 
 - **First run, after upgrading:** run `trader data verify --sweep` once. Until then every
   OANDA month reads `unknown` (unless it is `invalid` or `incomplete` for another
@@ -409,7 +415,8 @@ write, so new data does not wait for the night.
 - `--instrument`, `--interval`, `--from` and `--to` are optional and only narrow the
   sweep. The config file's instruments and interval do not.
 - It prints each month it checked and each failed one, then totals. It exits non-zero if
-  any month is failed, newly or on record, or could not be checked. To fix a failed
+  any month is failed, newly or on record, or could not be checked or recorded; one such
+  month does not stop the rest. To fix a failed
   month, rebuild it (`trader data build`), then sweep.
 - A raw file changed with nothing rebuilt is not noticed by reads until the next sweep.
 - File times only suggest what to check again; fingerprints decide. `--full` checks every
@@ -499,6 +506,9 @@ answered:
 - `will_acquire` (downloaded, built and validated now; `pending` until that passes);
 - `unsupported`;
 - `unavailable` (with the reason, such as credentials not configured; nothing changes).
+
+Admission checks a held series against its raw then and there and records nothing, so
+`--dry-run` writes nothing and answers as the request would.
 
 The client's earlier series that the set dropped are withdrawn. Series enrolled by
 hand or for another client are never changed. A failed acquisition stays `pending`,

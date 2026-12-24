@@ -13,12 +13,14 @@ import (
 // 1-based position among the data rows, and OANDA's complete flag. It derives no
 // mid, sets no AvailableAt and rejects nothing: a crossed or oddly shaped row is
 // passed through for the domain to judge, and only a row that cannot be parsed
-// (ErrMalformedData) or a missing file is an error. The fingerprint is of the
+// (ErrMalformedData) or a missing file is an error. With a malformed file the
+// returned partition holds only its Fingerprint. The fingerprint is of the
 // exact bytes the rows were parsed from, read once (ReadPartitionSnapshot).
 func ReadSourcePartition(ctx context.Context, key PartitionKey) (marketdata.SourcePartition, error) {
 	snap, err := ReadPartitionSnapshot(ctx, key)
 	if err != nil {
-		return marketdata.SourcePartition{}, err
+		// Of bytes that were read and cannot be parsed, only which they were.
+		return marketdata.SourcePartition{Fingerprint: snap.Fingerprint}, err
 	}
 	rows := make([]marketdata.SourceRow, 0, len(snap.Records))
 	for i, r := range snap.Records {

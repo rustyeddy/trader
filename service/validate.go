@@ -13,6 +13,11 @@ import (
 	"github.com/rustyeddy/trader/provider/oanda"
 )
 
+// ErrNotValidated reports data that was published and whose validation could not
+// be recorded: the bars are there and read as unknown until
+// trader data verify --sweep records them; nothing needs downloading again.
+var ErrNotValidated = errors.New("service: published, but its validation was not recorded (run trader data verify --sweep)")
+
 // SweepRequest asks for the OANDA months held to be validated against raw where
 // their record does not cover them (#846). Every field narrows the sweep; the
 // zero value covers every h1 and d1 month held, enrolled or not.
@@ -49,7 +54,9 @@ type MonthValidation struct {
 // and is passed over.
 //
 // ErrVerifyFailed is returned at the end when any month is failed, newly or on
-// record, or could not be checked. log may be nil.
+// record, or could not be checked or recorded; one month's failure does not stop
+// the others. Only cancellation, and a store that cannot be listed, stop the
+// sweep. log may be nil.
 func SweepValidation(ctx context.Context, log *slog.Logger, req SweepRequest, report func(MonthValidation)) error {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
@@ -84,8 +91,11 @@ func SweepValidation(ctx context.Context, log *slog.Logger, req SweepRequest, re
 			continue
 		}
 		res, err := validateMonth(ctx, log, k, req.Full)
-		if err != nil {
-			return err
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
+		if err != nil { // this month's record; the others are still swept
+			res.State, res.Err = VerifyBad, err
 		}
 		if res.State == VerifyBad {
 			failed++
@@ -110,9 +120,9 @@ var checkMonth = verifyMonth
 // validateMonth validates one month, unless full is false and its record covers
 // its files, and records the result. It holds the source's validation lock from
 // before the files are read until the record is written. A result is recorded
-// only for files that are the same before and after the check, and that are the
-// ones the check read; a month that keeps changing, or whose canonical file
-// cannot be read, is reported as failed and not recorded. Only cancellation and a
+// only when the files are the same before and after the check and are exactly the
+// ones it read (checked); a month that keeps changing, or whose canonical file
+// cannot be read, is reported as failed and not recorded. Cancellation and a
 // record that cannot be locked or written are errors.
 func validateMonth(ctx context.Context, log *slog.Logger, k mdservice.MonthKey, full bool) (MonthValidation, error) {
 	out := MonthValidation{Interval: k.Interval}
@@ -126,10 +136,7 @@ func validateMonth(ctx context.Context, log *slog.Logger, k mdservice.MonthKey, 
 			log.Warn("validation lock not released", "err", err)
 		}
 	}()
-	records, err := mdservice.ReadValidations(k.Source, k.Instrument, k.Interval)
-	if err != nil {
-		log.Warn("validation record unusable; validating again", "symbol", k.Instrument, "interval", k.Interval, "error", err)
-	}
+	records := recorded(log, k.Source, k.Instrument, k.Interval)
 	start := time.Date(k.Year, k.Month, 1, 0, 0, 0, 0, time.UTC)
 	for range validateAttempts {
 		if err := ctx.Err(); err != nil {
@@ -160,13 +167,11 @@ func validateMonth(ctx context.Context, log *slog.Logger, k mdservice.MonthKey, 
 		if err != nil {
 			return out, err
 		}
-		if before.RawFingerprint != after.RawFingerprint || before.CanonicalFingerprint != after.CanonicalFingerprint ||
-			(res.RawFingerprint != "" && res.RawFingerprint != after.RawFingerprint) ||
-			(res.Digest != "" && res.Digest != after.CanonicalFingerprint) {
+		if !checked(res, before, after) {
 			continue
 		}
 		v := mdservice.Validation{ValidatedAt: clock.Clock(), Result: mdservice.ValidationResult(res.State),
-			RawFingerprint: after.RawFingerprint, CanonicalFingerprint: after.CanonicalFingerprint, RawModified: before.RawModified,
+			RawFingerprint: after.RawFingerprint, CanonicalFingerprint: after.CanonicalFingerprint, RawModified: before.RawModified, CanonicalModified: before.CanonicalModified,
 			RawRows: res.RawRows, Bars: res.Bars, Bad: res.Bad, Explained: res.Explained, Findings: res.Findings, Omitted: res.Omitted}
 		if res.Err != nil {
 			v.Error = res.Err.Error()
@@ -181,10 +186,30 @@ func validateMonth(ctx context.Context, log *slog.Logger, k mdservice.MonthKey, 
 	return out, nil
 }
 
+// checked reports whether res is the result of checking exactly the files before
+// and after describe: nothing changed in between, and what the check says it
+// read, or found absent, is what is there.
+func checked(res PartitionVerification, before, after mdservice.MonthFiles) bool {
+	if before.RawFingerprint != after.RawFingerprint || before.CanonicalFingerprint != after.CanonicalFingerprint {
+		return false
+	}
+	raw := res.RawFingerprint
+	switch {
+	case res.State == VerifyNoRaw: // the canonical file was not needed, nor read
+		return after.RawFingerprint == "" && after.CanonicalFingerprint != ""
+	case res.RawUnreadable:
+		if raw == "" {
+			raw = mdservice.UnreadableFingerprint
+		}
+		return after.RawFingerprint == raw // the canonical file was not read
+	}
+	return after.RawFingerprint == raw && after.CanonicalFingerprint == res.Digest
+}
+
 // recordMonth validates and records a month a build or a refresh published,
-// unless its record already covers it. A record that cannot be made is logged and
-// leaves the month unknown to reads until a sweep: it does not undo or fail the
-// publication. Only cancellation is an error.
+// unless its record already covers it. A record that cannot be made leaves the
+// month unknown to reads and is returned (ErrNotValidated, or the context's error
+// on cancellation): it does not undo the publication.
 func recordMonth(ctx context.Context, log *slog.Logger, symbol, interval string, month time.Time) error {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
@@ -194,56 +219,34 @@ func recordMonth(ctx context.Context, log *slog.Logger, symbol, interval string,
 	if cerr := ctx.Err(); cerr != nil {
 		return cerr
 	}
-	switch {
-	case err != nil:
-		log.Warn("validation not recorded", "symbol", symbol, "year", k.Year, "month", int(k.Month), "error", err)
-	case res.ValidatedAt.IsZero():
-		log.Warn("validation not recorded", "symbol", symbol, "year", k.Year, "month", int(k.Month), "error", res.Err)
-	}
-	return nil
-}
-
-// recordSeries records every month of an OANDA series' canonical range that its
-// record does not cover; other sources have no raw partitions.
-func recordSeries(ctx context.Context, log *slog.Logger, inv mdservice.SeriesInventory) error {
-	if inv.Source != SourceOANDA || inv.Months == 0 {
-		return nil
-	}
-	for _, ms := range monthsOf(inv.FirstMonth, inv.LastMonth.AddDate(0, 1, 0)) {
-		if err := recordMonth(ctx, log, inv.Instrument, inv.Interval, ms); err != nil {
-			return err
+	if err == nil && res.ValidatedAt.IsZero() {
+		err = res.Err
+		if err == nil {
+			err = errors.New("nothing to record")
 		}
+	}
+	if err != nil {
+		log.Warn("validation not recorded", "symbol", symbol, "year", k.Year, "month", int(k.Month), "error", err)
+		return fmt.Errorf("%w: %s %s %04d-%02d: %w", ErrNotValidated, symbol, interval, k.Year, int(k.Month), err)
 	}
 	return nil
 }
 
 // recordedCrossCheck is crossCheck from the recorded validation: it opens no raw
-// file. A canonical month with no record of the file read is not validated and
-// fails ia.
-func recordedCrossCheck(ctx context.Context, log *slog.Logger, req AuditRequest, r SeriesResult, ia *InstrumentAudit, sum *AuditSummary) error {
-	records, err := mdservice.ReadValidations(SourceOANDA, r.Instrument, req.Interval)
-	if err != nil && log != nil {
-		log.Warn("validation record unusable", "symbol", r.Instrument, "interval", req.Interval, "error", err)
-	}
+// file. A canonical month with no record of the file the load read is not
+// validated and fails ia.
+func recordedCrossCheck(ctx context.Context, req AuditRequest, r SeriesResult, records mdservice.Validations,
+	ia *InstrumentAudit, sum *AuditSummary) error {
 	for _, m := range r.Months {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		v, ok := records.Month(m.Year, m.Month)
-		digest := m.Digest
-		if m.State == MonthStale && m.Unreadable { // the load has no digest of a file it cannot read
-			files, err := mdservice.ReadMonthFiles(mdservice.MonthKey{Source: SourceOANDA, Instrument: r.Instrument,
-				Interval: req.Interval, Year: m.Year, Month: m.Month})
-			if err != nil {
-				return err
-			}
-			digest = files.CanonicalFingerprint
-		}
 		if m.State == MonthMissing {
 			if !ok || v.CanonicalFingerprint != "" {
 				continue
 			}
-		} else if !ok || !recordOf(v, digest) {
+		} else if !ok || !recordOf(v, m.Digest) {
 			sum.rawUnvalidated++
 			ia.OK = false
 			continue
@@ -273,3 +276,7 @@ func recordedCrossCheck(ctx context.Context, log *slog.Logger, req AuditRequest,
 	}
 	return nil
 }
+
+// readValidations is mdservice.ReadValidations; tests replace it to commit a
+// record between two reads.
+var readValidations = mdservice.ReadValidations

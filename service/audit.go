@@ -38,6 +38,10 @@ type AuditRequest struct {
 	// observedOnly judges the data held and not how far it reaches: the manifest
 	// audits whole months and reports freshness on its own.
 	observedOnly bool
+	// checkRaw makes such an audit check raw itself instead of taking the
+	// recorded validation: admission of a dataset request (validates), which
+	// writes nothing and must not depend on what a sweep has recorded.
+	checkRaw bool
 }
 
 // AuditMonth is what one month's canonical file came to (see MonthStatus), in
@@ -254,16 +258,20 @@ func Audit(ctx context.Context, log *slog.Logger, req AuditRequest) (AuditReport
 		if report.Summary.Suspect != nil {
 			auditSuspects(req.Interval, r, &ia, report.Summary.Suspect)
 		}
+		// Read once: the manifest's validation and coverage state come from the
+		// same records.
+		records := recorded(log, source, symbol, req.Interval)
 		if source == SourceOANDA {
-			check := crossCheck
-			if req.observedOnly { // the manifest: a read, which opens no raw file
-				check = recordedCrossCheck
+			if req.observedOnly && !req.checkRaw { // the manifest: a read, which opens no raw file
+				err = recordedCrossCheck(ctx, req, r, records, &ia, &report.Summary)
+			} else {
+				err = crossCheck(ctx, log, req, r, &ia, &report.Summary)
 			}
-			if err := check(ctx, log, req, r, &ia, &report.Summary); err != nil {
+			if err != nil {
 				return AuditReport{}, err
 			}
 		}
-		if ia.Qualification, err = qualifyAudit(ctx, log, req, source, r); err != nil {
+		if ia.Qualification, err = qualifyAudit(ctx, log, req, source, r, records); err != nil {
 			return AuditReport{}, err
 		}
 		if !ia.OK {
@@ -282,7 +290,8 @@ func Audit(ctx context.Context, log *slog.Logger, req AuditRequest) (AuditReport
 // the audit's load, or from a permissive one when that load failed, and from the
 // recorded validation, never from the audit's own cross-check. Only cancellation
 // is an error.
-func qualifyAudit(ctx context.Context, log *slog.Logger, req AuditRequest, source string, r SeriesResult) (marketdata.Qualification, error) {
+func qualifyAudit(ctx context.Context, log *slog.Logger, req AuditRequest, source string, r SeriesResult,
+	records mdservice.Validations) (marketdata.Qualification, error) {
 	got := mdservice.LoadResult{Months: r.Months, Gaps: r.Gaps, Data: r.Data, FirstBar: r.FirstBar, LastBar: r.LastBar}
 	if r.Err != nil { // the gaps may not have been judged: read all that can be
 		var err error
@@ -299,7 +308,7 @@ func qualifyAudit(ctx context.Context, log *slog.Logger, req AuditRequest, sourc
 		}
 	}
 	return qualify(ctx, log, mdservice.QualifyRequest{Source: source, Instrument: r.Instrument, Interval: req.Interval,
-		From: req.From.UTC(), To: req.To.UTC(), AsOf: clock.Clock(), ObservedOnly: req.observedOnly}, got)
+		From: req.From.UTC(), To: req.To.UTC(), AsOf: clock.Clock(), ObservedOnly: req.observedOnly}, got, records)
 }
 
 // auditTail is the missing tail of one instrument's load. A stale month, or a bad

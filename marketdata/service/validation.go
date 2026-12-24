@@ -51,8 +51,10 @@ type Validation struct {
 	// that could not be read.
 	RawFingerprint       string `json:"raw_fingerprint"`
 	CanonicalFingerprint string `json:"canonical_fingerprint"`
-	// RawModified is the raw file's modification time when it was checked.
-	RawModified time.Time `json:"raw_modified,omitzero"`
+	// RawModified and CanonicalModified are the files' modification times when
+	// they were checked.
+	RawModified       time.Time `json:"raw_modified,omitzero"`
+	CanonicalModified time.Time `json:"canonical_modified,omitzero"`
 	// What the check found, as VerifyCanonical reports it.
 	RawRows   int            `json:"raw_rows,omitempty"`
 	Bars      int            `json:"bars,omitempty"`
@@ -64,13 +66,35 @@ type Validation struct {
 }
 
 // Covers reports whether v still speaks of the files as they are, so the month
-// need not be validated again: both fingerprints are the ones checked, and the
-// raw file has not become newer than the canonical one since. File times are only
-// a hint; a raw file that was already newer when it was checked (a build that
-// found nothing to change leaves it so) is not checked again for that alone.
+// need not be validated again: both fingerprints are the ones checked, and
+// neither file's modification time has changed since. A changed time alone (a
+// copy, a restore, a file rewritten with the same bytes) is checked once more:
+// file times are only a hint, and the fingerprints decide what a record is of.
 func (v Validation) Covers(f MonthFiles) bool {
 	return v.RawFingerprint == f.RawFingerprint && v.CanonicalFingerprint == f.CanonicalFingerprint &&
-		(!f.RawNewer || f.RawModified.Equal(v.RawModified))
+		v.RawModified.Equal(f.RawModified) && v.CanonicalModified.Equal(f.CanonicalModified)
+}
+
+// consistent reports whether v's result agrees with what the rest of it says:
+// which files it names and what was found. One that does not was damaged or
+// edited, and is no evidence.
+func (v Validation) consistent() bool {
+	found := len(v.Findings) > 0 || v.Omitted > 0 || v.Error != ""
+	raw, canon := v.RawFingerprint != "", v.CanonicalFingerprint != ""
+	if v.ValidatedAt.IsZero() {
+		return false
+	}
+	switch v.Result {
+	case ValidationVerified:
+		return !found && raw && canon && v.RawFingerprint != UnreadableFingerprint && v.CanonicalFingerprint != UnreadableFingerprint
+	case ValidationFailed:
+		return found && raw
+	case ValidationNoRaw:
+		return !found && !raw && canon
+	case ValidationNoCanonical:
+		return !found && raw && !canon
+	}
+	return false
 }
 
 // MonthKey names one month of a series held by a source.
@@ -84,9 +108,7 @@ type MonthKey struct {
 type MonthFiles struct {
 	// RawFingerprint and CanonicalFingerprint are as in Validation.
 	RawFingerprint, CanonicalFingerprint string
-	RawModified                          time.Time
-	// RawNewer is true when both files are there and raw was modified later.
-	RawNewer bool
+	RawModified, CanonicalModified       time.Time
 }
 
 // ReadMonthFiles fingerprints a month's raw and canonical files. A file that is
@@ -103,10 +125,8 @@ func ReadMonthFiles(k MonthKey) (MonthFiles, error) {
 		return MonthFiles{}, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
 	}
 	var f MonthFiles
-	var canonModified time.Time
 	f.RawFingerprint, f.RawModified = fingerprintFile(raw)
-	f.CanonicalFingerprint, canonModified = fingerprintFile(canon)
-	f.RawNewer = !f.RawModified.IsZero() && !canonModified.IsZero() && f.RawModified.After(canonModified)
+	f.CanonicalFingerprint, f.CanonicalModified = fingerprintFile(canon)
 	return f, nil
 }
 
@@ -158,7 +178,9 @@ func decodeValidations(data []byte) (validationFile, error) {
 	return f, nil
 }
 
-// ReadValidations returns a series' recorded validation. A series with no record
+// ReadValidations returns a series' recorded validation. A month whose entry
+// contradicts itself (its result against its fingerprints and findings) has no
+// record. A series with no record
 // has none, which is not an error. A record that cannot be read or decoded is an
 // error (ErrValidationRecord for its content) with no months.
 func ReadValidations(source, instrument, interval string) (Validations, error) {
@@ -176,6 +198,11 @@ func ReadValidations(source, instrument, interval string) (Validations, error) {
 	f, err := decodeValidations(data)
 	if err != nil {
 		return Validations{}, fmt.Errorf("%s: %w", path, err)
+	}
+	for name, v := range f.Months {
+		if !v.consistent() {
+			delete(f.Months, name)
+		}
 	}
 	return Validations{months: f.Months}, nil
 }

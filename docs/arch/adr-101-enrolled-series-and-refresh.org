@@ -44,6 +44,9 @@ of which series should be maintained or whether last night's update worked.
    no bar at all, is =incomplete=, not =ok=. Each attempt records its =cutoff=,
    the bar it aimed for, so a check judges the attempt against it rather than a
    later clock.
+   A series whose data was published but whose validation could not be recorded (#846)
+   is =failed=, with that reason: the bars stay, and =trader data verify --sweep=
+   records them without downloading.
    A failing series keeps its last usable snapshot; the others go on, and the
    attempt (times, result, error, last bar, state) is recorded in the store.
 4. *OS locks, across processes.* A refresh holds an exclusive advisory lock

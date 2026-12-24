@@ -281,12 +281,12 @@ func validates(ctx context.Context, log *slog.Logger, inv mdservice.SeriesInvent
 	if inv.Months == 0 || inv.FirstBar.IsZero() {
 		return false, "no canonical bars are published", nil
 	}
-	// The audit below reads the recorded validation: check first whatever of the
-	// series has none for its files as they are now.
-	if err := recordSeries(ctx, log, inv); err != nil {
-		return false, "", err
-	}
-	d, err := manifestDataset(ctx, log, inv, now, Audit)
+	// Raw is checked here, in memory: admission writes nothing (a dry run must
+	// not, ADR-102) and does not depend on what has been recorded.
+	d, err := manifestDataset(ctx, log, inv, now, func(ctx context.Context, log *slog.Logger, req AuditRequest) (AuditReport, error) {
+		req.checkRaw = true
+		return Audit(ctx, log, req)
+	})
 	if err != nil {
 		return false, "", err
 	}
@@ -308,8 +308,7 @@ func validates(ctx context.Context, log *slog.Logger, inv mdservice.SeriesInvent
 		n    int
 		what string
 	}{{v.MonthsBad, "bad months"}, {v.MonthsMissing, "missing months"}, {v.MonthsStale, "stale months"},
-		{v.BadRecords, "bad records"}, {v.RawFailed, "raw partitions failing verification"},
-		{v.RawUnvalidated, "months that could not be validated"}} {
+		{v.BadRecords, "bad records"}, {v.RawFailed, "raw partitions failing verification"}} {
 		if n.n > 0 {
 			why = append(why, fmt.Sprintf("%d %s", n.n, n.what))
 		}

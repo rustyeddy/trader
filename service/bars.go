@@ -277,7 +277,7 @@ func ReadBars(ctx context.Context, log *slog.Logger, req BarsRequest) (BarsPage,
 		lo = req.After.UTC().Add(time.Nanosecond)
 	}
 	qualification, err := qualify(ctx, log, mdservice.QualifyRequest{Source: source, Instrument: req.Instrument, Interval: req.Interval,
-		From: start, To: to, AsOf: tailReq.AsOf, Replay: replay}, got)
+		From: start, To: to, AsOf: tailReq.AsOf, Replay: replay}, got, recorded(log, source, req.Instrument, req.Interval))
 	if err != nil {
 		return BarsPage{}, err
 	}

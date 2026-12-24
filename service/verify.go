@@ -62,8 +62,8 @@ type PartitionVerification struct {
 	// Digest identifies the canonical file that was checked (MonthStatus.Digest);
 	// empty when none was read.
 	Digest string
-	// RawFingerprint identifies the raw bytes that were checked; empty when the
-	// raw was absent or unreadable.
+	// RawFingerprint identifies the raw bytes that were checked, ones that could
+	// not be parsed included; empty when the raw was absent or could not be read.
 	RawFingerprint string
 	// RawRows, Bars and Bad count the raw rows and the file's bars and bad records.
 	RawRows, Bars, Bad int
@@ -137,7 +137,7 @@ func verifyMonth(ctx context.Context, log *slog.Logger, symbol string, interval 
 		return res
 	}
 	if err != nil {
-		res.State, res.Err, res.RawUnreadable = VerifyBad, err, true
+		res.State, res.Err, res.RawUnreadable, res.RawFingerprint = VerifyBad, err, true, src.Fingerprint
 		log.Error("raw partition unreadable", "symbol", symbol, "year", res.Year, "month", int(res.Month), "error", err)
 		return res
 	}

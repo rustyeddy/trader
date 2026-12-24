@@ -404,12 +404,15 @@ func refreshOANDA(ctx context.Context, log *slog.Logger, c CandleFetcher, it Ref
 		return fmt.Errorf("build: %w", err)
 	}
 	// Recorded now, so new data does not wait for the nightly sweep (#846).
+	// A record that cannot be made fails the series, although its bars are
+	// published: every month is still tried.
+	var unrecorded []error
 	for _, b := range built {
 		if err := recordMonth(ctx, log, it.Instrument, it.Interval, time.Date(b.Year, b.Month, 1, 0, 0, 0, 0, time.UTC)); err != nil {
-			return err
+			unrecorded = append(unrecorded, err)
 		}
 	}
-	return nil
+	return errors.Join(unrecorded...)
 }
 
 // stampOrNone formats an instant, or says there is none.

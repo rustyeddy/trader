@@ -253,7 +253,10 @@ what cannot be judged prevents `qualified` and `complete`.
   audit lists under `raw` and fails on, not the state. Trade-price series have no raw
   partitions.
 - **`validated_at`** is when the raw evidence was recorded, UTC: for several months, the
-  oldest. It is absent when any month judged has no record of the file read, and for
+  oldest. The months counted are those judged against raw: the ones that read clean
+  (loaded) and are not ignored by `as_of`. Bad, stale and missing months are stated from
+  the canonical data alone, so they neither give a time nor take one away. It is absent
+  when any month counted has no record of the file read, when none is counted, and for
   trade-price series. It is how old the evidence is, not how fresh the data is.
 - **Refusals.** `404 no_data`, `422 incomplete` and `422 mixed_series` carry the state too, in
   their `coverage`. For `mixed_series` it is `invalid`; `complete` is
@@ -282,6 +285,8 @@ fingerprints of the raw and canonical files checked are recorded in
 - `trader data refresh` and `trader data build` record the months they write.
 - `trader data verify --sweep` validates every month held that needs it; the nightly
   systemd unit runs it after the refresh ([Users Guide](UsersGuide.md#validating-the-stored-data)).
+- An entry whose result contradicts its own findings or files (damaged or edited) is no
+  record. This is a consistency check, not a signature.
 - A record speaks only of the canonical file it names. A month never validated, or
   published again since, is `unknown` until it is validated; a failed validation is
   `invalid`.

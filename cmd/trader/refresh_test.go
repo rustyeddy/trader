@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -165,13 +166,11 @@ func TestDataRefresh_RecordsTheSystemdInvocationAsTheRun(t *testing.T) {
 func TestRefreshUnit_SweepsAfterTheRefreshWithoutHidingItsFailure(t *testing.T) {
 	unit, err := os.ReadFile(filepath.Join("..", "..", "etc", "systemd", "trader-refresh.service"))
 	require.NoError(t, err)
-	var line string
-	for _, l := range strings.Split(string(unit), "\n") {
-		if rest, ok := strings.CutPrefix(l, "ExecStart=/bin/sh -c '"); ok {
-			line = strings.TrimSuffix(rest, "'")
-		}
-	}
-	require.NotEmpty(t, line)
+	// ExecStart=/bin/sh -c '<script>' <name> "<the binary>"
+	exe := regexp.MustCompile(`(?m)^ExecStart=/bin/sh -c '([^']*)' (\S+) "([^"]*)"$`).FindStringSubmatch(string(unit))
+	require.NotNil(t, exe)
+	env := regexp.MustCompile(`(?m)^Environment="(OANDA_TOKEN_FILE=[^"]*)"$`).FindStringSubmatch(string(unit))
+	require.NotNil(t, env, "quoted, so a home directory with a space stays one value")
 
 	for name, tt := range map[string]struct{ refresh, sweep, want int }{
 		"both succeed":      {0, 0, 0},
@@ -180,18 +179,20 @@ func TestRefreshUnit_SweepsAfterTheRefreshWithoutHidingItsFailure(t *testing.T) 
 		"both fail":         {3, 4, 3},
 	} {
 		t.Run(name, func(t *testing.T) {
-			home := t.TempDir()
+			home := filepath.Join(t.TempDir(), "a home")
 			require.NoError(t, os.MkdirAll(filepath.Join(home, "go", "bin"), 0o750))
 			calls := filepath.Join(home, "calls")
 			fake := fmt.Sprintf("#!/bin/sh\necho \"$2 $3 ${TRADER_OANDA_TOKEN:-no-token}\" >>%q\n[ \"$2\" = refresh ] && exit %d\nexit %d\n",
 				calls, tt.refresh, tt.sweep)
 			require.NoError(t, os.WriteFile(filepath.Join(home, "go", "bin", "trader"), []byte(fake), 0o700))
-			token := filepath.Join(home, "token")
+			token := filepath.Join(home, ".config", "oanda", "pat.txt")
+			require.NoError(t, os.MkdirAll(filepath.Dir(token), 0o750))
 			require.NoError(t, os.WriteFile(token, []byte("secret"), 0o600))
-			// What systemd does to the line: %h is the home, $$ a literal $.
-			script := strings.ReplaceAll(strings.ReplaceAll(line, "%h", home), "$$", "$")
-			cmd := exec.Command("/bin/sh", "-c", script)
-			cmd.Env = []string{"OANDA_TOKEN_FILE=" + token, "PATH=" + os.Getenv("PATH")}
+			// What systemd does to the line: %h is the home, $$ a literal $, and
+			// each quoted argument stays one.
+			expand := func(v string) string { return strings.ReplaceAll(strings.ReplaceAll(v, "%h", home), "$$", "$") }
+			cmd := exec.Command("/bin/sh", "-c", expand(exe[1]), exe[2], expand(exe[3]))
+			cmd.Env = []string{expand(env[1]), "PATH=" + os.Getenv("PATH")}
 
 			err := cmd.Run()
 

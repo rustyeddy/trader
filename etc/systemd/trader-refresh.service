@@ -20,5 +20,5 @@ EnvironmentFile=-%h/.config/trader/refresh.env
 # After the refresh, whether or not a series failed, the validation sweep checks
 # the files that changed and records the results reads rely on (#846); it needs no
 # credential. The unit fails if either did, with the refresh's status first.
-Environment=OANDA_TOKEN_FILE=%h/.config/oanda/pat.txt
-ExecStart=/bin/sh -c 'TRADER_OANDA_TOKEN="$$(cat "$$OANDA_TOKEN_FILE")" %h/go/bin/trader data refresh --log-output stdout; refreshed=$$?; %h/go/bin/trader data verify --sweep --log-output stdout; swept=$$?; [ "$$refreshed" -eq 0 ] || exit "$$refreshed"; exit "$$swept"'
+Environment="OANDA_TOKEN_FILE=%h/.config/oanda/pat.txt"
+ExecStart=/bin/sh -c 'TRADER_OANDA_TOKEN="$$(cat "$$OANDA_TOKEN_FILE")" "$$1" data refresh --log-output stdout; refreshed=$$?; "$$1" data verify --sweep --log-output stdout; swept=$$?; [ "$$refreshed" -eq 0 ] || exit "$$refreshed"; exit "$$swept"' trader "%h/go/bin/trader"

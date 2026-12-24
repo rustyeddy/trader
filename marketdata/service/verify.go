@@ -155,7 +155,7 @@ func Verify(ctx context.Context, p marketdata.SourcePartition) (Verification, er
 		v.State = NoCanonical
 		return v, nil
 	case errors.Is(err, canonical.ErrMalformedData):
-		v.State = VerifyFailed
+		v.State, v.Digest = VerifyFailed, f.Digest
 		v.add(Finding{Kind: FindUnreadable, Detail: firstLine(err)})
 		return v, nil
 	case err != nil:

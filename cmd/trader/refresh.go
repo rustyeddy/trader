@@ -165,8 +165,10 @@ that fails restores the months already written (best effort), so a failure leave
 the published series as it was. A series that fails keeps its last
 usable snapshot, the others go on, and the command exits non-zero. A series whose
 steps all ran but which still ends before the latest bar the plan expected (the
-provider had not served it) is incomplete, which also exits non-zero. Only one
-refresh runs at a time, across processes: it holds an OS lock on
+provider had not served it) is incomplete, which also exits non-zero. So is one
+published whose validation could not be recorded (it is failed; trader data
+verify --sweep records it, with nothing downloaded again). Only one refresh
+runs at a time, across processes: it holds an OS lock on
 <data root>/refresh.lock, released by the kernel if the process ends.
 
 The credentials are read only from the environment, as data download reads them:

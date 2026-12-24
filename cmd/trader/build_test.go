@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -194,4 +195,19 @@ func TestBuildCommand_IsTransportOnly(t *testing.T) {
 			assert.True(t, allowed[path], "build.go imports %s: the command may import only the application service, the store and logging", path)
 		}
 	}
+}
+
+// A build whose validation cannot be recorded says so and fails; the bars are
+// published.
+func TestDataBuild_AMonthItCannotRecordFailsTheCommand(t *testing.T) {
+	root := storetest.Root(t)
+	putRawMonth(t, "EURUSD", oanda.RawH1, 2024, time.January, rawRec(utc(2024, 1, 9, 0), true))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "oanda", "validation"), []byte("in the way"), 0o600))
+
+	out, _, err := runData(t, nil, buildArgs(t, root, "2024-02-01")...)
+
+	require.ErrorIs(t, err, service.ErrNotValidated)
+	assert.Contains(t, out, "EURUSD 2024-01: service: published, but its validation was not recorded")
+	assert.Contains(t, out, "total: built 1,")
+	assert.FileExists(t, filepath.Join(root, "oanda", "canonical", "EURUSD", "2024", "01", "EURUSD-2024-01-h1.csv"))
 }

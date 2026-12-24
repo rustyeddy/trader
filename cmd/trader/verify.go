@@ -53,16 +53,17 @@ in full); without it every month is checked. h1 and d1 only; OANDA only. Without
 --sweep validates the data held and records the results, which is where reads (REST
 bars, the SDK, the manifest and the audit's coverage state) take their raw evidence
 from: they open no raw file. It goes over every h1 and d1 month held, enrolled or
-not, and checks a month when it has no record, either its raw or its canonical file
-differs from the one recorded, or its raw has become newer than its canonical file;
-every other month is skipped. --full (only with --sweep) checks every month, to
+not, and checks a month when it has no record, or the content or modification time
+of its raw or canonical file differs from the one recorded (so a raw file that has
+become newer is checked); every other month is skipped. --full (only with --sweep) checks every month, to
 find damage the rules above would not. --instrument, --interval, --from and --to
 are optional with --sweep and only narrow it (the config file's instruments and
 interval do not); --sample does not apply. Each month's result, time and file
 fingerprints go to <data root>/oanda/validation. A month read before it has been
 recorded, or rebuilt since, is unknown. The command exits non-zero if any month is
-failed, newly or on record, or could not be checked. Run it once after upgrading,
-and nightly after the refresh (etc/systemd).
+failed, newly or on record, or could not be checked or recorded; that month does
+not stop the others. Run it once after
+upgrading, and nightly after the refresh (etc/systemd).
 
 It needs no token or network. The data root is --data-root, then
 ` + envDataRoot + `, then marketdata.root in the config file, then the default ` + store.DefaultRoot + `.`,
