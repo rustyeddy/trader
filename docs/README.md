@@ -12,6 +12,7 @@
 | [arch/adr-decisions.org](arch/adr-decisions.org) | the registry of architecture decisions. ADR-089 (accepted, amended in part) and ADR-090 to ADR-092 (Proposed, implemented) describe the current market-data structure |
 | [arch/market-data-storage.md](arch/market-data-storage.md) | the data path convention |
 | [arch/trader-server-strategy-client.md](arch/trader-server-strategy-client.md) | external strategies: Trader as a persistent server (`trader serve`), strategies as connecting clients (implemented for one backtest at a time; concurrency is future work) |
+| [todo.org](todo.org) | open work: market-data quality and gap safeguards |
 | [CONTRIBUTING.org](CONTRIBUTING.org) | issue, branch, pull request and merge process |
 | [workflows/](workflows) | testing, AI-assisted development, review rubric, Go testing rules |
 | [../AGENTS.md](../AGENTS.md) | principles, layering, security and working rules for agents and contributors |
@@ -26,7 +27,6 @@ exist (the earlier code is in [`../_archive`](../_archive)).
   documents of the design phase
 - [arch/trader-framework-architecture.org](arch/trader-framework-architecture.org),
   [arch/trader-framework-requirements.org](arch/trader-framework-requirements.org)
-- [todo.org](todo.org): the design-phase task list
 - [milestones/](milestones), [plans/](plans), [reviews/](reviews): completion
   reviews and plans of earlier milestones
 - [research/](research): strategy research notes and results

@@ -454,9 +454,10 @@ func (br *broker) onBar(ctx context.Context, b marketdata.Bar) error {
 // the extremes. After the open we take entries before stops and stops before
 // targets, each against the bar's whole range. That is pessimistic for a stop
 // on the bar a limit or stop entry fills (the low may have come before the
-// entry) and optimistic for a target on that bar (the high may have). See
-// todo.org for the options. Across instruments the ranges are taken one after
-// another, in instrument order: the path between them is unknown too.
+// entry) and optimistic for a target on that bar (the high may have). Lower-
+// timeframe bars or a fixed path model would narrow this. Across instruments the
+// ranges are taken one after another, in instrument order: the path between them
+// is unknown too.
 func (br *broker) onFrame(ctx context.Context, f frame) error {
 	// A cancelled context stops the frame before any state moves, even when no
 	// order is waiting and nothing would otherwise consult it.
