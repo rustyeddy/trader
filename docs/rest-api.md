@@ -204,8 +204,9 @@ served, with the same `coverage` in the error.
 ## Coverage state
 
 `coverage.qualification` says how qualified the data of a selection is. `trader data audit`
-(per instrument), the [corpus manifest](#corpus-manifest) (per dataset), this endpoint and
-`barclient` report the same object, computed by one rule:
+(per instrument), the [corpus manifest](#corpus-manifest) (per dataset) and this endpoint (per
+page) report the same object, computed by one rule. `barclient` gives each page's as served,
+and [combines them](#go-client) for a read of several pages:
 
 ```json
 "qualification": {"state": "incomplete", "invalid_months": 0, "unexplained_bars": 3,
@@ -242,11 +243,12 @@ what cannot be judged prevents `qualified` and `complete`.
   `invalid`, even one that does not include the bad record's time, and even when the
   month is also from another build.
 - **Raw cross-check.** Every report and read checks each loaded OANDA month of the
-  selection against its raw partition (the checks of `trader data verify`), so this
-  endpoint, `barclient`, `trader data audit` and the manifest give the same state for the
-  same selection. A raw problem is reported in the state only: the bars, `complete`,
-  `partial=false` and the response status do not change. `coverage.months` does not name
-  the month that disagrees; `trader data audit` does. `audit --sample N` limits what the
+  selection against its raw partition (the checks of `trader data verify`), so each page of
+  this endpoint, `trader data audit` and the manifest give the same state for the same
+  selection (`barclient`'s state for several pages is [combined](#go-client)). A raw problem
+  is reported in the state only: the bars, `complete`, `partial=false` and the response
+  status do not change. `coverage.months` does not name the month that disagrees;
+  `trader data audit` does. `audit --sample N` limits what the
   audit lists under `raw` and fails on, not the state. Trade-price series have no raw
   partitions.
 - **Same file.** The cross-check counts only for the very file the bars came from. When a
@@ -601,11 +603,15 @@ res, err := c.Bars(ctx, barclient.Request{Instrument: "EURUSD", Interval: "h1", 
   incomplete, and also for a 422 `incomplete` refusal, however large its coverage block:
   the client reads only `error.code` and the coverage state, never the lists after them.
   `Result.Coverage` and `Result.Data` are set only for a one-page result.
-- `Result.Qualification` is the [coverage state](#coverage-state) of the range: the first
-  page's, unless a later page's state takes precedence. `Page.Qualification` has each
-  page's. A server or saved export that reports none gives `unknown`; a state the client
-  does not know is `ErrMismatch`. `Strict` still tests `complete`: to require every
-  expected bar, check `Result.Qualification.State == marketdata.CoverageComplete`.
+- `Result.Qualification` is the [coverage state](#coverage-state) of the range, combined
+  from the pages. Its `state` is the first page's, unless a later page's takes precedence.
+  Each count is the largest any page reports, not their sum: the qualification windows
+  overlap (a later page's lies inside the first's), although the bars the pages carry are
+  separate. So the counts and the state can come from different pages.
+  `Page.Qualification` has each page's own. A server or saved export that reports none
+  gives `unknown` with zero counts; a state the client does not know is `ErrMismatch`.
+  `Strict` still tests `complete`: to require every expected bar, check
+  `Result.Qualification.State == marketdata.CoverageComplete`.
 - A range refused for its data (`incomplete`, `no_data`, `mixed_series`) is a
   `*barclient.CoverageError`: use `errors.As` to read its `Qualification`, which is `unknown`
   when the server sent none. `errors.Is` with the sentinels works as before.
