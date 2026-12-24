@@ -38,6 +38,10 @@ type MonthValidation struct {
 	// Skipped: the record covers the files as they are, so nothing was checked;
 	// State and the counts are the record's.
 	Skipped bool
+	// NotChecked: an error (Err) stopped the month before its files were checked
+	// against each other. State is VerifyBad, but nothing was found wrong with the
+	// data, and what was on record, a pass included, may still be there.
+	NotChecked bool
 	// ValidatedAt is when the result reported was recorded; zero when the month
 	// could not be checked, and then nothing was recorded and Err says why.
 	ValidatedAt time.Time
@@ -96,6 +100,7 @@ func SweepValidation(ctx context.Context, log *slog.Logger, req SweepRequest, re
 			return cerr
 		}
 		if err != nil { // this month's record; the others are still swept
+			res.NotChecked = res.State == ""
 			res.State, res.Err = VerifyBad, err
 		}
 		if res.State == VerifyBad {
@@ -162,7 +167,7 @@ func validateMonth(ctx context.Context, log *slog.Logger, k mdservice.MonthKey, 
 		return out, err
 	}
 	if err := mdservice.WithdrawPass(ctx, k); err != nil {
-		return out, fmt.Errorf("not checked: the recorded pass of %s %s %04d-%02d cannot be withdrawn: %w",
+		return out, fmt.Errorf("the recorded pass of %s %s %04d-%02d cannot be withdrawn: %w",
 			k.Instrument, k.Interval, k.Year, int(k.Month), err)
 	}
 	for range validateAttempts {
@@ -224,7 +229,8 @@ func checked(res PartitionVerification, before, after mdservice.MonthFiles) bool
 
 // recordMonth validates and records a month a build or a refresh published,
 // unless its record already covers it. A record that cannot be made leaves the
-// month unknown to reads and is returned (ErrNotValidated, or the context's error
+// month unknown to reads, unless an earlier record of the very same canonical file
+// could not be withdrawn, and is returned (ErrNotValidated, or the context's error
 // on cancellation): it does not undo the publication.
 func recordMonth(ctx context.Context, log *slog.Logger, symbol, interval string, month time.Time) error {
 	if log == nil {

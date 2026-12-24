@@ -62,7 +62,8 @@ interval do not); --sample does not apply. Each month's result, time and file
 fingerprints go to <data root>/oanda/validation. A month read before it has been
 recorded, or rebuilt since, is unknown, as is one while it is being checked again
 or whose new result could not be saved. A month whose recorded pass cannot be
-withdrawn is not checked. The command exits non-zero if any month is failed, newly
+withdrawn is not checked and keeps that pass; the total counts it as not checked,
+not as failed. The command exits non-zero if any month is failed, newly
 or on record, or could not be checked or recorded; that month does not stop the
 others. Run it once after
 upgrading, and nightly after the refresh (etc/systemd).
@@ -192,15 +193,20 @@ func (a *app) runSweep(cmd *cobra.Command, f verifyFlags) error {
 			writeErr = fmt.Errorf("write summary: %w", werr)
 		}
 	}
-	var checked, unchanged, verified, failed, noRaw, noCanonical, reported int
+	var checked, unchanged, notChecked, verified, failed, noRaw, noCanonical, reported int
 	err = service.SweepValidation(ctx, logging.WithComponent(slog.Default(), logging.ComponentMarketData), req, func(r service.MonthValidation) {
 		reported++
-		if r.Skipped {
+		name := fmt.Sprintf("%s %s %04d-%02d", r.Instrument, r.Interval, r.Year, int(r.Month))
+		switch {
+		case r.NotChecked:
+			notChecked++
+			say("%s: NOT CHECKED: %v\n", name, r.Err)
+			return
+		case r.Skipped:
 			unchanged++
-		} else {
+		default:
 			checked++
 		}
-		name := fmt.Sprintf("%s %s %04d-%02d", r.Instrument, r.Interval, r.Year, int(r.Month))
 		switch r.State {
 		case service.VerifyOK:
 			verified++
@@ -238,8 +244,8 @@ func (a *app) runSweep(cmd *cobra.Command, f verifyFlags) error {
 		}
 	})
 	if err == nil || reported > 0 {
-		say("total: months %d, checked %d, unchanged %d; verified %d, failed %d, no raw %d, no canonical %d\n",
-			reported, checked, unchanged, verified, failed, noRaw, noCanonical)
+		say("total: months %d, checked %d, unchanged %d, not checked %d; verified %d, failed %d, no raw %d, no canonical %d\n",
+			reported, checked, unchanged, notChecked, verified, failed, noRaw, noCanonical)
 	}
 	return errors.Join(err, writeErr)
 }

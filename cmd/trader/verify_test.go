@@ -142,9 +142,9 @@ func TestDataVerifySweep_ValidatesRecordsAndSkips(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, "EURUSD h1 2024-01: verified\nGBPUSD h1 2024-01: no canonical\n"+
-		"total: months 2, checked 2, unchanged 0; verified 1, failed 0, no raw 0, no canonical 1\n", first)
-	assert.Equal(t, "total: months 2, checked 0, unchanged 2; verified 1, failed 0, no raw 0, no canonical 1\n", second)
-	assert.Contains(t, full, "total: months 1, checked 1, unchanged 0; verified 1,")
+		"total: months 2, checked 2, unchanged 0, not checked 0; verified 1, failed 0, no raw 0, no canonical 1\n", first)
+	assert.Equal(t, "total: months 2, checked 0, unchanged 2, not checked 0; verified 1, failed 0, no raw 0, no canonical 1\n", second)
+	assert.Contains(t, full, "total: months 1, checked 1, unchanged 0, not checked 0; verified 1,")
 }
 
 func TestDataVerifySweep_AFailedMonthFailsItAndStaysReported(t *testing.T) {
@@ -165,7 +165,28 @@ func TestDataVerifySweep_AFailedMonthFailsItAndStaysReported(t *testing.T) {
 	assert.Contains(t, first, "EURUSD h1 2024-01: FAILED, raw rows 2, bars 1, bad 0, ")
 	assert.Contains(t, first, "failed 1,")
 	assert.Contains(t, second, "EURUSD h1 2024-01: FAILED (on record since ")
-	assert.Contains(t, second, "checked 0, unchanged 1; verified 0, failed 1,")
+	assert.Contains(t, second, "checked 0, unchanged 1, not checked 0; verified 0, failed 1,")
+}
+
+// A month the sweep could not start to check is neither checked nor failed in the
+// totals, and still fails the command.
+func TestDataVerifySweep_AMonthItCannotCheckIsCountedApart(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes regardless of permissions")
+	}
+	root := storetest.Root(t)
+	putRawMonth(t, "EURUSD", oanda.RawH1, 2024, time.January, rawRec(utc(2024, 1, 9, 0), true))
+	_, _, err := runData(t, nil, buildArgs(t, root, "2024-02-01")...)
+	require.NoError(t, err)
+	dir := filepath.Join(root, "oanda", "validation", "EURUSD")
+	require.NoError(t, os.Chmod(dir, 0o500))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(dir, 0o700)) })
+
+	out, _, err := runData(t, nil, "data", "verify", "--sweep", "--full", "--config", writeConfig(t, ""), "--data-root", root)
+
+	require.ErrorIs(t, err, service.ErrVerifyFailed)
+	assert.Contains(t, out, "EURUSD h1 2024-01: NOT CHECKED: ")
+	assert.Contains(t, out, "total: months 1, checked 0, unchanged 0, not checked 1; verified 0, failed 0,")
 }
 
 // Without --sweep, verify records nothing.

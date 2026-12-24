@@ -941,6 +941,7 @@ func TestSweepValidation_AMismatchItCannotSaveLeavesNoPass(t *testing.T) {
 
 	require.ErrorIs(t, err, ErrVerifyFailed)
 	assert.Error(t, got["EURUSD h1 2024-01"].Err)
+	assert.False(t, got["EURUSD h1 2024-01"].NotChecked, "it was checked; only saving failed")
 	restore()
 	requireNoPass(t)
 
@@ -968,7 +969,8 @@ func TestSweepValidation_APassItCannotWithdrawIsNotCheckedOn(t *testing.T) {
 	assert.Zero(t, checks)
 	month := got["EURUSD h1 2024-01"]
 	assert.Equal(t, VerifyBad, month.State)
-	assert.ErrorContains(t, month.Err, "not checked")
+	assert.True(t, month.NotChecked)
+	assert.ErrorContains(t, month.Err, "cannot be withdrawn")
 	assert.Empty(t, month.Findings)
 	restore()
 }

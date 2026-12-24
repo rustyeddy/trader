@@ -404,7 +404,8 @@ file that has become newer is checked). Other months are skipped. `data refresh`
 `data build` record the months they write, so new data does not wait for the night.
 
 If one of those cannot record a month (the validation directory is not writable, say), the
-bars stay published and read as `unknown`, the other months and series go on, and the
+bars stay published and read as `unknown` (or keep the earlier record, if the canonical
+file did not change and its record could not be withdrawn), the other months and series go on, and the
 command fails: `data build` prints the month, `data refresh` marks the series `failed`
 with `published, but its validation was not recorded`. Fix the cause and run the sweep;
 nothing needs downloading again. A month that is recorded and **fails** validation does
@@ -420,7 +421,9 @@ fails, and the old pass stays readable: fix the storage and sweep again.
   reason). It checks all the data held, so it takes a while.
 - `--instrument`, `--interval`, `--from` and `--to` are optional and only narrow the
   sweep. The config file's instruments and interval do not.
-- It prints each month it checked and each failed one, then totals. It exits non-zero if
+- It prints each month it checked and each failed one, then totals. A month it could not
+  start to check is printed as `NOT CHECKED` with the reason and counted apart: nothing
+  was found wrong with it, and its earlier record may still be read. It exits non-zero if
   any month is failed, newly or on record, or could not be checked or recorded; one such
   month does not stop the rest. To fix a failed
   month, rebuild it (`trader data build`), then sweep.
