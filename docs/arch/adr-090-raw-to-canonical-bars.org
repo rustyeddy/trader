@@ -382,10 +382,16 @@ has a canonical file and no raw partition is /unverifiable/ and fails the audit
 =verify= reports a missing raw only as information; a month with neither file is the
 missing month above. With =--sample= the verdict certifies the raw cross-check only
 for the sampled months, and the report says so (=sample=, =raw_checked= and a note in
-the text output). There is no
-equity session calendar and no separate manifest file in this tree (OANDA is the
-only provider and the file metadata is the manifest), so neither has a test; an
-equity provider brings its own calendar rule.
+the text output).
+
+The audit was written when OANDA was the only provider. It now also reads the
+trade-price sources =stooq=, =alpaca= and =composite= (ADR-095, ADR-098, ADR-100). Their
+gaps are judged on the US equity session calendar (ADR-095 section 4): weekends and
+exchange holidays are not reported, and a missing session is unexplained. They are not
+built raw partition by partition, so the raw cross-check is skipped for them and the
+report says so (=raw_skipped=). A canonical file's metadata is still that file's own
+manifest; the corpus manifest (=trader data manifest=) is a report that lists
+every dataset and runs this audit on each one with canonical months, not an input to it.
 
 ** 10. The coverage state (#840)
 
@@ -897,11 +903,12 @@ above; the audit takes about as long as before (h1 about 20 s, d1 about 2 s, 26 
 * Deferred
 
 Coverage of the ends of a range (a range that starts before the archive does, or
-ends after it); disk layout checks; the partition cache; loading
-canonical bars into the engine's =bar= and frames (a later stage, with the bar
-model); =m1=, =h4=, =W1=; other providers; the one-time migration of =raw/oanda= to
-=oanda/raw= (now =trader data migrate=, #642, ADR-092), after which the existing raw
+ends after it); disk layout checks; the partition cache; =m1=, =h4=, =W1=; the
+one-time migration of =raw/oanda= to =oanda/raw= (now =trader data migrate=, #642, ADR-092), after which the existing raw
 archive is converted by this builder.
+
+Deferred here and since done: loading canonical bars into the engine, which runs on
+=marketdata.Bar= (ADR-091), and other providers (ADR-095, ADR-098, ADR-100).
 
 * Consequences
 
