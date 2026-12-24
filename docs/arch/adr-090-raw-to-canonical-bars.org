@@ -458,8 +458,8 @@ decisions.
 This section builds on sections 7 and 10 and changes none of their rules: what fails a
 load is as before. *The first four steps (#843) and the entry rule (#849) are built*
 (see "Built and not built"). Where a paragraph below describes the #843 steps as they were
-when only they existed, it
-says so; the current behaviour is the one stated under rule 1 and in the notes marked #849.
+when only they existed, it says so; the current behaviour is the one stated under rule 1
+and in the notes marked #849.
 
 *The gap, beside the bars.* =marketdata.Gap= (=Instrument=, =Kind=, =Start=, =End=,
 =Bars=; =[Start, End)=, UTC) and =marketdata.GapKind= are public models; the
@@ -557,12 +557,14 @@ and the bars' times; =Kind= is a classification made afterwards from the reviewe
    =decidedAt= was not made by the trader (only a caller that seeds the broker directly
    makes one) and is kept; that exemption is the implementation's. The strategy hears it as
    the ordinary cancelled event of that frame, with the reason "across a <kind> gap: N bars
-   missing from <Start> to <End>"; the wording is the implementation's. Closes, protective
-   stops and targets are never cancelled. A rule that runs before expiry means an entry
+   missing from <Start> to <End>"; the wording is the implementation's. The rule never
+   cancels a close, a protective stop or a target (a stop is still cancelled as usual when
+   its position closes). A rule that runs before expiry means an entry
    that would also expire on the reopening bar is cancelled, and counted, as a gap
    cancellation. EMAX, told of a gap while an opposite open is pending, treats that signal
    as used, as after a rejected open (=emax.onGaps=), sends no open and waits for its next
-   crossover.
+   crossover. The bar that closes the gap can itself be that crossover: it is a new signal,
+   and follows the ordinary timing.
 
    Strategies that do not implement =gapAware=, a remote one included, are not told of the
    gap, but the engine's rule applies to their entries all the same: a remote strategy
@@ -572,11 +574,13 @@ and the bars' times; =Kind= is a classification made afterwards from the reviewe
    bar's real prices, never at a level assumed to have traded inside the gap. The engine
    already does this (stops, targets and trailing stops are tested only against observed
    bars: at the open when the bar opens beyond the level, at the level when the bar's own
-   range reaches it, stops before targets; a strategy's close fills at the next bar's
+   range reaches it; a strategy's close fills at the next bar's
    open; a margin closeout at the close of the first bar the margin rules run on). It
-   changes no exit pricing rule: every exit fills at the prices
-   it filled at before. Fewer entries can mean fewer later exits, and different position sizes
-   follow from a different account, so the results of a run over a gap can differ.
+   changes no exit pricing rule: an otherwise identical exit fills at the same price, with the
+   same precedence (a level the bar opens beyond fills at the open; between a stop and a
+   target both first reached inside the bar, the stop is taken). Fewer entries can mean fewer
+   later exits, and different position sizes follow from a different account, so the results
+   of a run over a gap can differ.
 3. *Timing.* As above.
 4. *Indicators.* An indicator is told of a gap (=NoteGap()=, before the update that
    follows the gap, the one that closes it) and its result says whether it is marked
@@ -641,7 +645,7 @@ strategy's own state and returns no order; orders come from =onBars=. Warm-up wo
 same way: a gap closing on a warm-up bar is told before the strategy is given it
 (=warm=), and a gap across the warm-up boundary is in the first live frame. EMAX calls
 =NoteGap= on both EMAs of the instrument before the bar that closes the gap is fed, so
-so noting a gap changes none of its values (#843); what EMAX sends after a gap is the
+noting a gap changes none of its values (#843); what EMAX sends after a gap is the
 entry rule's (#849): it drops a flip's open that a gap falls before. A strategy that does
 not implement =gapAware=, a remote one included, is told nothing; its entries are still
 cancelled by the broker (rule 1), and the wire protocol for gaps is #850. The scanner

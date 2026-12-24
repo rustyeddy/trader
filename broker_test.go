@@ -2760,6 +2760,21 @@ func TestBroker_AnOpenWithNoDecisionTimeIsNotCancelledByAGap(t *testing.T) {
 	}
 }
 
+// A gap's bounds need not be whole seconds (a range can cut one), and the reason names them as
+// they are.
+func TestBroker_TheGapReasonKeepsAFractionalBound(t *testing.T) {
+	captureLogs(t)
+	br, _ := newFillBroker()
+	o := limitUntil(t, br, 30)
+	o.decidedAt = day(2)
+	f := frameAfterAGap(dayBar(6, 109500, 109800, 108500, 109200))
+	f.gaps[0].Start = f.gaps[0].Start.Add(500 * time.Millisecond)
+
+	require.NoError(t, br.onFrame(context.Background(), f))
+
+	assert.Contains(t, o.history[len(o.history)-1].reason, " from "+f.gaps[0].Start.UTC().Format(time.RFC3339Nano)+" to ")
+}
+
 // A limit that expires on the very bar that reopens after the gap is cancelled by the gap, with
 // its reason and in the count: the rule runs before expiry, so the entry does not end as merely
 // "expired", which would hide that it was decided across missing observations.

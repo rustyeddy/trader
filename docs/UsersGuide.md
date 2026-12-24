@@ -755,9 +755,12 @@ instant is absent, never carried forward. When a series has known holes or allow
 unexplained gaps between its bars, EMAX is told of each one with the first bar after it,
 never earlier, and its EMAs report that they span it for their documented horizon. EMAX
 is told only of gaps between bars it is given, not of a hole before a series' first bar or
-after its last. EMAX's orders, fills, journals and the numbers of the summary are the
-same as in a run with the same bars before this change. A strategy client is not told of
-gaps yet, and neither are the scanner and the ATR study.
+after its last. Being told changes no EMA value, but a gap can change what is traded: an
+entry order decided before the gap's end is cancelled, and EMAX sends no opposite open when
+a gap falls between a crossover and that open (rule `entries-not-across-gaps-v1`, described
+with the run record below). A strategy client is not told of gaps yet (#850), but it is told
+of its cancelled entries, as of any cancelled order. The scanner and the ATR study are not
+told of gaps and place no orders.
 
 *Reading what a run did not observe.* A run whose series list any gap, one in the
 warm-up included, adds a `missing` object to the summary (and to run.json's `result`) and
@@ -767,6 +770,7 @@ as it always was. For a series with a known hole inside the range:
 ```
   missing: gaps: 1; missing bars: 2
   trades with known exposure: 1 of 1 (holding 1)
+  entries cancelled across gaps (rule entries-not-across-gaps-v1): 0
   open positions with known exposure: 1
   realized (observed, each amount floored to cents on its own): with known exposure -$48.78; no known exposure $0.00
   max drawdown uses recorded account values; positions may be valued at their last observed close, and losses during missing bars are unknown
@@ -784,8 +788,8 @@ its open, and nothing shows that it was reached inside the gap) and `signal` (EM
 spanned a gap when it chose the side or when it sent the order, a gap in the warm-up
 included). The `trades` and `open` lists in the JSON have one row for each, with the
 missing bars they span; a trade's row has its observed P&L, an open position's does not,
-and `tail_gap` marks a position open when a gap follows the last bar. A line shows only
-what is not zero. `realized` splits the observed realized P&L, which is not changed (each
+and `tail_gap` marks a position open when a gap follows the last bar. The line of
+cancelled entries is always there, zero included; other lines show only what is not zero. `realized` splits the observed realized P&L, which is not changed (each
 amount is floored to cents on its own, so two printed parts can differ by a cent from the
 printed total). Read the flags as where data was missing, not as which results are wrong
 or right: a trade with known exposure may differ on complete data, and one without has no
@@ -1364,8 +1368,8 @@ missing). Three files are enough to read a run:
   its next crossover. The run record's `missing` carries `rule` and `entries_cancelled`
   (zero included) for a run that lists a gap, and the printed summary says the same on an
   `entries cancelled across gaps` line; a run with no gap prints and records neither. Exit
-  pricing is unchanged (an exit fills at the prices it always did), but fewer entries
-  can mean fewer later exits. A range that holds a
+  pricing is unchanged (the same exit fills at the same price as before), but fewer
+  entries can mean fewer later exits, and later position sizes can differ. A range that holds a
   [spread shift](#spread-shifts) has a warning of `kind` `spread_shift`: `start` is
   when it began and `spread` holds the median spread `before` and `after` and their
   `ratio`; it has no `end` or `bars`.

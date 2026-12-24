@@ -72,10 +72,10 @@ including an open position's stop.
     crossover and that open (the six scenarios have none). When a known hole or an allowed
     unexplained gap falls there, EMAX sends no open and stays flat until its next
     crossover (ADR-090 section 11, #849).
-11. *EMAX's signal state is what it last asked for, not the position.* A stop-out
+11. *EMAX's signal state is the last signal it used, not the position.* A stop-out
     does not change it, so EMAX stays flat until the EMAs cross again and does not
     re-enter the same trend. It does learn from the trader's order events that the
-    position is gone (a stop that filled, or its own open rejected), and at that
+    position is gone (a stop that filled, or its own open rejected or cancelled), and at that
     crossover it emits no close, since there is nothing to close. It still opens
     the new side on the next bar, as after a close (#756), again unless a gap falls
     between the crossover and that open (#849).

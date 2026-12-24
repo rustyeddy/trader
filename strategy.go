@@ -124,7 +124,7 @@ func (e *emax) warm(_ context.Context, bars []marketdata.Bar) error {
 
 // onGaps tells both EMAs that observations are missing before the bar this frame
 // delivers, which is the next one they are fed, in the warm-up or in the run. The EMAs
-// keep running: the gap changes no value and no signal, only what they report in
+// keep running: the gap changes no value and no crossover, only what they report in
 // Gaps. EMAX trades one instrument, so every gap told to it is its own.
 //
 // It also drops the second half of a flip that a gap falls inside (#849). The crossover
@@ -132,8 +132,9 @@ func (e *emax) warm(_ context.Context, bars []marketdata.Bar) error {
 // open would be sent on this frame's bar, after the gap, on a signal from before it. The
 // engine's rule cancels entries that wait across a gap but does not see this one, which
 // is not yet sent. EMAX treats the signal as used, as after a rejected open: it sends no
-// open and stays flat until its next crossover. A gap on the crossover bar itself is
-// told before that bar, when nothing is pending, and changes nothing.
+// open and stays flat until its next crossover, which can be the bar that closes the gap: a
+// signal decided on that bar is a new one. A gap on the crossover bar itself is told
+// before that bar, when nothing is pending, and changes nothing.
 func (e *emax) onGaps(gaps []marketdata.Gap) {
 	if len(gaps) == 0 {
 		return

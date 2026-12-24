@@ -607,7 +607,7 @@ const GapRule = "entries-not-across-gaps-v1"
 func (br *broker) cancelAcrossGaps(f frame) {
 	for _, g := range f.gaps {
 		reason := fmt.Sprintf("across a %s gap: %d bars missing from %s to %s", g.Kind, g.Bars,
-			g.Start.UTC().Format(time.RFC3339), g.End.UTC().Format(time.RFC3339))
+			g.Start.UTC().Format(time.RFC3339Nano), g.End.UTC().Format(time.RFC3339Nano))
 		br.gapCancelled += br.cancelWhere(f.bars[0].Time, reason, func(o *order) bool {
 			return o.action == open && o.instrument == g.Instrument && !o.decidedAt.IsZero() && o.decidedAt.Before(g.End)
 		})
