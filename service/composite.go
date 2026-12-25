@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	mdservice "github.com/rustyeddy/trader/marketdata/service"
@@ -65,7 +64,7 @@ func BuildComposite(ctx context.Context, log *slog.Logger, req CompositeBuildReq
 		log = slog.New(slog.DiscardHandler)
 	}
 	if !mdservice.Composes(SourceComposite, req.Instrument, "d1") {
-		return CompositeBuild{}, fmt.Errorf("build: composite has only %s d1, not %q", supportedComposite(), req.Instrument)
+		return CompositeBuild{}, fmt.Errorf("build: composite has only %s d1, not %q", supportedList(SourceComposite), req.Instrument)
 	}
 	builtAt := req.BuiltAt
 	if builtAt.IsZero() {
@@ -77,6 +76,11 @@ func BuildComposite(ctx context.Context, log *slog.Logger, req CompositeBuildReq
 	}
 	out := CompositeBuild{Composition: composed.Composition, Check: composed.Check, Discrepancies: composed.Discrepancies,
 		BeforeBars: composed.BeforeBars, FromBars: composed.FromBars}
+	// A nightly refresh shows nothing else of them.
+	if n := len(composed.Check.Recorded); n > 0 {
+		log.Info("differences after the cutover recorded", "instrument", req.Instrument, "sessions", n,
+			"largest", composed.Check.Recorded[0].Session)
+	}
 	built, err := mdservice.BuildSeries(ctx, composed.Snapshot, builtAt)
 	for _, m := range built.Months {
 		log.Info("partition done", "path", m.Path, "action", string(m.Action), "good", m.Good)
@@ -91,11 +95,6 @@ func BuildComposite(ctx context.Context, log *slog.Logger, req CompositeBuildReq
 		return out, fmt.Errorf("build: %w", err)
 	}
 	return out, nil
-}
-
-// supportedComposite names the composed series, for an error.
-func supportedComposite() string {
-	return strings.Join(mdservice.SupportedInstruments(SourceComposite, "d1"), " and ")
 }
 
 // CompositeRefreshRequest asks for one composed series to be brought up to date.
@@ -145,7 +144,7 @@ func RefreshComposite(ctx context.Context, log *slog.Logger, f AlpacaFetcher, re
 		log = slog.New(slog.DiscardHandler)
 	}
 	if !mdservice.Composes(SourceComposite, req.Instrument, "d1") {
-		return CompositeRefresh{}, fmt.Errorf("refresh: composite has only %s d1, not %q", supportedComposite(), req.Instrument)
+		return CompositeRefresh{}, fmt.Errorf("refresh: composite has only %s d1, not %q", supportedList(SourceComposite), req.Instrument)
 	}
 	now := req.Now
 	if now.IsZero() {

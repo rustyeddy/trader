@@ -40,7 +40,7 @@
 //	{"run":{"source":"stooq","research_only":true,"instruments":["SPY"],
 //	        "interval":"d1","from":"2024-01-01T00:00:00Z","to":"2025-01-01T00:00:00Z"}}
 //
-// The composed SPY series (ADR-100), Stooq's history before a verified cutover and
+// The composed SPY series (ADR-100; the only composed series with a market), Stooq's history before a verified cutover and
 // Alpaca's SIP bars from it, is the source "composite", research-only in the same
 // way; "stooq" stays selectable alone:
 //
@@ -52,8 +52,9 @@
 //
 // A run loads its bars strictly, and a request has no way to allow missing data:
 // a range that spans a session the data lacks is refused before a run is made.
-// The composed SPY series keeps Stooq's missing 2011-02-17 session as a gap, so
-// a run that should complete starts after it, as above.
+// Stooq's missing 2011-02-17 session, which the composed SPY series carries, is
+// on the reviewed list of known provider holes: a run across it is made, and its
+// run.json records the gap as a warning.
 //
 // Without it Trader refuses such a run before it makes one. With it the run's
 // run.json, and the result's summary, carry

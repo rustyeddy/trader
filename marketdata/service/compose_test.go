@@ -33,7 +33,7 @@ func withRule(t *testing.T, reviewed map[string]reviewedDiscrepancy) {
 	t.Helper()
 	saved := compositions[spyComposite]
 	compositions[spyComposite] = compositionRule{before: "stooq", from: "alpaca", cutover: cutover2024,
-		tolerance: num.MustParseRate("0.0001"), window: 5, reviewed: reviewed}
+		tolerance: num.MustParseRate("0.0001"), returnTolerance: num.MustParseRate("0.0001"), window: 5, reviewed: reviewed}
 	t.Cleanup(func() { compositions[spyComposite] = saved })
 }
 
@@ -483,7 +483,7 @@ func TestCompose_Refusals(t *testing.T) {
 		assert.ErrorContains(t, err, "alpaca SPY d1 has no published version")
 	})
 	t.Run("an unsupported series", func(t *testing.T) {
-		_, err := Compose(context.Background(), "QQQ", "d1")
+		_, err := Compose(context.Background(), "DIA", "d1")
 		assert.ErrorIs(t, err, ErrUnsupportedSeries)
 	})
 }
@@ -566,8 +566,220 @@ func TestCompositions_SPY(t *testing.T) {
 	assert.Equal(t, "alpaca", r.from)
 	assert.Equal(t, time.Date(2022, time.July, 5, 0, 0, 0, 0, time.UTC), r.cutover)
 	assert.Equal(t, "0.0001", r.tolerance.String())
+	assert.Equal(t, "0.0001", r.returnTolerance.String())
+	assert.False(t, r.recordLater, "a later difference refuses")
 	assert.Equal(t, 20, r.window)
 	assert.Equal(t, []string{"2025-06-20", "2025-09-19", "2025-12-19", "2026-03-20", "2026-06-18"}, slices.Sorted(maps.Keys(r.reviewed)))
 	assert.True(t, SupportsSeries(SourceComposite, "SPY", "d1"))
-	assert.Equal(t, []string{"SPY"}, SupportedInstruments(SourceComposite, "d1"))
+}
+
+// TestCompositions_Funds is the owner's rule for the other funds (#878): one
+// rule, shared, for each of usFunds.
+func TestCompositions_Funds(t *testing.T) {
+	for _, symbol := range usFunds {
+		r, ok := compositions[seriesID{SourceComposite, symbol, "d1"}]
+		require.True(t, ok, symbol)
+		assert.Equal(t, "stooq", r.before, symbol)
+		assert.Equal(t, "alpaca", r.from, symbol)
+		assert.Equal(t, compositions[spyComposite].cutover, r.cutover, symbol)
+		assert.Equal(t, "0.0015", r.tolerance.String(), symbol)
+		assert.Equal(t, "0.0005", r.returnTolerance.String(), symbol)
+		assert.Equal(t, 20, r.window, symbol)
+		assert.True(t, r.recordLater, symbol)
+		assert.Empty(t, r.reviewed, symbol)
+	}
+	assert.Len(t, compositions, len(usFunds)+1)
+}
+
+// publish2022 publishes Stooq from 2022-05-02 and Alpaca from 2022-06-01, both
+// through August, for symbol, around the reviewed cutover 2022-07-05. Alpaca's
+// closes are twice Stooq's, each Stooq close times edit's factor for its date.
+// name distinguishes the Stooq input of one publication from another's.
+func publish2022(t *testing.T, symbol, name string, edit func(date string) string) {
+	t.Helper()
+	all := sessions2024(t, time.Date(2022, 5, 2, 0, 0, 0, 0, time.UTC), time.Date(2022, 9, 1, 0, 0, 0, 0, time.UTC))
+	for _, source := range []string{"stooq", "alpaca"} {
+		var dates []time.Time
+		var closes []num.Price
+		for i, d := range all {
+			if source == "alpaca" && d.Month() < time.June {
+				continue
+			}
+			c := price(i)
+			if source == "alpaca" {
+				c = scaled(c, 2)
+			} else if f := edit(d.Format(time.DateOnly)); f != "" {
+				v, err := c.MulRate(num.MustParseRate(f))
+				require.NoError(t, err)
+				c = v
+			}
+			dates, closes = append(dates, d), append(closes, c)
+		}
+		input := source + "-" + symbol
+		if source == "stooq" {
+			input += name
+		}
+		s := tradeSeries(t, source, input, 1000, dates, func(i int, _ time.Time) num.Price { return closes[i] })
+		for i := range s.Partitions {
+			s.Partitions[i].Instrument = symbol
+			for k := range s.Partitions[i].Rows {
+				s.Partitions[i].Rows[k].Bar.Instrument = symbol
+			}
+		}
+		_, err := BuildSeries(context.Background(), s, builtAt)
+		require.NoError(t, err)
+	}
+}
+
+// same2022 leaves Stooq's closes as they are.
+func same2022(string) string { return "" }
+
+// compose2022 composes symbol and publishes it.
+func compose2022(t *testing.T, symbol string, at time.Time) (Composed, SeriesBuild, error) {
+	t.Helper()
+	composed, err := Compose(context.Background(), symbol, "d1")
+	if err != nil {
+		return composed, SeriesBuild{}, err
+	}
+	built, err := BuildSeries(context.Background(), composed.Snapshot, at)
+	return composed, built, err
+}
+
+func load2022(t *testing.T, source, symbol string) []marketdata.Bar {
+	t.Helper()
+	from := time.Date(2022, 5, 1, 0, 0, 0, 0, time.UTC)
+	if source == "alpaca" {
+		from = from.AddDate(0, 1, 0)
+	}
+	got, err := Load(context.Background(), LoadRequest{Source: source, Instrument: symbol, Interval: "d1",
+		From: from, To: time.Date(2022, 9, 1, 0, 0, 0, 0, time.UTC)})
+	require.NoError(t, err)
+	return got.Series.Bars
+}
+
+// TestCompose_TheFundRuleComposesAFundWithNoJump composes XLF under the shared
+// rule: every composed daily return is Stooq's own up to and into the cutover and
+// Alpaca's after it, so there is no step at the handoff.
+func TestCompose_TheFundRuleComposesAFundWithNoJump(t *testing.T) {
+	storetest.Root(t)
+	publish2022(t, "XLF", "", same2022)
+
+	composed, _, err := compose2022(t, "XLF", builtAt.Add(time.Hour))
+
+	require.NoError(t, err)
+	assert.Equal(t, "2022-07-05", composed.Composition.Cutover)
+	assert.Equal(t, "2", composed.Composition.Factor)
+	assert.Equal(t, "0.0015", composed.Check.Tolerance)
+	assert.Equal(t, "0.0005", composed.Check.ReturnTolerance)
+	assert.Empty(t, composed.Check.Recorded)
+	assert.Contains(t, string(composed.Snapshot.Data), `"tolerance":"0.0015","return_tolerance":"0.0005"`)
+	assert.Contains(t, string(composed.Snapshot.Data), `"recorded":[]`)
+
+	got := load2022(t, SourceComposite, "XLF")
+	stooq, alpaca := load2022(t, "stooq", "XLF"), load2022(t, "alpaca", "XLF")
+	require.Len(t, got, len(stooq))
+	offset := len(stooq) - len(alpaca)
+	cutover := slices.IndexFunc(got, func(b marketdata.Bar) bool { return b.Time.Format(time.DateOnly) == "2022-07-05" })
+	require.Positive(t, cutover)
+	for i := 1; i < len(got); i++ {
+		want := []marketdata.Bar{stooq[i-1], stooq[i]}
+		if i > cutover {
+			want = []marketdata.Bar{alpaca[i-1-offset], alpaca[i-offset]}
+		}
+		own, err := want[1].Trade.Close.Div(want[0].Trade.Close)
+		require.NoError(t, err)
+		composed, err := got[i].Trade.Close.Div(got[i-1].Trade.Close)
+		require.NoError(t, err)
+		assert.Equal(t, own, composed, got[i].Time.Format(time.DateOnly))
+	}
+}
+
+// TestCompose_TheFundRuleRefusesALevelStepOver15BP: Stooq is off before
+// 2022-06-10, 17 sessions before the cutover. A step of 14 bp passes; 16 bp is
+// refused and leaves the published series as it was.
+func TestCompose_TheFundRuleRefusesALevelStepOver15BP(t *testing.T) {
+	storetest.Root(t)
+	stepped := func(factor string) func(string) string {
+		return func(date string) string {
+			if date < "2022-06-10" {
+				return factor
+			}
+			return ""
+		}
+	}
+	publish2022(t, "QQQ", "", stepped("1.0014"))
+	_, built, err := compose2022(t, "QQQ", builtAt.Add(time.Hour))
+	require.NoError(t, err, "14 bp is inside the tolerance")
+
+	publish2022(t, "QQQ", "-restated", stepped("1.0016"))
+	_, err = Compose(context.Background(), "QQQ", "d1")
+
+	require.ErrorIs(t, err, ErrComposition)
+	assert.ErrorContains(t, err, "a level step at the handoff: on 2022-06-03")
+	current, err := canonical.Current(SourceComposite, "QQQ", canonical.D1)
+	require.NoError(t, err)
+	assert.Equal(t, built.Version, current.Version)
+}
+
+// TestCompose_ALaterDifferenceIsRecordedForAFundAndRefusedForSPY: Stooq misses a
+// dividend from 2022-08-15, past the level window. A fund records it, keeping
+// Alpaca's bars; SPY's rule refuses it. A 3 bp difference is not listed.
+func TestCompose_ALaterDifferenceIsRecordedForAFundAndRefusedForSPY(t *testing.T) {
+	missed := func(date string) string {
+		switch {
+		case date >= "2022-08-22":
+			return "0.9967" // 3 bp more, on the 22nd
+		case date >= "2022-08-15":
+			return "0.997"
+		}
+		return ""
+	}
+	t.Run("a fund", func(t *testing.T) {
+		storetest.Root(t)
+		publish2022(t, "SHY", "", missed)
+
+		composed, _, err := compose2022(t, "SHY", builtAt.Add(time.Hour))
+
+		require.NoError(t, err)
+		require.Len(t, composed.Check.Recorded, 1)
+		assert.Equal(t, "2022-08-15", composed.Check.Recorded[0].Session)
+		assert.Empty(t, composed.Check.Recorded[0].Expected)
+		assert.Empty(t, composed.Check.Reviewed)
+		assert.NotEmpty(t, composed.Check.FirstVerified)
+		assert.LessOrEqual(t, composed.Check.FirstVerified, "2022-07-05", "a recorded difference does not move it")
+		c, _, err := ParseComposite("SHY", composed.Snapshot.Data)
+		require.NoError(t, err)
+		assert.Equal(t, composed.Composition, c)
+		assert.Contains(t, string(composed.Snapshot.Data), `"recorded":[{"session":"2022-08-15",`)
+		assert.Equal(t, barOn2022(t, load2022(t, "alpaca", "SHY"), "2022-08-15").Trade,
+			barOn2022(t, load2022(t, SourceComposite, "SHY"), "2022-08-15").Trade)
+	})
+	t.Run("SPY", func(t *testing.T) {
+		storetest.Root(t)
+		publish2022(t, "SPY", "", missed)
+
+		_, err := Compose(context.Background(), "SPY", "d1")
+
+		require.ErrorIs(t, err, ErrComposition)
+		assert.ErrorContains(t, err, "the reviewed list does not explain it: 2022-08-15")
+	})
+}
+
+func barOn2022(t *testing.T, bars []marketdata.Bar, date string) marketdata.Bar {
+	t.Helper()
+	i := slices.IndexFunc(bars, func(b marketdata.Bar) bool { return b.Time.Format(time.DateOnly) == date })
+	require.GreaterOrEqual(t, i, 0, date)
+	return bars[i]
+}
+
+// TestCompose_SPYsSnapshotHasNoNewFields: SPY's verification line is as before
+// the funds were added, so its composed bytes do not change.
+func TestCompose_SPYsSnapshotHasNoNewFields(t *testing.T) {
+	storetest.Root(t)
+	publish2022(t, "SPY", "", same2022)
+
+	composed, err := Compose(context.Background(), "SPY", "d1")
+
+	require.NoError(t, err)
+	assert.Contains(t, string(composed.Snapshot.Data), `# verification {"overlap_first":"2022-06-01","overlap_last":"2022-08-31","sessions":64,"tolerance":"0.0001","window":20,"first_verified":"2022-06-30","discrepancies_before_cutover":0,"reviewed":[],"gaps":[]}`+"\n")
 }

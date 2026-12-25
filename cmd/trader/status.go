@@ -80,12 +80,12 @@ only, needs no token and makes no network call. The data root is --data-root, th
 const (
 	sourceFlagUsage = "where the data came from: oanda, stooq, alpaca or composite (default: the instruments' default source)"
 	sourceHelp      = `With no --source, each instrument reads from its default source (#821):
-composite for SPY, then Alpaca, then Stooq for a US equity, and oanda for a pair.
+composite, then Alpaca, then Stooq for a US equity, and oanda for a pair.
 --source oanda reads OANDA's quote bars and judges them on the FX
 calendar: weekends are not gaps, year-end holidays are known closures and runs on
 the reviewed list of provider holes are known holes. --source stooq reads Stooq's
 daily trade bars of a US fund, and --source alpaca Alpaca's daily trade bars of one
-from its consolidated (SIP) feed (ADR-098), and --source composite the SPY series
+from its consolidated (SIP) feed (ADR-098), and --source composite the series
 composed from the two at a verified cutover (ADR-100); all are judged on the US
 equity session calendar: weekends and exchange holidays are not gaps, and a
 missing session is unexplained. A stooq, alpaca or composite series also reports

@@ -6,8 +6,9 @@
 Accepted for SPY daily research (owner approval, 2026-12-08, of every decision in
 "Owner decisions"; #789, and #794's points, closed as a duplicate of #789). The
 acceptance covers the =composite= SPY d1 series and research-only runs on it;
-another instrument (QQQ, #803) or interval needs its own reviewed rule and
-approval.
+another instrument or interval needs its own reviewed rule and approval. Section
+12 records the rule for 15 more US funds, approved by the owner on 2026-12-25
+(#878, which covers #803).
 
 It partially amends ADR-095, which says "Nothing merges or splices sources" (the
 rule #736 relied on not to combine Stooq with Alpaca): one series per reviewed
@@ -201,7 +202,8 @@ owns stays missing: nothing is filled from the other. Stooq's 2011-02-17 stays a
 unexplained gap (#791), visible in status, audit and REST, until evidence
 classifies it. A SIP session missing after the cutover is likewise a gap (Alpaca's
 own strict build already refuses to publish a new one). Each composition lists
-the gaps it carries, by owner.
+the gaps it carries, by owner. Since #822 it is on the reviewed list of known provider holes
+(ADR-090 section 7), and reads report it as =known_hole=.
 
 ** 6. Resolution of every discrepancy: nothing is corrected
 
@@ -283,6 +285,68 @@ run still has one source. =--source stooq= is unchanged.
 A strategy client names =composite= like =stooq= and accepts the run with the
 protocol's =research_only= (ADR-099 section 8a, #790); nothing else in the
 protocol changes. The data object of the run carries =composition=.
+
+** 12. The other US funds (#878, approved 2026-12-25)
+
+QQQ, IWM, EFA, TLT, SHY, GLD, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV and XLY share
+one rule. Sections 4, 5 and 7 to 10 apply to them as to SPY; the rule of sections
+2, 3 and 6 is SPY's alone.
+
+| Series             | composite d1 of each of the 15 funds          |
+|--------------------+-----------------------------------------------|
+| Before the cutover | stooq, its current published version          |
+| From the cutover   | alpaca (feed sip), its current version        |
+| Cutover            | 2022-07-05, for every fund                    |
+| Level tolerance    | 0.0015 (15 bp) over 20 sessions each side     |
+| Return tolerance   | 0.0005 (5 bp): what is counted and recorded   |
+| Later differences  | recorded, not refused; no reviewed list       |
+
+*Why.* On the overlap of 2016-01-04 to 2026-09-10 Stooq stops applying dividends
+at a different date for each fund (July 2022 for SHY, up to May 2026 for TLT),
+and Alpaca's faults are earlier (2016, March 2020). SPY's cutover avoids nearly
+all of both ([[https://github.com/rustyeddy/trader/issues/803#issuecomment-8074623174][the evidence]]). SPY's rule does not carry over: 1 bp is below
+the cent rounding of the cheaper funds, and its reviewed list would need an entry
+for each missed dividend.
+
+*Level check.* As section 3's, with 15 bp: otherwise nothing is published and the
+series on disk stays. It is one named value in the code, not a setting.
+
+*Later differences.* A session on or after the cutover on which the two daily
+returns differ by more than 5 bp is listed in the composition's check, largest
+first, and archived in the snapshot (=recorded=). Alpaca supplies the session. 5 bp
+is above the rounding of a cheap fund's prices and below the smallest dividend
+seen missed (9 bp). Sessions before the cutover are counted with the same 5 bp.
+
+*Format.* =composite-v1= is unchanged for SPY, byte for byte. A fund's
+=verification= line adds two fields: =return_tolerance= (=tolerance= is then the
+level check's) and =recorded=, present, possibly empty, only for a rule that
+records.
+
+*First verified.* =first_verified= is the first session the rule verifies. A
+recording rule refuses nothing for later differences, so for a fund it is the
+first session that passes the level check, and may be years before the recorded
+cutover. It does not say that nothing differs from there on.
+
+*Evidence.* A fund's composite records the adjustment evidence of its Stooq
+history, which it carries: =observed= for QQQ, =unverified= for the other 14
+(ADR-095, amendment of #875).
+
+*Default.* These funds default to =composite= (#821). Until a fund's composite is
+built, a read that names no source finds nothing and says so; name =alpaca= or
+=stooq=. There is no backtest market for them (ADR-099 is SPY's).
+
+*Known limits.* Stooq's dividends before 2016 are not verified: there is no second
+source. A later error of Alpaca's is not refused, and the recorded list may not
+show it: it lists only daily-return differences over 5 bp on sessions both inputs
+have, does not say which input is wrong, and checks nothing about the sessions
+after the Stooq history ends (2026-09-10), which are Alpaca's alone. The command
+output shows the five largest; the snapshot has all of them. A fund's composite
+carries Stooq's missing sessions, QQQ's 1999-11-16 and 2011-02-17 for the others,
+as gaps on the reviewed known-hole list (ADR-090 section 7).
+
+*Rollout.* The default source of these funds moves to =composite= with the new
+binary. Compose all 15 with it on the data root before it replaces the serving
+binary, or unqualified reads find nothing in between.
 
 * Consequences
 

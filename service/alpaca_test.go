@@ -294,8 +294,12 @@ func TestAlpaca_AnotherFundDownloadsAndBuildsEndToEnd(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "sip", built.Feed)
 
-	page, err := ReadBars(ctx, nil, BarsRequest{Instrument: "XLK", Interval: "d1", From: utc(2024, 11, 1, 0), To: utc(2024, 12, 1, 0)})
-	require.NoError(t, err, "an unqualified read of XLK reads Alpaca")
+	req := BarsRequest{Instrument: "XLK", Interval: "d1", From: utc(2024, 11, 1, 0), To: utc(2024, 12, 1, 0)}
+	_, err = ReadBars(ctx, nil, req)
+	require.ErrorContains(t, err, "in source composite (the default source; none was named)", "XLK's composite is not built (#878)")
+	req.Source = SourceAlpaca
+	page, err := ReadBars(ctx, nil, req)
+	require.NoError(t, err)
 	require.Len(t, page.Bars, 4)
 	require.NotNil(t, page.Data)
 	assert.Equal(t, "sip", page.Data.Feed)

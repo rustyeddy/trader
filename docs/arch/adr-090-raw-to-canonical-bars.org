@@ -305,7 +305,7 @@ pure function, still no =Calendar= interface):
   2005 to 2026 archive: every year-end gap lies in a window and nothing else from
   2013 on is a holiday.
 - A missing bar that is on the *reviewed list of known provider holes*
-  (=marketdata/internal/canonical/known_holes.csv=, =known-provider-holes-v2=) is
+  (=marketdata/internal/canonical/known_holes.csv=, =known-provider-holes-v3=) is
   reported as a known hole and is never an error. The list names exact runs
   (source, instrument, interval, start inclusive, end exclusive) that OANDA does not
   have: each was an unexplained gap in the 2026-11-18 audit and every month that
@@ -315,7 +315,14 @@ pure function, still no =Calendar= interface):
   covered them). Version 2 (#822) adds the trade-price sessions missing from Stooq's
   archived snapshot, a historical source never downloaded again: SPY on 2011-02-17
   and QQQ on 1999-11-16, and the composite SPY's own line for the first, which it
-  carries before its cutover. Their bounds are US equity session opens, and the
+  carries before its cutover. Version 3 (#878) adds 2011-02-17 for the fourteen
+  funds of #875 other than QQQ, as =stooq= and =composite=, and QQQ's 1999-11-16
+  for its composite. The ground for 2011-02-17 is the ground SPY's was accepted on
+  (#822): the hole is archive-wide. Of the 682 US ETFs in the archived bundle
+  (=stooq/raw/d_us_txt.zip=) with rows on both 2011-02-16 and 2011-02-18, 622 have
+  none for 2011-02-17. No version is recorded in any file, manifest or validation:
+  the list is applied when a series is read. The
+  trade-price runs are bounded by US equity session opens, and the
   equity gap check (=USEquityGapsWith=) consults the list as the FX one does. A
   backtest across a known hole completes and records it in =run.json='s =warnings=. The list is embedded and parsed strictly (header, interval, UTC
   times on the boundary, sorted, no overlap), and a test checks that no run overlaps

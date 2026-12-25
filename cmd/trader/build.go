@@ -60,7 +60,7 @@ the config file, then the default ` + store.DefaultRoot + `; --instrument and
 h1 and d1 only.
 
 The US funds --source stooq and alpaca support are SPY, QQQ, IWM, EFA, TLT, SHY,
-GLD, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV and XLY; composite has SPY only.
+GLD, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV and XLY; composite has them all.
 
 With --source stooq it builds the whole history of one US fund's daily trade bars
 (canonical-trade-v1, ADR-095) from Stooq's own daily format:
@@ -91,22 +91,24 @@ kept under alpaca/versions/SPY/d1/ (ADR-098). Bars open at 09:30 and are
 available at 04:15 New York the next day (us-equity-overnight-v1). A date after the US equity calendar's last
 (2028-12-31) fails the build.
 
-With --source composite it composes SPY's daily series from the current published
-Stooq and Alpaca versions (ADR-100):
+With --source composite it composes a fund's daily series from the current
+published Stooq and Alpaca versions (ADR-100):
 
   trader data build --source composite --instrument SPY
 
-Stooq supplies the sessions before the cutover (2022-07-05, the first verified
-Alpaca SIP session), its prices multiplied by Alpaca's close over Stooq's on the
+Stooq supplies the sessions before the cutover (2022-07-05 for every fund), its
+prices multiplied by Alpaca's close over Stooq's on the
 cutover session, and Alpaca every session from it on, unchanged; a session
 either lacks stays missing, a gap that status and audit report. It refuses,
 publishing nothing, unless both inputs load whole (every month their published
-versions list), the price ratio stays within the tolerance of the factor over 20
-overlapping sessions before the cutover and 20 after it, and every overlapping
-daily return from the cutover on agrees within the tolerance or is on the
-reviewed list with its reviewed difference. The composed bars are archived as one
-snapshot under composite/snapshots/SPY/ and published as a new version under
-composite/versions/SPY/d1/; once the series is published, a build that would
+versions list) and the price ratio stays within the tolerance of the factor over
+20 overlapping sessions before the cutover and 20 after it: 1 bp for SPY, 15 bp
+for the other funds. For SPY every overlapping daily return from the cutover on
+must also agree within 1 bp or be on the reviewed list with its reviewed
+difference. For the other funds a later difference over 5 bp is listed and
+recorded in the snapshot, not refused. The composed bars are archived as one
+snapshot under composite/snapshots/<SYM>/ and published as a new version under
+composite/versions/<SYM>/d1/; once the series is published, a build that would
 drop a bar or add a gap publishes nothing. Every bar is available at 04:15 New
 York the next day, Alpaca's policy.`,
 		Args: cobra.NoArgs,

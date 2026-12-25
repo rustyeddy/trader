@@ -383,7 +383,8 @@ added. Known limits:
 - IWM, EFA, SHY, XLF, XLI, XLP and XLV have fractional volumes before the second
   half of 2022, which are rounded (section 2).
 - All fourteen but QQQ lack 2011-02-17, as SPY does. It is not on the
-  known-holes list for them, so a strict load covering it fails.
+  known-holes list for them, so a strict load covering it fails. (Changed by
+  #878: the hole is archive-wide and is now on the list, ADR-090 section 7.)
 - The availability policy is unchanged; its venue check (=us-equity-close-v2=
   amendment) was not repeated for each fund.
 

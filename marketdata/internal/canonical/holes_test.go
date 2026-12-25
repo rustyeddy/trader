@@ -67,19 +67,30 @@ func TestParseHoles_IsStrictBecauseAWrongEntryWouldExcuseARealGap(t *testing.T) 
 	}
 }
 
-// The trade-price runs (#822): sessions missing from Stooq's archived snapshot,
-// and the one the composite SPY series carries from it.
-var tradeHoles = map[holeKey][]hole{
-	{"composite", "SPY", D1}: {{minute(2011, 2, 17, 14, 30), minute(2011, 2, 18, 14, 30)}},
-	{"stooq", "QQQ", D1}:     {{minute(1999, 11, 16, 14, 30), minute(1999, 11, 17, 14, 30)}},
-	{"stooq", "SPY", D1}:     {{minute(2011, 2, 17, 14, 30), minute(2011, 2, 18, 14, 30)}},
-}
+// The trade-price runs (#822, #878): sessions missing from Stooq's archived
+// snapshot, and the same ones the composite series carry from it: 2011-02-17 for
+// SPY and every fund but QQQ, which lacks 1999-11-16.
+var tradeHoles = func() map[holeKey][]hole {
+	missing2011 := []hole{{minute(2011, 2, 17, 14, 30), minute(2011, 2, 18, 14, 30)}}
+	missing1999 := []hole{{minute(1999, 11, 16, 14, 30), minute(1999, 11, 17, 14, 30)}}
+	out := map[holeKey][]hole{}
+	for _, source := range []string{"composite", "stooq"} {
+		out[holeKey{source, "QQQ", D1}] = missing1999
+		for _, symbol := range []string{"EFA", "GLD", "IWM", "SHY", "SPY", "TLT", "XLB", "XLE", "XLF", "XLI", "XLK", "XLP", "XLU", "XLV", "XLY"} {
+			out[holeKey{source, symbol, D1}] = missing2011
+		}
+	}
+	return out
+}()
 
 func TestKnownHoles_TheEmbeddedListIsValidOANDARunsAndTheReviewedTradeRuns(t *testing.T) {
 	m, err := holes()
 
 	require.NoError(t, err)
 	assert.NotEmpty(t, m)
+	for k := range tradeHoles {
+		assert.Contains(t, m, k, "every expected trade run is listed")
+	}
 	runs := 0
 	for k, rs := range m {
 		if k.source != "oanda" {
@@ -205,7 +216,7 @@ func TestGapsWith_ANilPredicateIsGapsAndAnErrorFromItStops(t *testing.T) {
 
 func TestKnownHolesHeader_NamesWhatBelongsInTheList(t *testing.T) {
 	head := string(knownHolesCSV)
-	assert.True(t, strings.HasPrefix(head, "# known-provider-holes-v2"), "the list is versioned")
+	assert.True(t, strings.HasPrefix(head, "# known-provider-holes-v3"), "the list is versioned")
 	assert.Contains(t, head, "downloaded again")
 }
 
@@ -225,7 +236,7 @@ func TestKnownHolesIn_CutsTheRunsToTheRangeAndCountsTheirBars(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []Gap{{Start: minute(2022, 8, 28, 21, 0), End: minute(2022, 8, 28, 23, 0), Bars: 2, Closure: KnownHole}}, fx)
 
-	unknown, err := KnownHolesIn("stooq", "IWM", D1, true, minute(2011, 1, 1, 0, 0), minute(2012, 1, 1, 0, 0))
+	unknown, err := KnownHolesIn("alpaca", "IWM", D1, true, minute(2011, 1, 1, 0, 0), minute(2012, 1, 1, 0, 0))
 	require.NoError(t, err)
 	assert.Empty(t, unknown)
 }

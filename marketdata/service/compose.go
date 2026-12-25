@@ -32,9 +32,9 @@ const RebaseCloseRatioV1 = "before-ohlc-times-close-ratio-at-cutover-v1"
 
 // ErrComposition reports two published series that cannot be composed: an input
 // that is not a complete published series, too little overlap to verify the
-// cutover, a level step at the handoff, or a daily return after the cutover that
-// the inputs disagree on and that is not on the reviewed list. Nothing is
-// archived or published.
+// cutover, a level step at the handoff, or, for a rule that refuses later
+// differences, a daily return after the cutover that the inputs disagree on and
+// that is not on the reviewed list. Nothing is archived or published.
 var ErrComposition = errors.New("service: the series cannot be composed")
 
 // The identity of a composed series, as its files record it (canonical.Composition).
@@ -51,13 +51,17 @@ type compositionRule struct {
 	// cutover is the first session from supplies: the first session the rule
 	// verified when it was reviewed, midnight UTC of its date.
 	cutover time.Time
-	// tolerance bounds the difference of two daily returns and the deviation of
-	// the price ratio from the factor; window is how many overlapping sessions
-	// each side of the cutover the ratio is checked over.
-	tolerance num.Rate
-	window    int
+	// tolerance bounds the deviation of the price ratio from the factor, and
+	// window is how many overlapping sessions each side of the cutover it is
+	// checked over. returnTolerance is how far two daily returns may differ
+	// before the session is a discrepancy.
+	tolerance, returnTolerance num.Rate
+	window                     int
+	// recordLater says a discrepancy after the cutover that is not on the
+	// reviewed list is recorded, and does not refuse the composition.
+	recordLater bool
 	// reviewed lists sessions, by date, on which the two inputs' daily returns
-	// differ by more than tolerance because before is wrong there (after the
+	// differ by more than returnTolerance because before is wrong there (after the
 	// cutover from supplies them, so nothing is corrected): each waives only the
 	// discrepancy that was reviewed.
 	reviewed map[string]reviewedDiscrepancy
@@ -82,24 +86,50 @@ func stooqDividend(difference string) reviewedDiscrepancy {
 // the dividends after March 2025 (#796), so its price falls by the dividend.
 const stooqUnadjusted = "stooq is not adjusted for this ex-dividend date (none after March 2025); alpaca supplies it"
 
+var (
+	// fundLevelTolerance is the level check of the composed series of usFunds:
+	// 15 bp, approved by the owner on 2026-12-25 (#878). ADR-100's 1 bp for SPY
+	// is below the cent rounding of the cheaper funds.
+	fundLevelTolerance = num.MustParseRate("0.0015")
+	// fundReturnTolerance is how far the two daily returns of a fund may differ
+	// before the session is counted or recorded: 5 bp, above the rounding of a
+	// cheap fund's prices and below the smallest dividend seen missed (9 bp).
+	fundReturnTolerance = num.MustParseRate("0.0005")
+)
+
+// spyCutover is SPY's verified cutover (ADR-100), which the funds share (#878).
+var spyCutover = time.Date(2022, time.July, 5, 0, 0, 0, 0, time.UTC)
+
 // compositions are the composed series Trader builds (ADR-100).
-var compositions = map[seriesID]compositionRule{
-	{SourceComposite, "SPY", "d1"}: {
-		before: "stooq", from: "alpaca",
-		cutover:   time.Date(2022, time.July, 5, 0, 0, 0, 0, time.UTC),
-		tolerance: num.MustParseRate("0.0001"), window: 20,
-		// The differences measured on Stooq sha256:54b64bba… and Alpaca
-		// sha256:d6472a92… (ADR-100), each about a quarterly dividend over the price.
-		reviewed: map[string]reviewedDiscrepancy{
-			"2025-06-20": stooqDividend("0.00294093"), "2025-09-19": stooqDividend("0.00278469"),
-			"2025-12-19": stooqDividend("0.00296488"), "2026-03-20": stooqDividend("0.00272281"),
-			"2026-06-18": stooqDividend("0.00258955"),
+var compositions = compositionRules()
+
+func compositionRules() map[seriesID]compositionRule {
+	m := map[seriesID]compositionRule{
+		{SourceComposite, "SPY", "d1"}: {
+			before: "stooq", from: "alpaca", cutover: spyCutover,
+			tolerance: num.MustParseRate("0.0001"), returnTolerance: num.MustParseRate("0.0001"), window: 20,
+			// The differences measured on Stooq sha256:54b64bba… and Alpaca
+			// sha256:d6472a92… (ADR-100), each about a quarterly dividend over the price.
+			reviewed: map[string]reviewedDiscrepancy{
+				"2025-06-20": stooqDividend("0.00294093"), "2025-09-19": stooqDividend("0.00278469"),
+				"2025-12-19": stooqDividend("0.00296488"), "2026-03-20": stooqDividend("0.00272281"),
+				"2026-06-18": stooqDividend("0.00258955"),
+			},
 		},
-	},
+	}
+	for _, symbol := range usFunds {
+		m[seriesID{SourceComposite, symbol, "d1"}] = compositionRule{
+			before: "stooq", from: "alpaca", cutover: spyCutover,
+			tolerance: fundLevelTolerance, returnTolerance: fundReturnTolerance, window: 20,
+			recordLater: true,
+		}
+	}
+	return m
 }
 
 // Discrepancy is one overlapping session on which the two inputs' daily returns,
-// from the overlapping session before it, differ by more than the tolerance.
+// from the overlapping session before it, differ by more than the rule's return
+// tolerance.
 type Discrepancy struct {
 	Session string `json:"session"` // YYYY-MM-DD
 	// Before and From are each input's return, as a decimal (0.01 is 1%).
@@ -129,8 +159,12 @@ type CompositionCheck struct {
 	OverlapFirst string `json:"overlap_first"`
 	OverlapLast  string `json:"overlap_last"`
 	Sessions     int    `json:"sessions"`
-	Tolerance    string `json:"tolerance"`
-	Window       int    `json:"window"`
+	// Tolerance is the level check's, over Window sessions each side of the
+	// cutover. ReturnTolerance is the one a daily return difference is counted,
+	// reviewed or recorded by; empty when it is Tolerance.
+	Tolerance       string `json:"tolerance"`
+	ReturnTolerance string `json:"return_tolerance,omitempty"`
+	Window          int    `json:"window"`
 	// FirstVerified is the first session the rule verifies as a cutover with
 	// these inputs; the recorded cutover is it or later.
 	FirstVerified string `json:"first_verified"`
@@ -139,6 +173,10 @@ type CompositionCheck struct {
 	// list.
 	BeforeCutover int           `json:"discrepancies_before_cutover"`
 	Reviewed      []Discrepancy `json:"reviewed"`
+	// Recorded lists the discrepancies on and after the cutover that are not on
+	// the reviewed list, largest first, for a rule that records them instead of
+	// refusing: nil for a rule that refuses them, empty when there are none.
+	Recorded []Discrepancy `json:"recorded,omitzero"`
 	// Gaps are the sessions missing from the composed series, by the input whose
 	// sessions they are.
 	Gaps []CarriedGap `json:"gaps"`
@@ -172,11 +210,13 @@ func Composes(source, instrument, interval string) bool {
 // missing inside them are gaps. Both must have the cutover session, and window
 // overlapping sessions before it and window after it. The factor is From's close
 // over Before's on the cutover session (RebaseCloseRatioV1); on each of those
-// overlapping sessions the ratio of the closes must be within tolerance of it (no
-// level step at the handoff); and on every overlapping session from the cutover
-// on the two daily returns must agree within tolerance, unless the session is on
-// the reviewed list with the same difference, within that entry's tolerance.
-// Otherwise it is ErrComposition.
+// overlapping sessions the ratio of the closes must be within the rule's
+// tolerance of it (no level step at the handoff). SPY's rule also requires that
+// on every overlapping session from the cutover on the two daily returns agree
+// within its return tolerance, unless the session is on the reviewed list with
+// the same difference, within that entry's tolerance; the rule of the other
+// funds records such a session (CompositionCheck.Recorded) instead. Otherwise it
+// is ErrComposition.
 //
 // The composed series is Before's bars before the cutover, rebased, and From's
 // from it on, unchanged: the cutover session comes from From, once, and a session
@@ -204,6 +244,12 @@ func Compose(ctx context.Context, instrument, interval string) (Composed, error)
 		return Composed{}, err
 	}
 	out := Composed{Check: CompositionCheck{Tolerance: rule.tolerance.String(), Window: rule.window, Reviewed: []Discrepancy{}, Gaps: []CarriedGap{}}}
+	if rule.returnTolerance.Cmp(rule.tolerance) != 0 {
+		out.Check.ReturnTolerance = rule.returnTolerance.String()
+	}
+	if rule.recordLater {
+		out.Check.Recorded = []Discrepancy{}
+	}
 	factor, err := ov.verify(rule, session.Open, &out)
 	if err != nil {
 		return Composed{}, err
@@ -341,7 +387,7 @@ func (ov overlap) verify(rule compositionRule, cutover time.Time, out *Composed)
 		return num.Rate{}, fmt.Errorf("%w: the cutover %s is not a session both inputs have (the later input has it: %t)",
 			ErrComposition, sessionDate(cutover), haveFrom)
 	}
-	discrepancies, err := ov.discrepancies(rule.tolerance)
+	discrepancies, err := ov.discrepancies(rule.returnTolerance)
 	if err != nil {
 		return num.Rate{}, err
 	}
@@ -351,7 +397,7 @@ func (ov overlap) verify(rule compositionRule, cutover time.Time, out *Composed)
 		d := ov.discrepancy(i)
 		r, onList := rule.reviewed[d.Session]
 		listed := onList && !beyond(d.difference, r.difference, r.tolerance)
-		if !listed {
+		if !listed && !rule.recordLater {
 			lastUnexplained = i
 		}
 		switch {
@@ -361,6 +407,8 @@ func (ov overlap) verify(rule compositionRule, cutover time.Time, out *Composed)
 		case listed:
 			d.Expected, d.Reason = r.difference.String(), r.reason
 			v.Reviewed = append(v.Reviewed, d)
+		case rule.recordLater:
+			v.Recorded = append(v.Recorded, d)
 		case onList:
 			unexplained = append(unexplained, fmt.Sprintf("%s (%s %s, %s %s: a difference of %s, not the reviewed %s)", d.Session,
 				rule.before, d.Before, rule.from, d.From, d.difference, r.difference))
@@ -368,18 +416,19 @@ func (ov overlap) verify(rule compositionRule, cutover time.Time, out *Composed)
 			unexplained = append(unexplained, fmt.Sprintf("%s (%s %s, %s %s)", d.Session, rule.before, d.Before, rule.from, d.From))
 		}
 	}
-	slices.SortStableFunc(out.Discrepancies, func(a, b Discrepancy) int { return largest(a, b) })
+	slices.SortStableFunc(out.Discrepancies, largest)
+	slices.SortStableFunc(v.Recorded, largest)
 	if len(unexplained) > 0 {
 		return num.Rate{}, fmt.Errorf("%w: the daily returns disagree by more than %s after the cutover %s, and the reviewed list does not explain it: %s",
-			ErrComposition, rule.tolerance, sessionDate(cutover), strings.Join(unexplained, ", "))
+			ErrComposition, rule.returnTolerance, sessionDate(cutover), strings.Join(unexplained, ", "))
 	}
 	factor, err := ov.levelCheck(rule, at)
 	if err != nil {
 		return num.Rate{}, err
 	}
-	// A cutover at index i is verified when no discrepancy off the list is at i
-	// or later (a discrepancy at i is the return into session i) and the level
-	// check passes there.
+	// A cutover at index i is verified when the level check passes there and, for
+	// a rule that refuses later differences, no discrepancy off the list is at i
+	// or later (a discrepancy at i is the return into session i).
 	for i := max(lastUnexplained+1, rule.window); i <= at; i++ {
 		if _, err := ov.levelCheck(rule, i); err == nil {
 			v.FirstVerified = sessionDate(ov.times[i])
