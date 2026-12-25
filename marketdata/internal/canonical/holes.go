@@ -12,7 +12,7 @@ import (
 )
 
 // knownHolesCSV is the reviewed list of runs of bars a provider does not have
-// (known-provider-holes-v2). See the file's own header for what belongs in it.
+// (known-provider-holes-v3). See the file's own header for what belongs in it.
 //
 //go:embed known_holes.csv
 var knownHolesCSV []byte

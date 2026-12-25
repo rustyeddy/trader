@@ -193,8 +193,8 @@ type Changes struct {
 	NewGaps int
 	// KeptGaps counts the sessions missing between the snapshot's bars that the
 	// series on disk already lacked between its own bars (SPY's 2011-02-17 in the
-	// Stooq history, #791). A refresh keeps such a gap as it found it: it stays
-	// an unexplained gap that reads report, not a known provider hole.
+	// Stooq history, #791). A refresh keeps such a gap as it found it; how reads
+	// report it is the known-hole list's to say, not the refresh's.
 	KeptGaps int
 }
 

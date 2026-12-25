@@ -54,14 +54,15 @@ and counted over 2005-02-01 (QQQ: 1999-03-01) to 2026-09-10:
 | Fund | Good bars | Bad records | Missing sessions |
 |---|---|---|---|
 | QQQ | 6,918 | 0 | 1999-11-16 (known hole) |
-| IWM, EFA, TLT, SHY, GLD, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY | 5,418 each | 0 | 2011-02-17 |
+| IWM, EFA, TLT, SHY, GLD, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY | 5,418 each | 0 | 2011-02-17 (known hole) |
 
 - **Fractional volumes are rounded** to whole shares, half to even (owner decision,
   2026-12-25). IWM, EFA, SHY, XLF, XLI, XLP and XLV have them before the second half
   of 2022. The largest relative change in these funds is 3.3e-6; the archived input is
   unchanged.
-- **2011-02-17** has no row for any of these funds but QQQ, as for SPY. It is not on
-  the known-holes list for them, so a strict read that covers it fails.
+- **2011-02-17** has no row for any of these funds but QQQ, as for SPY. The hole is
+  archive-wide (ADR-090 section 7), so it is on the known-holes list for them (#878): a
+  read reports it as `known_hole`, and a strict read that covers it succeeds.
 - **The dividend adjustment has not been measured** for any fund but SPY and QQQ, so
   their files say `adjustment_evidence` `unverified` (SPY and QQQ: `observed`). On SPY,
   Stooq applies no dividend after March 2025 (#796, ADR-100); the others probably have
@@ -98,8 +99,8 @@ published, as a new snapshot. It is not how Trader keeps equity data current (Al
   archived. Each symbol is refreshed on its own, so one failure does not stop the other.
 - **Gaps the series already has are kept, not excused.** A session missing between the
   bars on disk that the download also lacks, such as SPY's 2011-02-17 in the bundle
-  (#791), does not stop a refresh. It stays an unexplained gap: reads still report it,
-  and it is not on the known-holes list until the evidence supports that (#789). On an
+  (#791), does not stop a refresh. The refresh does not excuse it: reads still report it,
+  as a `known_hole` only because it is on the reviewed list (#822). On an
   empty root every missing session is new, so a refresh publishes only a history with
   no gaps; build the archived bundle first ([Build](#build)) to start from its gaps.
 - **Published as one version.** The whole series is written as a new version beside
@@ -183,7 +184,7 @@ For the bundle inventoried on 2026-11-24 (ZIP sha256 `962aec12...a52c`):
 | Bars | 5,418 in 260 months | 6,918 in 331 months |
 | Range | 2005-02-25 to 2026-09-10 | 1999-03-10 to 2026-09-10 |
 | Bad records | 0 | 0 |
-| Unexplained gaps | 2011-02-17 | 1999-11-16 |
+| Known holes | 2011-02-17 | 1999-11-16 |
 
 Running the command again leaves every month `unchanged`.
 
@@ -241,7 +242,8 @@ curl -s 'http://127.0.0.1:8123/v1/marketdata/bars?source=stooq&instrument=QQQ&in
 
 See [rest-api.md](rest-api.md#trade-price-data) for the `data` object. A strict read
 (`partial=false`) of a range that covers an unexplained gap fails: there is no row for
-that session, and it is not on a known-holes list until it is confirmed (ADR-095).
+that session. The sessions on the reviewed known-holes list (2011-02-17, and QQQ's
+1999-11-16) are explained and do not fail it.
 
 `trader data status --source stooq` and `trader data audit --source stooq` check a
 range: every month, the bar count, missing sessions on the US equity calendar,

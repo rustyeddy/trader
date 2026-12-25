@@ -45,9 +45,9 @@
 - [X] Composite series for all fifteen ([[https://github.com/rustyeddy/trader/issues/878][#878]], covers [[https://github.com/rustyeddy/trader/issues/803][#803]]): one rule, 15 bp level check, later differences recorded (ADR-100 section 12).
 - [ ] Build and enroll the fifteen composites on =/srv/data=; until then an unqualified read of these funds finds nothing.
 - [ ] Known limit: Stooq's dividends before 2016 are unverified (no second source).
-- [ ] Known limit: a later Alpaca error is reported in the composition, not refused.
+- [ ] Known limit: a later Alpaca error is not refused, and is listed only if over 5 bp on a session both inputs have.
 - [X] Alpaca history downloaded and overlapped with Stooq's (evidence on #803).
-- [ ] Review 2011-02-17 for the funds that lack it before any known-hole entry.
+- [X] 2011-02-17 is archive-wide (622 of 682 US ETFs): known holes for the funds that lack it and their composites, list version 3 (#878, ADR-090).
 
 * TODO Acceptance rule
 Do not close an umbrella or mark data fully fit merely because child PRs merged or `make check` passed. Verify the exact integrated revision against each criterion, exercise real CLI/REST consumer behavior offline, and separately report: (a) observations present, (b) policy-excluded observations, (c) known missing observations, (d) suspect present bars, (e) unknown/unchecked intervals, (f) validation provenance & time, and (g) operational freshness. #846 to #850 are merged and #869 is done; a remote strategy is gap-aware only if it asks for gaps and notes them on its own indicators, so check that before calling one end-to-end gap-safe.

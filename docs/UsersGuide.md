@@ -199,7 +199,7 @@ SPY's rule:
 - **Stooq before the cutover, Alpaca from it.** The cutover, 2022-07-05, is the first
   Alpaca SIP session the overlap verifies, recorded in Trader for SPY d1. Every session
   comes from one provider, once; the cutover session is Alpaca's. A session the owning
-  provider lacks stays missing, an `unexplained` gap: Stooq's 2011-02-17 is one.
+  provider lacks stays missing, a gap: Stooq's 2011-02-17, a `known_hole`, is one.
 - **Rebased.** Every Stooq open, high, low and close is multiplied by Alpaca's close over
   Stooq's on the cutover session (0.98363647 for the inputs of 2026-12-08), so the return
   into the cutover is Stooq's own and a buy-and-hold curve has no step there. Volume is
@@ -231,23 +231,43 @@ one rule (ADR-100 section 12), with the same cutover (2022-07-05) and rebasing:
 
 - **Level check, 15 bp.** The ratio of the closes stays within 0.0015 of the factor
   over 20 overlapping sessions each side of the cutover, or nothing is published.
-- **Later differences are recorded, not refused.** A session from the cutover on whose
-  two daily returns differ by more than 5 bp is listed in the output (largest first) and
-  recorded in the snapshot (`recorded`). Alpaca supplies it. These are mostly dividends
-  Stooq stopped applying.
+- **Later differences are recorded, not refused.** A session from the cutover on, among
+  those both providers have, whose two daily returns differ by more than 5 bp is recorded
+  in the snapshot (`recorded`); the command output shows the five largest and counts the
+  rest. Alpaca supplies it. Many are dividends Stooq stopped applying. The list does not
+  say which provider is wrong.
 - **First verified session** is the first that passes the level check, which may be long
   before the cutover.
 - **Known limits.** Stooq's dividends before 2016 are unverified (the adjustment evidence
-  is `unverified`, `observed` for QQQ). A later Alpaca error is reported, not refused,
-  so read the recorded list. Stooq's missing sessions (QQQ 1999-11-16; 2011-02-17 for
-  most others) are `unexplained` gaps.
+  is `unverified`, `observed` for QQQ). A later Alpaca error is not refused and may not
+  be listed: only differences above 5 bp on sessions both providers have are, and the
+  sessions after the Stooq history ends (2026-09-10 for the bundle held) are Alpaca's
+  alone, checked by nothing in this comparison. Stooq's missing sessions (QQQ 1999-11-16;
+  2011-02-17 for the others) are gaps reported as `known_hole`.
 - **No backtest market.** Only SPY can be backtested.
 
 Build and publish the fund's Stooq and Alpaca series first, then
 `trader data build --source composite --instrument QQQ`, or refresh with
 `data download --source composite` once Stooq's is published. To have the nightly
 refresh keep it current, enroll it: `trader data enroll --source composite
---instrument QQQ --from 1999-03-10`.
+--instrument QQQ --interval d1 --from 1999-03-10`.
+
+**Upgrading.** With this version an unqualified read of these funds reads `composite`.
+Compose all 15 with the new binary on the data root **before** it replaces the binary that
+serves (`trader serve`, the nightly refresh); until a fund's composite is built, a client
+must name `source=alpaca` or `source=stooq`. In order:
+
+1. Compose all 15 with the new binary, below. The older binary still running keeps reading
+   these funds from Alpaca; its manifest lists each new composite as failing validation,
+   since it does not know the series.
+2. Replace the serving and refresh binary.
+3. Only then enroll the composites (`data enroll`): the older binary cannot refresh them.
+
+```sh
+for f in QQQ IWM EFA TLT SHY GLD XLB XLE XLF XLI XLK XLP XLU XLV XLY; do
+  ./trader data build --data-root /srv/data --source composite --instrument "$f" || break
+done
+```
 
 ### trader data rebuild
 
@@ -312,9 +332,8 @@ inside a year-end holiday (around December 25 and January 1) is reported as a
 checked, and downloaded again, and the candles are not there) is reported as a
 `known_hole` and is fine too. Any other missing bar, even one hour, is an
 `unexplained` gap. A Stooq or composite series is judged the same way on the US
-equity calendar: the sessions missing from Stooq's archived snapshot (SPY on
-2011-02-17, QQQ on 1999-11-16, and the composite SPY's copy of the first; not the other
-composites' copies) are on the
+equity calendar: the sessions missing from Stooq's archived snapshot (SPY and the other
+US funds on 2011-02-17, QQQ on 1999-11-16, and the composites' copies of those) are on the
 list, since Stooq is a historical source that is never downloaded again.
 `status` and `audit` describe what the files hold, so they count every bar, the weekly
 close included, unlike a backtest or a bars request (see [Regular session](#regular-session)).
@@ -983,9 +1002,9 @@ summary ends with an `evidence:` line. Execution: the strategy decides at a sess
 close, and a market order fills at the next session's open; a stop that the open gaps
 through fills at the open. SPY trades whole shares on a cash account (margin rate 1);
 its entry buffer is 2% of the sizing price (`entry_buffer_rate`); an opening short is
-rejected and journaled ("short sale of a share"), so EMAX trades it long only. A
-strict load fails over SPY's missing 2011-02-17 session (ADR-095), so a range must
-start after it. No other fund has a market yet.
+rejected and journaled ("short sale of a share"), so EMAX trades it long only. SPY's
+missing 2011-02-17 session is a known provider hole: a run across it completes and
+records it in `run.json`'s `warnings`. No other fund has a market yet.
 
 `--source composite` backtests the composed SPY series ([The composed SPY
 series](#the-composed-spy-series), ADR-100) the same way, on the same SPY

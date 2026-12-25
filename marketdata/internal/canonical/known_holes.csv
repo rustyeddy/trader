@@ -1,11 +1,11 @@
-# known-provider-holes-v2
+# known-provider-holes-v3
 #
 # Runs of bars that the provider does not have and never will: every one was listed
 # by `trader data audit` as an unexplained gap. For OANDA, every month containing one
 # was downloaded again (2026-11-18) and the candles were still absent. Stooq is a
 # historical source, kept as held and not refreshed (rustyeddy/strategies#34): its
-# runs are the sessions missing from the archived snapshot, and the composite SPY
-# series lists the Stooq run it carries before its cutover (#822). The audit and the
+# runs are the sessions missing from the archived snapshot, and a composite series
+# lists the Stooq run it carries before its cutover (#822, #878). The audit and the
 # loader report a gap inside one of these runs as a known provider hole, not an error;
 # a gap that is not on this list still fails. The weekly close, the year-end holidays
 # and US exchange closures are not here: the calendars explain those.
@@ -17,7 +17,22 @@
 # provider really has no bar for it; do not add one to silence a gap that a download
 # could fill. Changing this list is a reviewed change, and a new list is a new version.
 source,instrument,interval,start,end
+composite,EFA,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z
+composite,GLD,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z
+composite,IWM,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z
+composite,QQQ,d1,1999-11-16T14:30:00Z,1999-11-17T14:30:00Z
+composite,SHY,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z
 composite,SPY,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z
+composite,TLT,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z
+composite,XLB,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z
+composite,XLE,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z
+composite,XLF,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z
+composite,XLI,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z
+composite,XLK,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z
+composite,XLP,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z
+composite,XLU,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z
+composite,XLV,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z
+composite,XLY,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z
 oanda,AUDCAD,d1,2008-10-12T21:00:00Z,2008-10-13T21:00:00Z
 oanda,AUDCAD,h1,2008-10-12T21:00:00Z,2008-10-14T16:00:00Z
 oanda,AUDCAD,h1,2008-10-14T17:00:00Z,2008-10-15T18:00:00Z
@@ -298,5 +313,19 @@ oanda,USDJPY,h1,2021-11-21T22:00:00Z,2021-11-22T00:00:00Z
 oanda,USDJPY,h1,2022-05-12T06:00:00Z,2022-05-12T08:00:00Z
 oanda,USDJPY,h1,2022-06-26T21:00:00Z,2022-06-26T22:00:00Z
 oanda,USDJPY,h1,2022-08-28T21:00:00Z,2022-08-28T23:00:00Z
+stooq,EFA,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z
+stooq,GLD,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z
+stooq,IWM,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z
 stooq,QQQ,d1,1999-11-16T14:30:00Z,1999-11-17T14:30:00Z
+stooq,SHY,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z
 stooq,SPY,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z
+stooq,TLT,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z
+stooq,XLB,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z
+stooq,XLE,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z
+stooq,XLF,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z
+stooq,XLI,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z
+stooq,XLK,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z
+stooq,XLP,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z
+stooq,XLU,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z
+stooq,XLV,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z
+stooq,XLY,d1,2011-02-17T14:30:00Z,2011-02-18T14:30:00Z

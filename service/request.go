@@ -252,6 +252,17 @@ func answer(ctx context.Context, log *slog.Logger, cfg RefreshConfig, d DatasetR
 			return a, nil, nil
 		}
 	}
+	if d.Source == SourceComposite && !held {
+		// A composite starts with Stooq's history, which nothing downloads for it.
+		stooq, err := mdservice.InventorySeries(ctx, SourceStooq, d.Instrument, d.Interval, now)
+		if err != nil {
+			return a, nil, fmt.Errorf("request %s: %w", d.SeriesKey, err)
+		}
+		if stooq.LastBar.IsZero() {
+			a.Answer, a.Reason = AnswerUnavailable, "composite is composed from stooq's history, and none of this series is published: build it first"
+			return a, nil, nil
+		}
+	}
 	a.Reason = strings.Join(notes, "; ")
 	w := &Enrollment{SeriesKey: d.SeriesKey, From: d.From, UnfetchedHistory: gap}
 	switch {

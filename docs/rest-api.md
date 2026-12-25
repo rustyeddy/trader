@@ -94,9 +94,10 @@ shares. The response also carries:
 }
 ```
 
-`adjustment_evidence` says how the adjustment is known: `observed` (compared; Stooq SPY
-and QQQ, and `composite`), `documented` (stated by the source; Alpaca) or `unverified`
-(not checked for this series; Stooq's other funds).
+`adjustment_evidence` says how the adjustment is known: `observed` (compared; Stooq and
+`composite` SPY and QQQ, composite QQQ's being its Stooq history's), `documented` (stated
+by the source; Alpaca) or `unverified` (not checked for this series; the other 14 funds'
+Stooq and `composite` series).
 
 ### Default source
 
@@ -133,10 +134,9 @@ free feed's 15-minute delay, and
 `source=composite` serves a fund's daily series composed from the two (ADR-100): Stooq's
 bars before the cutover, 2022-07-05, rebased onto Alpaca's prices, and Alpaca's SIP bars
 from it on. SPY's is verified more strictly than the other funds', whose later
-differences between the two are recorded and not refused (ADR-100 section 12); their
-`adjustment_evidence` is `unverified`, but QQQ's is `observed`. Every bar is available as Alpaca's are (`us-equity-overnight-v1`); the
-adjustment is `total-return`, `observed` for SPY and QQQ (established by comparing the two
-over their overlap). `data` adds the composition, the identity of the series beyond its own
+differences between the two are recorded and not refused (ADR-100 section 12). Every bar is available as Alpaca's are (`us-equity-overnight-v1`); the
+adjustment is `total-return`: `observed` for SPY (established by comparing the two over
+their overlap) and QQQ (as its Stooq history's), `unverified` for the other 14. `data` adds the composition, the identity of the series beyond its own
 snapshot:
 
 ```json
@@ -150,7 +150,7 @@ snapshot:
 ```
 
 `factor` is what every Stooq price was multiplied by. A session either provider lacks is
-an `unexplained` gap (Stooq's 2011-02-17 is one); nothing fills it from the other.
+a gap (Stooq's 2011-02-17, a `known_hole`, is one); nothing fills it from the other.
 
 ## Regular session
 

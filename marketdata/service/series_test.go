@@ -920,3 +920,32 @@ func TestBuildSeries_StrictRefusesAMonthThatIsNotTheOnePublished(t *testing.T) {
 	require.Len(t, loaded.Series.Bars, 3, "March 27 is back")
 	assert.Equal(t, restored.Version, loaded.Data.Version)
 }
+
+// TestKnownHoles_EveryFundHasItsStooqHoleAndTheCompositeCarriesIt (#878): the
+// reviewed list has, for SPY and each of usFunds, the one session Stooq's archive
+// lacks, under stooq and composite; the sessions beside it are not excused.
+func TestKnownHoles_EveryFundHasItsStooqHoleAndTheCompositeCarriesIt(t *testing.T) {
+	for _, symbol := range append([]string{"SPY"}, usFunds...) {
+		missing := day2(2011, time.February, 17)
+		if symbol == "QQQ" {
+			missing = day2(1999, time.November, 16)
+		}
+		for _, source := range []string{"stooq", SourceComposite} {
+			holes, err := KnownHolesIn(source, symbol, "d1", true, day2(1999, time.January, 1), day2(2026, time.January, 1))
+			require.NoError(t, err)
+			require.Len(t, holes, 1, "%s %s", source, symbol)
+			assert.Equal(t, KnownHole, holes[0].Kind)
+			assert.Equal(t, missing.Format(time.DateOnly), holes[0].Start.Format(time.DateOnly), "%s %s", source, symbol)
+			assert.Equal(t, 1, holes[0].Bars, "%s %s", source, symbol)
+			for _, beside := range []time.Time{missing.AddDate(0, 0, -1), missing.AddDate(0, 0, 1)} {
+				session, err := canonical.USEquitySession(beside.Year(), beside.Month(), beside.Day())
+				require.NoError(t, err)
+				known, err := canonical.InKnownHole(source, symbol, canonical.D1, session.Open)
+				require.NoError(t, err)
+				assert.False(t, known, "%s %s %s", source, symbol, beside)
+			}
+		}
+	}
+}
+
+func day2(y int, m time.Month, d int) time.Time { return time.Date(y, m, d, 0, 0, 0, 0, time.UTC) }
