@@ -101,14 +101,15 @@ and QQQ, and `composite`), `documented` (stated by the source; Alpaca) or `unver
 ### Default source
 
 A request with no `source` reads each instrument from its default (#821): for a US fund
-the first of `composite`, `alpaca` and `stooq` that Trader supports for it, so SPY reads
-`composite` and the other funds, QQQ included, read `alpaca`; a pair reads `oanda`. There
-is no fallback to another source. A `404 no_data` message names the source read.
+the first of `composite`, `alpaca` and `stooq` that Trader supports for it, so every
+supported fund reads `composite` (#878); a pair reads `oanda`. There is no fallback to
+another source: until a fund's composite is built, a request with no `source` finds
+nothing, so name `alpaca` or `stooq`. A `404 no_data` message names the source read.
 
 **Stooq history of QQQ already on disk** is read with `source=stooq` (CLI:
-`--source stooq`) until Alpaca's QQQ has been downloaded **and built** (`trader data
-download --source alpaca`, then `trader data build --source alpaca`; downloading alone
-publishes nothing). Alpaca's history starts in 2016, so earlier bars stay Stooq's.
+`--source stooq`) until composite QQQ is built (`trader data build --source composite`,
+from published Stooq and Alpaca series; downloading alone publishes nothing). Alpaca's
+history starts in 2016, so `source=alpaca` has no earlier bars.
 
 `version` is the published version of the series the page was read from (ADR-098):
 every bar of one response comes from that one version. It is absent for a series read
@@ -129,11 +130,13 @@ free feed's 15-minute delay, and
 `data` names the feed, `"feed": "sip"`. The adjustment is `total-return`, `documented`
 (Alpaca's `adjustment=split,dividend`).
 
-`source=composite` serves the SPY daily series composed from the two (ADR-100): Stooq's
+`source=composite` serves a fund's daily series composed from the two (ADR-100): Stooq's
 bars before the cutover, 2022-07-05, rebased onto Alpaca's prices, and Alpaca's SIP bars
-from it on. Every bar is available as Alpaca's are (`us-equity-overnight-v1`); the
-adjustment is `total-return`, `observed` (established by comparing the two over their
-overlap). `data` adds the composition, the identity of the series beyond its own
+from it on. SPY's is verified more strictly than the other funds', whose later
+differences between the two are recorded and not refused (ADR-100 section 12); their
+`adjustment_evidence` is `unverified`, but QQQ's is `observed`. Every bar is available as Alpaca's are (`us-equity-overnight-v1`); the
+adjustment is `total-return`, `observed` for SPY and QQQ (established by comparing the two
+over their overlap). `data` adds the composition, the identity of the series beyond its own
 snapshot:
 
 ```json

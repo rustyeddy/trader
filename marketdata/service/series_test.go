@@ -522,10 +522,11 @@ func TestSupportedInstruments(t *testing.T) {
 		assert.False(t, SupportsSeries(source, "DIA", "d1"), source)
 	}
 	for _, symbol := range funds {
-		assert.Equal(t, symbol == "SPY", SupportsSeries(SourceComposite, symbol, "d1"), "composite %s", symbol)
-		assert.Equal(t, symbol == "SPY", Composes(SourceComposite, symbol, "d1"), "composes %s", symbol)
+		assert.True(t, SupportsSeries(SourceComposite, symbol, "d1"), "composite %s", symbol)
+		assert.True(t, Composes(SourceComposite, symbol, "d1"), "composes %s", symbol)
 	}
-	assert.Equal(t, []string{"SPY"}, SupportedInstruments(SourceComposite, "d1"))
+	assert.Equal(t, funds, SupportedInstruments(SourceComposite, "d1"))
+	assert.False(t, Composes(SourceComposite, "DIA", "d1"))
 
 	for _, symbol := range funds {
 		want := canonical.EvidenceUnverified
@@ -533,6 +534,7 @@ func TestSupportedInstruments(t *testing.T) {
 			want = canonical.EvidenceObserved
 		}
 		assert.Equal(t, want, profiles[seriesID{"stooq", symbol, "d1"}].evidence, symbol)
+		assert.Equal(t, want, profiles[seriesID{SourceComposite, symbol, "d1"}].evidence, "composite %s", symbol)
 		assert.Equal(t, canonical.EvidenceDocumented, profiles[seriesID{"alpaca", symbol, "d1"}].evidence, symbol)
 	}
 	assert.Empty(t, SupportedInstruments("stooq", "h1"))

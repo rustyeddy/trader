@@ -65,7 +65,8 @@ account (margin rate 1) and is never sold short.
 
 --source composite backtests the composed SPY daily series (ADR-100): Stooq's
 history before the verified cutover, rebased, and Alpaca's SIP bars from it on.
-It trades as --source stooq does, is research-only for the same reasons and one
+Only SPY has a market: the other funds' composed series can be read, not
+backtested. It trades as --source stooq does, is research-only for the same reasons and one
 more (composed-sources), and needs --research-only; its data object also names
 the composition (both inputs' snapshots and versions, the cutover and the
 factor). Every bar is available at 04:15 New York the next day, Alpaca's policy:

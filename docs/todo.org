@@ -42,7 +42,11 @@
 * TODO Daily bars for more US funds ([[https://github.com/rustyeddy/trader/issues/875][#875]])
 - [X] QQQ, IWM, EFA, TLT, SHY, GLD and the nine sector funds are supported from =stooq= and =alpaca=.
 - [X] All fifteen build from the Stooq bundle: fractional volumes are rounded to whole shares, half to even (owner decision 2026-12-25, ADR-095 section 2).
-- [ ] Measure the Stooq dividend adjustment of the new funds; download their Alpaca history and check it.
+- [X] Composite series for all fifteen ([[https://github.com/rustyeddy/trader/issues/878][#878]], covers [[https://github.com/rustyeddy/trader/issues/803][#803]]): one rule, 15 bp level check, later differences recorded (ADR-100 section 12).
+- [ ] Build and enroll the fifteen composites on =/srv/data=; until then an unqualified read of these funds finds nothing.
+- [ ] Known limit: Stooq's dividends before 2016 are unverified (no second source).
+- [ ] Known limit: a later Alpaca error is reported in the composition, not refused.
+- [X] Alpaca history downloaded and overlapped with Stooq's (evidence on #803).
 - [ ] Review 2011-02-17 for the funds that lack it before any known-hole entry.
 
 * TODO Acceptance rule

@@ -53,7 +53,8 @@ type seriesProfile struct {
 type seriesID struct{ source, instrument, interval string }
 
 // usFunds are the US funds, besides SPY, whose daily series are supported from
-// Stooq and Alpaca (#875). SPY is listed apart: it alone has a composed series.
+// Stooq and Alpaca (#875) and composed from the two (#878). SPY is listed apart:
+// its composition has a stricter rule (ADR-100).
 var usFunds = []string{
 	"EFA", "GLD", "IWM", "QQQ", "SHY", "TLT",
 	"XLB", "XLE", "XLF", "XLI", "XLK", "XLP", "XLU", "XLV", "XLY",
@@ -63,7 +64,8 @@ var usFunds = []string{
 // dividend-adjusted, as observed by comparison with unadjusted-for-dividends
 // prices of SPY and QQQ (ADR-073, #728, #740); the other funds of usFunds have
 // not been measured and are recorded as unverified (ADR-095, amendment of
-// #875). Alpaca's is requested from its consolidated (SIP) feed with
+// #875). A fund's composed series carries its Stooq history, so it records the
+// same evidence as that history. Alpaca's is requested from its consolidated (SIP) feed with
 // adjustment=split,dividend, which Alpaca documents as split and dividend
 // adjusted (ADR-098, #793).
 var profiles = seriesProfiles()
@@ -78,10 +80,11 @@ func seriesProfiles() map[seriesID]seriesProfile {
 		{SourceComposite, "SPY", "d1"}: compositeTotalReturn,
 	}
 	for _, symbol := range usFunds {
-		stooq := stooqUnverified
+		stooq, composite := stooqUnverified, compositeUnverified
 		if symbol == "QQQ" { // compared, as SPY was
-			stooq = stooqTotalReturn
+			stooq, composite = stooqTotalReturn, compositeTotalReturn
 		}
+		m[seriesID{SourceComposite, symbol, "d1"}] = composite
 		m[seriesID{"stooq", symbol, "d1"}] = stooq
 		m[seriesID{"alpaca", symbol, "d1"}] = alpacaSIPTotalReturn
 	}
@@ -101,6 +104,8 @@ var (
 	// every bar: late is safe, early is not (ADR-100).
 	compositeTotalReturn = seriesProfile{currency: "USD", adjustment: canonical.AdjustmentTotalReturn,
 		evidence: canonical.EvidenceObserved, policy: canonical.PolicyUSEquityOvernightV1}
+	compositeUnverified = seriesProfile{currency: "USD", adjustment: canonical.AdjustmentTotalReturn,
+		evidence: canonical.EvidenceUnverified, policy: canonical.PolicyUSEquityOvernightV1}
 )
 
 // SupportsSeries reports whether BuildSeries has the market rules of a series.

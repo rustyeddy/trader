@@ -436,7 +436,7 @@ func TestDataStatus_NothingFoundNamesTheDefaultSource(t *testing.T) {
 	out, _, err := runData(t, nil, args...)
 
 	assert.Error(t, err)
-	assert.Contains(t, out, "QQQ: nothing found in source alpaca, the default; name another with --source")
+	assert.Contains(t, out, "QQQ: nothing found in source composite, the default; name another with --source")
 	out, _, err = runData(t, nil, append(args, "--source", "alpaca")...)
 	assert.Error(t, err)
 	assert.Contains(t, out, "QQQ 2024-03: missing")

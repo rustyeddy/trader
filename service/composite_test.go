@@ -315,15 +315,52 @@ func TestRunBacktest_ACompositeRepublishedBetweenTheLoadsFailsTheRun(t *testing.
 
 func TestBuildComposite_Refusals(t *testing.T) {
 	storetest.Root(t)
-	_, err := BuildComposite(context.Background(), nil, CompositeBuildRequest{Instrument: "QQQ"}, nil)
-	assert.ErrorContains(t, err, `composite has only SPY d1, not "QQQ"`)
+	_, err := BuildComposite(context.Background(), nil, CompositeBuildRequest{Instrument: "DIA"}, nil)
+	assert.ErrorContains(t, err, `composite has only EFA, GLD, IWM, QQQ, SHY, SPY,`)
 	_, err = BuildComposite(context.Background(), nil, CompositeBuildRequest{Instrument: "SPY"}, nil)
 	assert.ErrorIs(t, err, ErrComposition, "no published inputs")
-	_, err = RefreshComposite(context.Background(), nil, &fakeDaily{}, CompositeRefreshRequest{Instrument: "QQQ"}, nil)
-	assert.ErrorContains(t, err, `composite has only SPY d1, not "QQQ"`)
+	_, err = RefreshComposite(context.Background(), nil, &fakeDaily{}, CompositeRefreshRequest{Instrument: "DIA"}, nil)
+	assert.ErrorContains(t, err, `d1, not "DIA"`)
 	_, err = DownloadComposite(context.Background(), nil, AlpacaConfig{}, CompositeRefreshRequest{Instrument: "SPY"}, nil)
 	assert.ErrorContains(t, err, "no credential")
 	entries, err := os.ReadDir(store.Root())
 	require.NoError(t, err)
 	assert.Empty(t, entries, "nothing written")
+}
+
+// TestRefresh_AnEnrolledFundCompositeRecordsALaterDifference (#878): XLF's
+// composite enrolls and is refreshed by the nightly refresh like SPY's, and a
+// later difference is recorded, not refused.
+func TestRefresh_AnEnrolledFundCompositeRecordsALaterDifference(t *testing.T) {
+	storetest.Root(t)
+	var rows []string
+	for i, d := range sessions2022() {
+		close := close2022(i)
+		if d >= "2022-08-15" {
+			close *= 0.997 // a dividend Stooq does not apply
+		}
+		c := fmt.Sprintf("%.4f", close)
+		rows = append(rows, fmt.Sprintf("XLF.US,D,%s,000000,%s,%s,%s,%s,1000,0\r\n", strings.ReplaceAll(d, "-", ""), c, c, c, c))
+	}
+	in := putStooq(t, strings.Join(rows, ""))
+	in.Instrument = "XLF"
+	_, err := BuildStooq(context.Background(), nil, in, nil)
+	require.NoError(t, err)
+	key := SeriesKey{Source: SourceComposite, Instrument: "XLF", Interval: "d1"}
+	_, changed, err := Enroll(context.Background(), Enrollment{SeriesKey: key, From: "2022-05-02"}, afterAugust31)
+	require.NoError(t, err)
+	assert.True(t, changed)
+
+	alpacaClient := &fakeDaily{bars: alpaca2022("2022-08-31")}
+	got, err := refreshEnrolled(context.Background(), nil, refreshers{alpaca: func() (AlpacaFetcher, error) { return alpacaClient, nil }},
+		"test", "run", afterAugust31, nil, nil)
+
+	require.NoError(t, err)
+	require.Len(t, got.Results, 1)
+	assert.Equal(t, RefreshOK, got.Results[0].Record.Result)
+	assert.Equal(t, mdservice.Current, got.Results[0].Record.State)
+	built, err := BuildComposite(context.Background(), nil, CompositeBuildRequest{Instrument: "XLF", BuiltAt: afterAugust31}, nil)
+	require.NoError(t, err)
+	require.Len(t, built.Check.Recorded, 1)
+	assert.Equal(t, "2022-08-15", built.Check.Recorded[0].Session)
 }

@@ -19,8 +19,8 @@ go run ./cmd/trader   # or run without building
 | Command | What it does |
 |---|---|
 | `trader` | Backtests the six EMAX scenarios in `testdata/emax` and prints a summary of each. Deterministic: the output is the same every run. |
-| `trader data download` | Downloads OANDA bid/ask candles into the raw store. Needs a token and the network. With `--source stooq`, optionally refreshes the daily history of [US funds](stooq-daily.md) from Stooq as a new snapshot; no token. With `--source alpaca`, downloads a US fund's daily bars from Alpaca's SIP feed into the raw store; needs Alpaca's keys. With `--source composite`, refreshes the composed SPY series in one command (Alpaca download, build, composition); needs Alpaca's keys. |
-| `trader data build` | Builds canonical bars from the raw store, US fund daily bars from a Stooq file or from the Alpaca SIP raw months, or the composed SPY series from the published Stooq and Alpaca series (`--source composite`). Needs no token and makes no network call. |
+| `trader data download` | Downloads OANDA bid/ask candles into the raw store. Needs a token and the network. With `--source stooq`, optionally refreshes the daily history of [US funds](stooq-daily.md) from Stooq as a new snapshot; no token. With `--source alpaca`, downloads a US fund's daily bars from Alpaca's SIP feed into the raw store; needs Alpaca's keys. With `--source composite`, refreshes a composed US fund series in one command (Alpaca download, build, composition); needs Alpaca's keys. |
+| `trader data build` | Builds canonical bars from the raw store, US fund daily bars from a Stooq file or from the Alpaca SIP raw months, or a composed US fund series from the published Stooq and Alpaca series (`--source composite`). Needs no token and makes no network call. |
 | `trader data rebuild` | Rebuilds a Stooq, Alpaca or composite series from the archived input it was built from, as a new version, after an upgrade made it stale. Needs no token and makes no network call. |
 | `trader data status` | Shows which canonical months a range can load (loaded, bad, missing, stale) without changing anything, from OANDA, Stooq (`--source stooq`), Alpaca (`--source alpaca`) or the composed series (`--source composite`). Needs no token and makes no network call. |
 | `trader data summary` | Counts the market data the data root holds, one row per source and interval: current, behind, needs attention, raw only, unknown. Needs no instrument, range, token or network. |
@@ -140,7 +140,7 @@ that name the feed and adjustment, beside the IEX files, which it never touches.
 keys come only from `TRADER_ALPACA_KEY_ID` and `TRADER_ALPACA_SECRET_KEY`. See
 [Alpaca SIP daily bars](alpaca-daily.md).
 
-`--source composite --instrument SPY` is the one refresh of the composed SPY series
+`--source composite --instrument SPY` is the one refresh of a composed series (shown for SPY)
 (ADR-100): it downloads Alpaca's history as `--source alpaca` does, builds it,
 and composes the series again from the published Stooq and Alpaca versions (see [The
 composed SPY series](#the-composed-spy-series)). Stooq is not downloaded. It stops at the
@@ -192,7 +192,9 @@ trader data build --data-root /srv/data --source composite --instrument SPY
 ```
 
 Composes SPY's daily series from the current published Stooq and Alpaca SIP series
-(ADR-100) and publishes it under `composite/versions/SPY/d1/`:
+(ADR-100) and publishes it under `composite/versions/SPY/d1/`. The other 15 US funds
+compose the same way under their own rule ([below](#composed-series-of-the-other-funds)).
+SPY's rule:
 
 - **Stooq before the cutover, Alpaca from it.** The cutover, 2022-07-05, is the first
   Alpaca SIP session the overlap verifies, recorded in Trader for SPY d1. Every session
@@ -221,6 +223,31 @@ bars each input supplies, the overlap and the first verified session, the discre
 before the cutover (counted, the largest listed) and after it (the reviewed ones), the
 gaps kept, then the snapshot, the comparison with the series on disk and the version.
 Every bar is available at 04:15 New York the next day, Alpaca's policy.
+
+#### Composed series of the other funds
+
+QQQ, IWM, EFA, TLT, SHY, GLD, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV and XLY share
+one rule (ADR-100 section 12), with the same cutover (2022-07-05) and rebasing:
+
+- **Level check, 15 bp.** The ratio of the closes stays within 0.0015 of the factor
+  over 20 overlapping sessions each side of the cutover, or nothing is published.
+- **Later differences are recorded, not refused.** A session from the cutover on whose
+  two daily returns differ by more than 5 bp is listed in the output (largest first) and
+  recorded in the snapshot (`recorded`). Alpaca supplies it. These are mostly dividends
+  Stooq stopped applying.
+- **First verified session** is the first that passes the level check, which may be long
+  before the cutover.
+- **Known limits.** Stooq's dividends before 2016 are unverified (the adjustment evidence
+  is `unverified`, `observed` for QQQ). A later Alpaca error is reported, not refused,
+  so read the recorded list. Stooq's missing sessions (QQQ 1999-11-16; 2011-02-17 for
+  most others) are `unexplained` gaps.
+- **No backtest market.** Only SPY can be backtested.
+
+Build and publish the fund's Stooq and Alpaca series first, then
+`trader data build --source composite --instrument QQQ`, or refresh with
+`data download --source composite` once Stooq's is published. To have the nightly
+refresh keep it current, enroll it: `trader data enroll --source composite
+--instrument QQQ --from 1999-03-10`.
 
 ### trader data rebuild
 
@@ -259,12 +286,10 @@ A read-only check of the canonical bars a range would load, with the same option
 **The default source.** A read that names no `--source` (`status`, `audit`,
 `backtest`, a REST bars request) reads each instrument from its default (#821). A
 US equity's default is the first of `composite`, `alpaca` and `stooq` that Trader
-has the series for: SPY d1 reads the composed series (Stooq before the cutover,
-Alpaca after), and the other supported US funds (QQQ and the rest, #875) read
-`alpaca`, which finds nothing until the fund is downloaded and built. Stooq history of
-QQQ already on disk is read with `--source stooq` (REST `source=stooq`) until Alpaca's
-QQQ is downloaded and built; Alpaca's starts in 2016. There is no fallback between
-sources. Any other
+has the series for: SPY and the other supported US funds (#875, #878) read the composed
+series (Stooq before the cutover, Alpaca after), which finds nothing until the fund's
+composite is built. Until then name a source: `--source alpaca` (from 2016) or
+`--source stooq` (REST `source=`). There is no fallback between sources. Any other
 instrument, an FX pair, reads `oanda`. An equity's `--interval` defaults to `d1`.
 Instruments with different defaults (EURUSD and SPY, say) are an error that asks
 for `--source`. The corpus manifest marks the dataset each series resolves to as
@@ -288,7 +313,8 @@ checked, and downloaded again, and the candles are not there) is reported as a
 `known_hole` and is fine too. Any other missing bar, even one hour, is an
 `unexplained` gap. A Stooq or composite series is judged the same way on the US
 equity calendar: the sessions missing from Stooq's archived snapshot (SPY on
-2011-02-17, QQQ on 1999-11-16, and the composite SPY's copy of the first) are on the
+2011-02-17, QQQ on 1999-11-16, and the composite SPY's copy of the first; not the other
+composites' copies) are on the
 list, since Stooq is a historical source that is never downloaded again.
 `status` and `audit` describe what the files hold, so they count every bar, the weekly
 close included, unlike a backtest or a bars request (see [Regular session](#regular-session)).
@@ -339,7 +365,7 @@ trader data status --source alpaca --instrument SPY --from 2016-01-01 --to 2026-
 `--source stooq` reads the US fund daily trade bars built by `trader data build
 --source stooq` ([Stooq daily bars](stooq-daily.md)), and `--source alpaca` the fund
 daily trade bars built by `trader data build --source alpaca` ([Alpaca SIP daily
-bars](alpaca-daily.md)), and `--source composite` the SPY series composed from the two
+bars](alpaca-daily.md)), and `--source composite` the series composed from the two
 ([The composed SPY series](#the-composed-spy-series)). For each, `--instrument` is required,
 `--interval` defaults to `d1`, and the config file's instrument list and interval
 (which describe the OANDA data) are not used.

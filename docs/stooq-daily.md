@@ -9,7 +9,7 @@ read, and SPY can be backtested as a research-only run (#736, ADR-099): see
 Only SPY has a market in the engine.
 
 Stooq is the **historical** source. Current equity data comes from Alpaca, with Stooq
-supplying the sessions before a verified cutover: the `composite` source (ADR-100, #789;
+supplying the sessions before a verified cutover: the `composite` source (ADR-100, #789, #878;
 see the [UsersGuide](UsersGuide.md#the-composed-spy-series)) joins the published Stooq
 series, rebased, with Alpaca's SIP bars (#793) from 2022-07-05. While live Stooq downloads are unavailable (see below),
 the archived bundle `stooq/raw/d_us_txt.zip` is the input of the historical baseline.

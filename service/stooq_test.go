@@ -457,7 +457,7 @@ func TestBuildStooq_FractionalVolumesAreRoundedNotBad(t *testing.T) {
 }
 
 // A read that names no source and finds nothing says which source it read: a
-// root with only Stooq's QQQ reads Alpaca by default (#875), and naming stooq
+// root with only Stooq's QQQ reads the composite by default (#878), and naming stooq
 // reads the history that is there. There is no fallback.
 func TestReadBars_NoDataNamesTheSourceItResolvedTo(t *testing.T) {
 	storetest.Root(t)
@@ -472,7 +472,7 @@ func TestReadBars_NoDataNamesTheSourceItResolvedTo(t *testing.T) {
 	_, err = ReadBars(ctx, nil, req)
 
 	require.ErrorIs(t, err, ErrNoData)
-	assert.ErrorContains(t, err, "in source alpaca (the default source; none was named)")
+	assert.ErrorContains(t, err, "in source composite (the default source; none was named)")
 	req.Source = SourceAlpaca
 	_, err = ReadBars(ctx, nil, req)
 	require.ErrorIs(t, err, ErrNoData)

@@ -45,7 +45,8 @@ var (
 // time is in [From, To), in ascending order of opening time.
 type BarsRequest struct {
 	// Source names where the bars come from: "oanda" (the default when empty),
-	// "stooq" or "alpaca", which have d1 only, for SPY and the US funds of #875.
+	// "stooq", "alpaca" or "composite", which have d1 only, for SPY and the US funds
+	// of #875.
 	Source     string
 	Instrument string
 	// Interval is the lower-case token, h1 or d1.

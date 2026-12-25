@@ -17,8 +17,8 @@ import (
 	"github.com/rustyeddy/trader/service"
 )
 
-// maxDiscrepanciesShown bounds how many discrepancies before the cutover a build
-// lists; it counts them all.
+// maxDiscrepanciesShown bounds how many discrepancies a build lists, before the
+// cutover and recorded after it; it counts them all.
 const maxDiscrepanciesShown = 5
 
 // compositeSymbol checks the options `data build` and `data download` share for
@@ -111,20 +111,23 @@ func sayCompositeBuild(say func(string, ...any), symbol string, b service.Compos
 		c, v := b.Composition, b.Check
 		say("%scomposed: %s\n", name, compositionText(c))
 		say("%sinputs: %s bars %d before %s, %s bars %d from it\n", name, c.Before.Source, b.BeforeBars, c.Cutover, c.From.Source, b.FromBars)
-		say("%soverlap %s to %s, %d sessions; tolerance %s, level window %d sessions; first verified session %s\n",
-			name, v.OverlapFirst, v.OverlapLast, v.Sessions, v.Tolerance, v.Window, v.FirstVerified)
-		say("%sdiscrepancies before the cutover, which %s supplies: %d\n", name, c.Before.Source, v.BeforeCutover)
-		for i, d := range b.Discrepancies {
-			if i == maxDiscrepanciesShown {
-				say("%s  and %d more\n", name, len(b.Discrepancies)-maxDiscrepanciesShown)
-				break
-			}
-			say("%s  %s: %s return %s, %s return %s\n", name, d.Session, c.Before.Source, d.Before, c.From.Source, d.From)
+		tolerance := v.Tolerance
+		if v.ReturnTolerance != "" {
+			tolerance += " (daily returns " + v.ReturnTolerance + ")"
 		}
-		say("%sdiscrepancies after the cutover, on the reviewed list: %d\n", name, len(v.Reviewed))
-		for _, d := range v.Reviewed {
-			say("%s  %s: %s return %s, %s return %s, the reviewed difference %s: %s\n", name, d.Session, c.Before.Source, d.Before,
-				c.From.Source, d.From, d.Expected, d.Reason)
+		say("%soverlap %s to %s, %d sessions; tolerance %s, level window %d sessions; first verified session %s\n",
+			name, v.OverlapFirst, v.OverlapLast, v.Sessions, tolerance, v.Window, v.FirstVerified)
+		say("%sdiscrepancies before the cutover, which %s supplies: %d\n", name, c.Before.Source, v.BeforeCutover)
+		sayDiscrepancies(say, name, c, b.Discrepancies)
+		if v.Recorded == nil {
+			say("%sdiscrepancies after the cutover, on the reviewed list: %d\n", name, len(v.Reviewed))
+			for _, d := range v.Reviewed {
+				say("%s  %s: %s return %s, %s return %s, the reviewed difference %s: %s\n", name, d.Session, c.Before.Source, d.Before,
+					c.From.Source, d.From, d.Expected, d.Reason)
+			}
+		} else {
+			say("%sdiscrepancies after the cutover, recorded, which %s supplies: %d\n", name, c.From.Source, len(v.Recorded))
+			sayDiscrepancies(say, name, c, v.Recorded)
 		}
 		for _, g := range v.Gaps {
 			say("%smissing sessions kept as a gap: %d from %s (%s)\n", name, g.Sessions, g.First, g.Source)
@@ -140,6 +143,18 @@ func sayCompositeBuild(say func(string, ...any), symbol string, b service.Compos
 		say("%snothing published; the series on disk is unchanged\n", name)
 	case err != nil:
 		say("%sFAILED; the series on disk is unchanged unless a version is named above: %v\n", name, err)
+	}
+}
+
+// sayDiscrepancies lists the first maxDiscrepanciesShown of list, which is
+// largest first, and counts the rest.
+func sayDiscrepancies(say func(string, ...any), name string, c service.Composition, list []service.Discrepancy) {
+	for i, d := range list {
+		if i == maxDiscrepanciesShown {
+			say("%s  and %d more\n", name, len(list)-maxDiscrepanciesShown)
+			return
+		}
+		say("%s  %s: %s return %s, %s return %s\n", name, d.Session, c.Before.Source, d.Before, c.From.Source, d.From)
 	}
 }
 

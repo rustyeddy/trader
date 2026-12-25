@@ -680,9 +680,9 @@ func TestDefaultSource(t *testing.T) {
 		want        string
 	}{
 		{[]string{"SPY"}, "d1", SourceComposite},
-		{[]string{"QQQ"}, "d1", SourceAlpaca},
-		{[]string{"QQQ", "XLK", "TLT"}, "d1", SourceAlpaca},
-		{[]string{"SPY", "QQQ"}, "d1", ""},
+		{[]string{"QQQ"}, "d1", SourceComposite},
+		{[]string{"SPY", "QQQ", "XLK", "TLT"}, "d1", SourceComposite},
+		{[]string{"SPY", "EURUSD"}, "d1", ""},
 		{[]string{"DIA"}, "d1", SourceOANDA}, // no equity source has it
 		{[]string{"EURUSD"}, "h1", SourceOANDA},
 		{[]string{"EURUSD", "GBPUSD"}, "d1", SourceOANDA},
