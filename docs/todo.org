@@ -21,7 +21,7 @@
 
 * DONE 4. Point-in-time data freshness and validation performance
 - [X] [[https://github.com/rustyeddy/trader/issues/846][#846]] Nightly/file-revision-keyed raw validation. **Before merge/rollout, measure:** review issue & PR; per-month record keys include file digest (also qualified canonic file identity); raw/canonical changed or unknown fails/unknown not stale green. Audit, REST and manifest surface staleness. User root env token loader/service unit path; tests assume env? Check integration. Validate cache invalidation by mutate contents while preserving mtime (force rescan only if force all; digest stat maybe caveat). Background update conflicts? Inspect targeted files. concurrency race, atomic writer. Built: validation recorded per month and read by every interface; =trader data verify --sweep= runs after the nightly refresh. Upgrade: states read =unknown= until the first sweep.
-- [X] #846 acceptance gate: exact data store bound to production service; full audit. CI run. 2026-12-24 on =/srv/data=: full sweep verified 13,728 of 13,728 OANDA months, none failed; audit of 26 pairs, h1 and d1, 2005-01-01 to 2026-12-24, passed with no unexplained gaps (both at e2519d8); CI passed at 049a392, which =trader-serve= now runs. The first nightly refresh and sweep under systemd is still to be checked.
+- [X] #846 acceptance gate: exact data store bound to production service; full audit. CI run. 2026-12-24 on =/srv/data=: full sweep verified 13,728 of 13,728 OANDA months, none failed; audit of 26 pairs, h1 and d1, 2005-01-01 to 2026-12-24, passed with no unexplained gaps (both at e2519d8); CI passed at 049a392, which =trader-serve= now runs. The first nightly refresh and sweep under systemd passed on 2026-12-25 (below).
 
 * DONE 5. Document market data audit scope
 - [X] [[https://github.com/rustyeddy/trader/issues/857][#857]] Merge ADR-090 documentation correction; clarify provider/sessions/manifest.
@@ -29,19 +29,21 @@
 
 * TODO Trader checks
 - [X] (2026-12-24, 049a392: passed, CI passed) Clean merged-head `make check` including linter (Go 1.26.12 or later; current offline Go 1.25 cannot run golangci-lint v2.13 because it requires Go >=1.26). Verify CI separately. Historical tests: no live/account credentials.
-- [X] Installed/running trader instance upgraded to 049a392 and restarted with the owner's approval, 2026-12-24.
+- [X] Installed/running trader instance upgraded to 049a392 and restarted with the owner's approval, 2026-12-24; upgraded again to 3562d51 the same day.
+- [X] First nightly refresh and sweep under systemd, 2026-12-25 at 3562d51: 54 series current, 2 Stooq series skipped as historical, 13,728 of 13,728 OANDA months verified, none failed; the Strategies data check that follows it was ok.
 - [ ] Whole OANDA audit (DQ-3) confirmed 26 FX pairs, 165,615 D1, 3,619,683 H1, four known daily holes/six days, 276 hourly runs/733 instrument-hours, no unexplained gaps. Do not reinterpret as gap-free or validated consumer state.
 
 * TODO Integration gate — Strategies studies
 - [X] Strategies names =session=regular= on every read, refuses any other answer, records the session, and pins Trader e2519d8 ([[https://github.com/rustyeddy/strategies/pull/117][strategies PR #117]]).
-- [ ] Strategies does not yet record Trader's qualification, gap and excluded-bar details in its evidence/provenance. Preserve strict preflight. No silent defaults.
-- [ ] Demonstrated: #115 price-behavior on old pin writes rows for every returned bar, no gap qualification or gap-exposure columns. For a gap inside price window, mark observations affected by unavailable inputs or explicitly exclude them; do not pretend `complete=true` means no known holes. Update A2 only if needed after documenting discrepancy/changed basis.
+- [X] Strategies records Trader's qualification, gaps by kind and excluded bars in its evidence, or says they were not reported; strict preflight is unchanged ([[https://github.com/rustyeddy/strategies/pull/124][strategies PR #124]]). It reads bars through =barclient= ([[https://github.com/rustyeddy/strategies/pull/123][strategies PR #123]]).
+- [X] Shelved, owner decision 2026-12-25: marking price-behavior rows whose window spans a gap (strategies #120, part B). Missing bars are 0.02% of hourly and 0.004% of daily bars. If a study's result could depend on them, run it with and without the affected rows.
 - [ ] No vendor price swapping/replacement. Signal missingness and sessions as research covariates. Independent-source prices only corroborate.
 
 * TODO Acceptance rule
 Do not close an umbrella or mark data fully fit merely because child PRs merged or `make check` passed. Verify the exact integrated revision against each criterion, exercise real CLI/REST consumer behavior offline, and separately report: (a) observations present, (b) policy-excluded observations, (c) known missing observations, (d) suspect present bars, (e) unknown/unchecked intervals, (f) validation provenance & time, and (g) operational freshness. #846 to #850 are merged and #869 is done; a remote strategy is gap-aware only if it asks for gaps and notes them on its own indicators, so check that before calling one end-to-end gap-safe.
 
 * Changelog
+- 2026-12-25: the gap work is finished. Strategies records Trader's data state (strategies #120 and #122 are closed), its price-behavior gap columns are shelved, and the first nightly refresh and sweep passed. AGENTS.md now asks for one review round by default and fixes in proportion.
 - 2026-12-24: #863 is closed: refusing a read for a =mixed_series= mismatch that lies only after =as_of= is intended behavior. Left in this list: the Strategies evidence items and the check of the first nightly refresh and sweep under systemd.
 - 2026-12-24: #869 is closed (PR #870): a backtest now reports unexplained missing bars between its warm-up and its range, so strategies are told and the entry rule applies. A strict run completes with a warning (one accepted exception: a remote run whose gaps push a message over the 16 MiB limit fails, ADR-090 section 11). Left in this list: #863 and the Strategies evidence items.
 - 2026-12-24: #850 is closed (PR #868): a remote worker that asks is sent each known gap with the bar that closes it. Left in this list: #863, #869 (found in the review of #868) and the Strategies evidence items.
