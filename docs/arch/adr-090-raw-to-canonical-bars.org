@@ -466,7 +466,7 @@ cannot be judged prevents =qualified= and =complete=. The counts (=invalid_month
   wherever it lies, and months starting after =as_of= are ignored, raw cross-check
   included. So one =as_of= gives one state for every =to= after it, except when the load
   is refused or fails: months that are not one series are refused as =invalid= even if
-  only a later one differs (#863), and an I/O error reading any month's file fails the
+  only a later one differs (intended: owner decision, 2026-12-24, #863), and an I/O error reading any month's file fails the
   whole read, with no state (a malformed file is instead an unreadable month, ignored when
   later). Two limits: bad
   records (and a disagreement with the raw) count by whole month, so one later in the

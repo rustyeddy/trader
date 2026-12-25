@@ -332,8 +332,9 @@ The load comes before the state, so a month starting after `as_of` still counts 
 stops the load:
 
 - months that are not one series are refused (`422 mixed_series`, state `invalid`), even if
-  only a later month differs
-  ([#863](https://github.com/rustyeddy/trader/issues/863));
+  only a later month differs. This is intended
+  ([#863](https://github.com/rustyeddy/trader/issues/863)): the replay gets a refusal, not
+  misleading bars;
 - a file that cannot be read because of an I/O error fails the whole read
   (`500 internal`, no state). A malformed file is different: it is an unreadable month,
   and a later one is ignored.
