@@ -104,6 +104,13 @@ indicators            public streaming indicators (EMA, SMA, ATR, WilderATR, ADX
   each the newest version available, in separate sessions. Sonnet makes the fixes and
   Sol checks them. The owner can name others; if one is not available, ask, do not
   substitute.
+- **Keep fixes in proportion.** One review round by default; the implementer's fixes are
+  then checked, not reviewed from scratch. A finding blocks only if it would give wrong or
+  misleading results, lose data, weaken security or trading safety, or fail in a case that
+  occurs in our data or normal operation. Before building for a rare case, measure how
+  often it occurs and whether it changes a result. Otherwise record it as a known limit in
+  the pull request. If a second round still finds blockers, or a fix grows well past the
+  issue, stop and ask the owner.
 - After a merge, clean up without being asked: update local `main`, remove the issue's
   worktree, then delete its local branch (`git worktree remove`, `git branch -d`) and
   the remote branch if it is still there. Never force either: if git refuses, there is
