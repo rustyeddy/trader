@@ -425,3 +425,20 @@ func TestDataStatus_NoSourceReadsTheInstrumentsDefault(t *testing.T) {
 		assert.Equal(t, "d1", got.Interval, interval)
 	}
 }
+
+// With no --source, a fund with nothing in its default source says which source
+// that was (#875); a named source needs no such line.
+func TestDataStatus_NothingFoundNamesTheDefaultSource(t *testing.T) {
+	root := storetest.Root(t)
+	args := []string{"data", "status", "--config", writeConfig(t, ""), "--data-root", root,
+		"--instrument", "QQQ", "--from", "2024-03-01", "--to", "2024-04-01"}
+
+	out, _, err := runData(t, nil, args...)
+
+	assert.Error(t, err)
+	assert.Contains(t, out, "QQQ: nothing found in source alpaca, the default; name another with --source")
+	out, _, err = runData(t, nil, append(args, "--source", "alpaca")...)
+	assert.Error(t, err)
+	assert.Contains(t, out, "QQQ 2024-03: missing")
+	assert.NotContains(t, out, "nothing found")
+}

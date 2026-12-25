@@ -428,6 +428,7 @@ func TestBuildStooq_AnotherFundFromABundleEndToEnd(t *testing.T) {
 	assert.Equal(t, num.MustParsePrice("95.2"), page.Bars[1].Trade.Close)
 	require.NotNil(t, page.Data)
 	assert.Equal(t, "total-return", page.Data.Adjustment)
+	assert.Equal(t, "unverified", page.Data.AdjustmentEvidence, "TLT's adjustment was not measured")
 }
 
 // Fractional volumes, as Stooq's adjusted histories of some funds have, build
@@ -453,4 +454,33 @@ func TestBuildStooq_FractionalVolumesAreRoundedNotBad(t *testing.T) {
 	require.Len(t, page.Bars, 2)
 	assert.EqualValues(t, 100, page.Bars[0].Volume)
 	assert.EqualValues(t, 102, page.Bars[1].Volume)
+}
+
+// A read that names no source and finds nothing says which source it read: a
+// root with only Stooq's QQQ reads Alpaca by default (#875), and naming stooq
+// reads the history that is there. There is no fallback.
+func TestReadBars_NoDataNamesTheSourceItResolvedTo(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	require.NoError(t, store.Write(ctx, "stooq/raw/qqq.us.txt", []byte(stooqHeader+
+		"QQQ.US,D,20240327,000000,440.5,441,439,440.2,10,0\r\n")))
+	_, err := BuildStooq(ctx, nil, StooqBuildRequest{Instrument: "QQQ", Interval: "d1", Input: "stooq/raw/qqq.us.txt",
+		SnapshotAsOf: "2026-09-10"}, nil)
+	require.NoError(t, err)
+	req := BarsRequest{Instrument: "QQQ", Interval: "d1", From: utc(2024, 3, 1, 0), To: utc(2024, 4, 1, 0)}
+
+	_, err = ReadBars(ctx, nil, req)
+
+	require.ErrorIs(t, err, ErrNoData)
+	assert.ErrorContains(t, err, "in source alpaca (the default source; none was named)")
+	req.Source = SourceAlpaca
+	_, err = ReadBars(ctx, nil, req)
+	require.ErrorIs(t, err, ErrNoData)
+	assert.ErrorContains(t, err, "in source alpaca")
+	assert.NotContains(t, err.Error(), "none was named")
+	req.Source = SourceStooq
+	page, err := ReadBars(ctx, nil, req)
+	require.NoError(t, err)
+	assert.Len(t, page.Bars, 1)
+	assert.Equal(t, "observed", page.Data.AdjustmentEvidence)
 }

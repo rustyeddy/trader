@@ -61,8 +61,8 @@ var usFunds = []string{
 
 // profiles lists the supported series (ADR-095). Stooq's daily history is
 // dividend-adjusted, as observed by comparison with unadjusted-for-dividends
-// prices of SPY and QQQ (ADR-073, #728, #740); the other funds of usFunds are
-// recorded the same way but have not been measured (ADR-095, amendment of
+// prices of SPY and QQQ (ADR-073, #728, #740); the other funds of usFunds have
+// not been measured and are recorded as unverified (ADR-095, amendment of
 // #875). Alpaca's is requested from its consolidated (SIP) feed with
 // adjustment=split,dividend, which Alpaca documents as split and dividend
 // adjusted (ADR-098, #793).
@@ -78,7 +78,11 @@ func seriesProfiles() map[seriesID]seriesProfile {
 		{SourceComposite, "SPY", "d1"}: compositeTotalReturn,
 	}
 	for _, symbol := range usFunds {
-		m[seriesID{"stooq", symbol, "d1"}] = stooqTotalReturn
+		stooq := stooqUnverified
+		if symbol == "QQQ" { // compared, as SPY was
+			stooq = stooqTotalReturn
+		}
+		m[seriesID{"stooq", symbol, "d1"}] = stooq
 		m[seriesID{"alpaca", symbol, "d1"}] = alpacaSIPTotalReturn
 	}
 	return m
@@ -87,6 +91,8 @@ func seriesProfiles() map[seriesID]seriesProfile {
 var (
 	stooqTotalReturn = seriesProfile{currency: "USD", adjustment: canonical.AdjustmentTotalReturn,
 		evidence: canonical.EvidenceObserved, policy: canonical.PolicyUSEquityCloseV2}
+	stooqUnverified = seriesProfile{currency: "USD", adjustment: canonical.AdjustmentTotalReturn,
+		evidence: canonical.EvidenceUnverified, policy: canonical.PolicyUSEquityCloseV2}
 	// Alpaca's SIP feed has an overnight session since 2026-12-06, so its bar is
 	// taken as final at 04:15 New York the next day (canonical.PolicyUSEquityOvernightV1).
 	alpacaSIPTotalReturn = seriesProfile{currency: "USD", adjustment: canonical.AdjustmentTotalReturn,

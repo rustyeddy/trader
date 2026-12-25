@@ -172,7 +172,7 @@ by the build, never inferred by a reader.
 | =currency=             | quote currency, =USD=                                          |
 | =volume_unit=          | =shares=                                                       |
 | =adjustment=           | =total-return=, =split=, =unadjusted= or =unknown=             |
-| =adjustment_evidence=  | =observed= (inferred by comparing data) or =documented=        |
+| =adjustment_evidence=  | =observed= (inferred by comparing data), =documented= or =unverified= |
 | =snapshot_fingerprint= | sha256 of the series' whole-history input bytes (below)        |
 | =snapshot_as_of=       | date those bytes were obtained, declared by the operator       |
 | =calendar=             | version of the date table used (section 4)                     |
@@ -370,11 +370,13 @@ SPY, these have the =stooq= d1 series, with the profile of SPY's (and, under
 ADR-098, the =alpaca= one). No =composite= series and no backtest market is
 added. Known limits:
 
-- *The adjustment is not measured for the new funds.* Their files record
-  =adjustment=total-return=, =adjustment_evidence=observed=, but the comparison
-  behind "observed" was made on SPY and QQQ only. There is no evidence value for
-  "assumed from the source's other symbols", and adding one is a file format
-  change that this did not make.
+- *The adjustment is not measured for the fourteen funds other than QQQ.* Their
+  Stooq files record =adjustment=total-return=,
+  =adjustment_evidence=unverified=, a value added for this (#877 review): the
+  adjustment is assumed from the source's other symbols and has not been checked
+  for them. SPY and QQQ keep =observed=; Alpaca's stay =documented=. Existing
+  files are unchanged. A binary from before this change cannot read an
+  =unverified= file.
 - On SPY, Stooq applies no dividend after March 2025 (#796, ADR-100). The other
   funds probably have the same fault and have not been measured. It matters most
   for the bond funds, whose return is mostly income.

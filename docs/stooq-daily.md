@@ -62,10 +62,10 @@ and counted over 2005-02-01 (QQQ: 1999-03-01) to 2026-09-10:
   unchanged.
 - **2011-02-17** has no row for any of these funds but QQQ, as for SPY. It is not on
   the known-holes list for them, so a strict read that covers it fails.
-- **The dividend adjustment has not been measured** for any fund but SPY and QQQ,
-  although the files say `adjustment_evidence` `observed`. On SPY, Stooq applies no
-  dividend after March 2025 (#796, ADR-100); the others probably have the same fault.
-  It matters most for TLT and SHY, whose return is mostly income.
+- **The dividend adjustment has not been measured** for any fund but SPY and QQQ, so
+  their files say `adjustment_evidence` `unverified` (SPY and QQQ: `observed`). On SPY,
+  Stooq applies no dividend after March 2025 (#796, ADR-100); the others probably have
+  the same fault. It matters most for TLT and SHY, whose return is mostly income.
 
 ## Refresh
 

@@ -189,6 +189,9 @@ func (a *app) runStatus(cmd *cobra.Command, f statusFlags) error {
 			say("%s: gap %s\n", r.Instrument, service.Gap{Kind: service.GapKind(g.Kind), Start: g.Start, End: g.End, Bars: g.Bars})
 		}
 		say("%s: %s\n", r.Instrument, coverageText(r, "2006-01-02T15:04Z"))
+		if f.source == "" && r.FirstBar == nil { // the reader did not choose it
+			say("%s: nothing found in source %s, the default; name another with --source\n", r.Instrument, opts.source)
+		}
 		if r.LoadError != "" {
 			say("%s: not loadable\n", r.Instrument)
 			continue

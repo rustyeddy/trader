@@ -261,7 +261,10 @@ A read-only check of the canonical bars a range would load, with the same option
 US equity's default is the first of `composite`, `alpaca` and `stooq` that Trader
 has the series for: SPY d1 reads the composed series (Stooq before the cutover,
 Alpaca after), and the other supported US funds (QQQ and the rest, #875) read
-`alpaca`, which finds nothing until the fund is downloaded. Any other
+`alpaca`, which finds nothing until the fund is downloaded and built. Stooq history of
+QQQ already on disk is read with `--source stooq` (REST `source=stooq`) until Alpaca's
+QQQ is downloaded and built; Alpaca's starts in 2016. There is no fallback between
+sources. Any other
 instrument, an FX pair, reads `oanda`. An equity's `--interval` defaults to `d1`.
 Instruments with different defaults (EURUSD and SPY, say) are an error that asks
 for `--source`. The corpus manifest marks the dataset each series resolves to as
