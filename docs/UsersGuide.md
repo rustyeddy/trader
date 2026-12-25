@@ -1427,7 +1427,8 @@ missing). Three files are enough to read a run:
   nothing explains is listed whole and once, wherever the range starts in or after it
   (a known hole between them splits them into several runs, and in FX data so does a
   weekend; missing equity sessions on both sides of a weekend are one run), and the run
-  completes even without `--allow-missing`. Missing bars at the start of a range with no warm-up
+  completes even without `--allow-missing` (one exception: a remote run that asked for
+  gaps fails if they push a message over the 16 MiB limit, ADR-090 section 11). Missing bars at the start of a range with no warm-up
   bar before them, or after its last bar, are not judged. A year-end closure and a weekend are
   never warnings. A known hole is not counted as a missing bar after the last one, so
   a strict read of a range that ends on one is complete. Each is also logged as a
