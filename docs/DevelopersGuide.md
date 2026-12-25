@@ -283,7 +283,9 @@ account and broker (`replay.go`, `backtest.go`):
   records `trader.RunSettingsFor` of the source it resolved (read from a broker and
   account built as the run builds its own; `trader.RunSettings()` is an FX run's), with
   that source as `settings.source`, and `trader.RunEvidence` of a research-only run
-  (ADR-099), in `run.json`,
+  (ADR-099), in `run.json`, with `trader_version`, which comes from the caller
+  (`BacktestRequest.Version`, `unknown` when empty; `cmd/trader` passes `version()`,
+  and `service` reads no build information),
   then `LoadSeries` (the market-data service's policy for missing, bad and stale
   months), then `RunSeriesWith`, then finalizes `run.json`; `trader backtest` only
   parses flags and prints. `RunOptions.Remote` swaps the built-in strategy

@@ -108,6 +108,7 @@ func (a *app) runBacktest(cmd *cobra.Command, f backtestFlags) error {
 		Source: opts.source, Instruments: opts.symbols, Interval: opts.interval, From: opts.from, To: opts.to,
 		AllowBad: f.allowBad, AllowMissing: f.allowMissing, ResearchOnly: f.researchOnly,
 		AsRecorded:  f.asRecorded,
+		Version:     version(),
 		ResultsRoot: orDefault(resolveRoot(f.resultsRoot, a.getenv(envResultsRoot), opts.resultsRoot), service.DefaultResultsRoot),
 	})
 	if err != nil {

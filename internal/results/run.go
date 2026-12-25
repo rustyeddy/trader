@@ -46,9 +46,13 @@ const (
 // are events.jsonl, the engine's own record, and the account's equity over time is
 // account.jsonl. A reader needs only these files.
 type Record struct {
-	RunID    id.RunID `json:"run_id"`
-	Kind     string   `json:"kind"`
-	Strategy struct {
+	RunID id.RunID `json:"run_id"`
+	Kind  string   `json:"kind"`
+	// TraderVersion is the version of the Trader that made the run, as `trader
+	// version` prints it, there from Start; absent in records written before the
+	// field existed.
+	TraderVersion string `json:"trader_version,omitempty"`
+	Strategy      struct {
 		Name      string `json:"name"`
 		Transport string `json:"transport"`
 		Addr      string `json:"addr,omitempty"` // the worker's address, for a tcp strategy

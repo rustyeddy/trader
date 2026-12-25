@@ -88,6 +88,35 @@ func TestRun_KeepsTheSettingsHoweverItEnds(t *testing.T) {
 	}
 }
 
+// The Trader version given to Start is in run.json from the start and after
+// Finish; a record without one is written without the key.
+func TestRun_KeepsTheTraderVersion(t *testing.T) {
+	rec := newRecord(t)
+	rec.TraderVersion = "v1.2.3"
+	run, err := Start(t.TempDir(), rec)
+	require.NoError(t, err)
+	assert.Equal(t, "v1.2.3", readRecord(t, run.Dir())["trader_version"])
+	require.NoError(t, run.Finish(nil, nil))
+	assert.Equal(t, "v1.2.3", readRecord(t, run.Dir())["trader_version"])
+
+	run, err = Start(t.TempDir(), newRecord(t))
+	require.NoError(t, err)
+	assert.NotContains(t, readRecord(t, run.Dir()), "trader_version")
+	require.NoError(t, run.Finish(nil, nil))
+	assert.NotContains(t, readRecord(t, run.Dir()), "trader_version")
+}
+
+func TestRecord_ReadsARunJSONFromBeforeTheTraderVersion(t *testing.T) {
+	old := `{"run_id": "` + newRecord(t).RunID.String() + `", "kind": "backtest", "status": "completed"}`
+
+	var rec Record
+	require.NoError(t, json.Unmarshal([]byte(old), &rec))
+
+	assert.Equal(t, "backtest", rec.Kind)
+	assert.Equal(t, Completed, rec.Status)
+	assert.Empty(t, rec.TraderVersion)
+}
+
 func TestStart_Refuses(t *testing.T) {
 	t.Run("no root", func(t *testing.T) {
 		_, err := Start("", newRecord(t))
