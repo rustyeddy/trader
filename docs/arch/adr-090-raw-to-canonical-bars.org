@@ -840,6 +840,15 @@ a worker asked can change what it trades, so run.json records it (=strategy.gaps
 absent otherwise; the owner's decision, 2026-12-24). The field's name, the option
 and these choices are the implementation's.
 
+*An accepted exception to #869's "no run that completes today fails"* (the owner's decision,
+2026-12-24, on the review of #870). A group's bars, events and gaps are one message, capped
+at 16 MiB (=strategy/frame.go=). For a worker that asked for gaps, a closing message already
+nearly at the cap can exceed it once a gap across the warm-up boundary is added. The run then
+fails with the existing error (=sending bars: message of N bytes exceeds 16777216=), before
+anything of that message is sent. No gap is dropped or sent early, and the protocol and the
+cap are unchanged. The review also reproduced it with a message that was not near the cap: an
+artificial boundary of about 4,000 years, whose weekly gap runs alone exceed it.
+
 *Formats and the wire.* All changes are additive and optional: =result.missing= in
 run.json (the same object, since run.json's result is the summary), omitted when no series
 lists a gap; with =rule= and =entries_cancelled= (#849) inside it. No reader in the

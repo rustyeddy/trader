@@ -824,7 +824,10 @@ with the run record below). A strategy client is told of the same gaps at the
 same bars if its run request asks with `"gaps": true` (`strategy.WithGaps` in the Go SDK;
 the protocol is in the documentation of package `strategy`), and of its cancelled entries,
 as of any cancelled order, whether it asks or not. `run.json` records that it asked, as
-`strategy.gaps`. The scanner and the ATR study are not
+`strategy.gaps`. A group's bars, events and gaps are one message, at most 16 MiB: if the
+gaps take one over, the run fails with `sending bars: message of N bytes exceeds 16777216`
+rather than drop any. This takes a message already nearly that large (long order refs
+echoed in events, say) or a gap list of an extraordinary span. The scanner and the ATR study are not
 told of gaps and place no orders.
 
 *Reading what a run did not observe.* A run whose series list any gap, one in the
