@@ -47,6 +47,7 @@ func strategyRuns(log *slog.Logger, resultsRoot string) strategy.RunHandler {
 			Remote: s.Client, RemoteAddr: s.Remote, RemoteGaps: req.Gaps,
 			ResultsRoot: resultsRoot,
 			OnStart:     s.Accept,
+			Version:     version(),
 		})
 		if run == nil { // no run was made: a refusal, which has no RunID
 			log.Warn("strategy run refused", "client", s.Remote, "error", err)

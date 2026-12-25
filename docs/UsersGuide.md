@@ -1406,7 +1406,10 @@ name under the results root (`--results-root`, then `TRADER_RESULTS_ROOT`, then
 `results.root`, then `/srv/trading/backtest/results`; the root is created if it is
 missing). Three files are enough to read a run:
 
-- `run.json`: the RunID, kind (`backtest`), strategy, source, interval, instruments,
+- `run.json`: the RunID, kind (`backtest`), `trader_version` (the Trader that made the
+  run, as `trader version` prints it, there from the start; `devel` for a build without
+  a version, `unknown` when the program that asked for the run did not give one, and
+  absent in runs made before it was recorded), strategy, source, interval, instruments,
   range, [`session`](#regular-session), [`settings`](#run-settings), wall-clock `started_at` and `ended_at`, `status` (`running` while it runs,
   then `completed`, `failed` or `cancelled`), `error` and, for a completed run, the
   engine's `result` (orders, trades, balance, equity, open positions, and the

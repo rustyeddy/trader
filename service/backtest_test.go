@@ -540,6 +540,52 @@ func TestRunBacktest_ACancelledRunIsJournaledAsCancelled(t *testing.T) {
 	assertSettings(t, run)
 }
 
+// run.json names the caller's version however the run ends, and "unknown" when
+// the caller does not say.
+func TestRunBacktest_RecordsTheCallersVersion(t *testing.T) {
+	storetest.Root(t)
+	month(t, "EURUSD", time.January, 110000, wave...)
+	buildCanonical(t, janToMar("EURUSD"))
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	for name, tc := range map[string]struct {
+		ctx           context.Context
+		to            time.Time
+		version, want string
+		status        string
+	}{
+		"completed":  {context.Background(), utc(2024, 2, 1, 0), "v1.2.3", "v1.2.3", results.Completed},
+		"failed":     {context.Background(), utc(2024, 3, 1, 0), "v1.2.3", "v1.2.3", results.Failed}, // February is missing
+		"cancelled":  {cancelled, utc(2024, 2, 1, 0), "v1.2.3", "v1.2.3", results.Cancelled},
+		"no version": {context.Background(), utc(2024, 2, 1, 0), "", "unknown", results.Completed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := backtestReq(t, "EURUSD")
+			req.To, req.Version = tc.to, tc.version
+
+			_, err := RunBacktest(tc.ctx, nil, req)
+
+			assert.Equal(t, tc.status == results.Completed, err == nil, "%v", err)
+			run := readRunDir(t, onlyRun(t, req.ResultsRoot))
+			assert.Equal(t, tc.status, run.rec["status"])
+			assert.Equal(t, tc.want, run.rec["trader_version"])
+		})
+	}
+
+	t.Run("a strategy client's run", func(t *testing.T) {
+		req := backtestReq(t, "EURUSD")
+		req.Version = "v1.2.3"
+		onBars, warm := emaxClient(t, 0)
+
+		got := runForClient(t, req, onBars, warm)
+
+		require.NoError(t, got.runErr)
+		require.NoError(t, got.clientErr)
+		assert.Equal(t, "v1.2.3", readRunDir(t, got.run.Dir).rec["trader_version"])
+	})
+}
+
 func TestRunBacktest_NothingRunsWithoutSomewhereToRecordIt(t *testing.T) {
 	storetest.Root(t)
 	month(t, "EURUSD", time.January, 110000, wave...)

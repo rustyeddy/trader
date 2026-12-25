@@ -90,6 +90,8 @@ func TestBacktest_JournalsTheRunAndSaysWhere(t *testing.T) {
 	assert.FileExists(t, filepath.Join(results, dirs[0], "run.json"))
 	assert.FileExists(t, filepath.Join(results, dirs[0], "events.jsonl"))
 	assert.FileExists(t, filepath.Join(results, dirs[0], "account.jsonl"))
+	rec, _ := runRecord(t, results, dirs[0])
+	assert.Equal(t, version(), rec["trader_version"])
 }
 
 // TestBacktest_ResultsRootIsFlagThenEnvironmentThenFile checks the order the

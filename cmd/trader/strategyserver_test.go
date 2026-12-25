@@ -118,6 +118,7 @@ func TestServe_AStrategyClientTradesLikeTheBuiltInStrategyAndTheServerStaysUpFor
 	for _, name := range dirs {
 		rec, events := runRecord(t, results, name)
 		assert.Equal(t, "completed", rec["status"])
+		assert.Equal(t, version(), rec["trader_version"])
 		assert.Equal(t, map[string]any{"name": "remote", "transport": "tcp"}, withoutAddr(rec["strategy"]))
 		assert.Equal(t, normalized(builtinRec), normalized(rec), "the same orders, trades and money as the built-in strategy")
 		assert.Equal(t, builtinEvents, events, "the same journal, to the price")

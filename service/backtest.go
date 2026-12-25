@@ -72,6 +72,10 @@ type BacktestRequest struct {
 	// unless the transport was told otherwise). It is required: every run is
 	// journaled, so there is no way to run without one.
 	ResultsRoot string
+
+	// Version is the version of the calling program, recorded in run.json as
+	// trader_version from the start of the run. Empty is recorded as "unknown".
+	Version string
 }
 
 // BacktestRun is a backtest: the engine's summary and where the run's results are.
@@ -392,7 +396,10 @@ func RunBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest) (*B
 	rec := results.Record{
 		RunID: runID, Kind: "backtest", Source: source, Interval: req.Interval,
 		Instruments: req.Instruments, From: req.From.UTC(), To: req.To.UTC(), StartedAt: clock.Clock(),
-		Settings: settings,
+		Settings: settings, TraderVersion: req.Version,
+	}
+	if rec.TraderVersion == "" { // absent would read as a record from before the field
+		rec.TraderVersion = "unknown"
 	}
 	if evidence != nil { // a nil *Evidence in the interface would be written as null
 		rec.Evidence = evidence
