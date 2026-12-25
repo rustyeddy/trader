@@ -54,16 +54,12 @@ and counted over 2005-02-01 (QQQ: 1999-03-01) to 2026-09-10:
 | Fund | Good bars | Bad records | Missing sessions |
 |---|---|---|---|
 | QQQ | 6,918 | 0 | 1999-11-16 (known hole) |
-| TLT, GLD, XLB, XLE, XLK, XLU, XLY | 5,418 each | 0 | 2011-02-17 |
-| IWM | 993 | 4,425 | none after 2022-09-26, the first good bar |
-| EFA | 1,067 | 4,351 | none after 2022-06-09 |
-| SHY | 967 | 4,451 | none after 2022-11-01 |
-| XLF, XLI, XLP, XLV | 998 each | 4,420 each | none after 2022-09-19 |
+| IWM, EFA, TLT, SHY, GLD, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY | 5,418 each | 0 | 2011-02-17 |
 
-- **Seven funds are not complete data from Stooq** (IWM, EFA, SHY, XLF, XLI, XLP,
-  XLV): their earlier volumes are fractional, which is a bad record (ADR-095). The
-  build publishes, then fails; strict reads refuse the bad months, and a refresh
-  publishes nothing.
+- **Fractional volumes are rounded** to whole shares, half to even (owner decision,
+  2026-12-25). IWM, EFA, SHY, XLF, XLI, XLP and XLV have them before the second half
+  of 2022. The largest relative change in these funds is 3.3e-6; the archived input is
+  unchanged.
 - **2011-02-17** has no row for any of these funds but QQQ, as for SPY. It is not on
   the known-holes list for them, so a strict read that covers it fails.
 - **The dividend adjustment has not been measured** for any fund but SPY and QQQ,
@@ -192,7 +188,7 @@ For the bundle inventoried on 2026-11-24 (ZIP sha256 `962aec12...a52c`):
 Running the command again leaves every month `unchanged`.
 
 - **Bad rows** (a weekend or listed closure, an impossible or unrepresentable price, a
-  fractional volume, a duplicate, a row out of order) are kept in their month's file as
+  negative or out-of-range volume, a duplicate, a row out of order) are kept in their month's file as
   bad records, the command fails after publishing, and strict reads refuse those months.
 - **A file that cannot be read** (wrong format, ticker or period, a malformed date or
   number) and **a date outside the calendar** (1999 to 2028, `us-equity-calendar-v3`) fail the build with nothing

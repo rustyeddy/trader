@@ -41,7 +41,7 @@
 
 * TODO Daily bars for more US funds ([[https://github.com/rustyeddy/trader/issues/875][#875]])
 - [X] QQQ, IWM, EFA, TLT, SHY, GLD and the nine sector funds are supported from =stooq= and =alpaca=.
-- [ ] IWM, EFA, SHY, XLF, XLI, XLP and XLV do not build cleanly from the Stooq bundle: fractional volumes before late 2022 (ADR-095 section 2). Needs an owner decision.
+- [X] All fifteen build from the Stooq bundle: fractional volumes are rounded to whole shares, half to even (owner decision 2026-12-25, ADR-095 section 2).
 - [ ] Measure the Stooq dividend adjustment of the new funds; download their Alpaca history and check it.
 - [ ] Review 2011-02-17 for the funds that lack it before any known-hole entry.
 

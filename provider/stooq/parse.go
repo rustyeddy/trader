@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,8 +45,9 @@ const (
 // included.
 //
 // Each row becomes a marketdata.SourceRow of the trade series, complete, with Time
-// at midnight UTC of its date. A row whose price or volume cannot be held exactly
-// is passed on as Unrepresentable, and order, duplicates and the shape of a bar
+// at midnight UTC of its date. A fractional volume is rounded to the nearest whole
+// share, half to even. A row whose price cannot be held exactly, or whose volume
+// is out of range or a negative fraction, is passed on as Unrepresentable, and order, duplicates and the shape of a bar
 // are left to the market-data service. Anything that cannot be read at all fails
 // the whole file.
 func Parse(symbol string, data []byte) ([]marketdata.SourcePartition, error) {
@@ -157,11 +159,11 @@ func parseValues(layout, day string, values []string) (marketdata.SourceRow, err
 		}
 		prices[k] = p
 	}
-	volume, whole, err := parseVolume(values[4])
+	volume, ok, err := parseVolume(values[4])
 	if err != nil {
 		return none, err
 	}
-	if row.Unrepresentable || !whole {
+	if row.Unrepresentable || !ok {
 		row.Unrepresentable = true
 		return row, nil
 	}
@@ -170,20 +172,35 @@ func parseValues(layout, day string, values []string) (marketdata.SourceRow, err
 	return row, nil
 }
 
-// parseVolume reads a count of shares: a decimal number. whole is false when it is
-// one that an int64 count cannot hold exactly, a fraction or a value out of range.
-func parseVolume(s string) (volume int64, whole bool, err error) {
-	digits, frac, point := strings.Cut(strings.TrimPrefix(s, "-"), ".")
+// parseVolume reads a count of shares, a decimal number, rounded exactly to the
+// nearest whole share, half to even: Stooq's adjusted volumes can be fractional
+// (ADR-095, owner decision 2026-12-25). ok is false when the value cannot be
+// held: one beyond an int64 count, also after rounding, or a negative fraction. A
+// negative whole number is passed on for the bar's own validation to refuse.
+func parseVolume(s string) (volume int64, ok bool, err error) {
+	unsigned, negative := strings.CutPrefix(s, "-")
+	digits, frac, point := strings.Cut(unsigned, ".")
 	if digits == "" || point && frac == "" || strings.Trim(digits+frac, "0123456789") != "" {
 		return 0, false, fmt.Errorf("%w: volume %q is not a number", ErrMalformedData, s)
 	}
-	if strings.Trim(frac, "0") != "" {
-		return 0, false, nil
+	frac = strings.TrimRight(frac, "0")
+	if negative {
+		if frac != "" {
+			return 0, false, nil
+		}
+		digits = "-" + digits
 	}
-	text, _, _ := strings.Cut(s, ".")
-	v, perr := strconv.ParseInt(text, 10, 64)
+	v, perr := strconv.ParseInt(digits, 10, 64)
 	if perr != nil {
 		return 0, false, nil // only a range error is left
+	}
+	// Without trailing zeros, fractions compare as their digits do: "5" is one
+	// half.
+	if frac > "5" || frac == "5" && v%2 != 0 {
+		if v == math.MaxInt64 {
+			return 0, false, nil
+		}
+		v++
 	}
 	return v, true, nil
 }

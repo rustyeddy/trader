@@ -429,3 +429,28 @@ func TestBuildStooq_AnotherFundFromABundleEndToEnd(t *testing.T) {
 	require.NotNil(t, page.Data)
 	assert.Equal(t, "total-return", page.Data.Adjustment)
 }
+
+// Fractional volumes, as Stooq's adjusted histories of some funds have, build
+// with no bad record (ADR-095, owner decision 2026-12-25).
+func TestBuildStooq_FractionalVolumesAreRoundedNotBad(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	require.NoError(t, store.Write(ctx, "stooq/raw/iwm.us.txt", []byte(stooqHeader+
+		"IWM.US,D,20240327,000000,200,201,199,200.5,100.5,0\r\n"+
+		"IWM.US,D,20240328,000000,200,201,199,200.5,101.5,0\r\n")))
+	var months []PartitionResult
+
+	_, err := BuildStooq(ctx, nil, StooqBuildRequest{Instrument: "IWM", Interval: "d1", Input: "stooq/raw/iwm.us.txt",
+		SnapshotAsOf: "2026-09-10"}, func(r PartitionResult) { months = append(months, r) })
+
+	require.NoError(t, err)
+	require.Len(t, months, 1)
+	assert.Equal(t, 2, months[0].Good)
+	assert.Zero(t, months[0].Bad)
+	page, err := ReadBars(ctx, nil, BarsRequest{Source: "stooq", Instrument: "IWM", Interval: "d1",
+		From: utc(2024, 3, 1, 0), To: utc(2024, 4, 1, 0)})
+	require.NoError(t, err)
+	require.Len(t, page.Bars, 2)
+	assert.EqualValues(t, 100, page.Bars[0].Volume)
+	assert.EqualValues(t, 102, page.Bars[1].Volume)
+}

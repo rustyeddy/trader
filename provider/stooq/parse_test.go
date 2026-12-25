@@ -86,7 +86,8 @@ func TestParse_PassesUnrepresentableValuesOnWithoutPrices(t *testing.T) {
 		"nine decimals":     "SPY.US,D,20240301,000000,10.123456789,11,9,10,100,0",
 		"price too large":   "SPY.US,D,20240301,000000,10,99999999999999,9,10,100,0",
 		"negative price":    "SPY.US,D,20240301,000000,10,11,-9,10,100,0",
-		"fractional volume": "SPY.US,D,20240301,000000,10,11,9,10,100.5,0",
+		"negative fraction": "SPY.US,D,20240301,000000,10,11,9,10,-0.4,0",
+		"rounds past int64": "SPY.US,D,20240301,000000,10,11,9,10,9223372036854775807.5,0",
 		"volume too large":  "SPY.US,D,20240301,000000,10,11,9,10,99999999999999999999,0",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -146,4 +147,44 @@ func TestParse_RejectsWhatItCannotRead(t *testing.T) {
 	}
 	_, err := Parse("", []byte(head+line("20240301")))
 	assert.ErrorIs(t, err, ErrUnsupportedSeries)
+}
+
+// A fractional volume is rounded to the nearest whole share, half to even
+// (ADR-095, owner decision 2026-12-25), in both formats.
+func TestParse_RoundsAFractionalVolumeHalfToEven(t *testing.T) {
+	for volume, want := range map[string]int64{
+		"27937545.35362":           27937545,
+		"648346.94301238":          648347,
+		"100.5":                    100,
+		"101.5":                    102,
+		"100.50000000000000000001": 101,
+		"101.49999999999999999999": 101,
+		"0.4":                      0,
+		"100":                      100,
+		"100.000":                  100,
+		"9223372036854775806.5":    9223372036854775806,
+		"9223372036854775807.4":    9223372036854775807,
+	} {
+		for format, data := range map[string]string{
+			"bundle":   head + "SPY.US,D,20240301,000000,10,11,9,10," + volume + ",0\r\n",
+			"download": downloadHead + "2024-03-01,10,11,9,10," + volume + "\r\n",
+		} {
+			got, err := Parse("SPY", []byte(data))
+
+			require.NoError(t, err, "%s %s", format, volume)
+			r := got[0].Rows[0]
+			assert.False(t, r.Unrepresentable, "%s %s", format, volume)
+			assert.Equal(t, want, r.Bar.Volume, "%s %s", format, volume)
+			assert.False(t, r.Bar.Trade.IsZero(), "%s %s", format, volume)
+		}
+	}
+}
+
+func TestParse_RefusesAVolumeThatIsNotANumber(t *testing.T) {
+	for _, volume := range []string{"", "-", ".5", "100.", "1.2.3", "1e3", "+1", "--1"} {
+		got, err := Parse("SPY", []byte(head+"SPY.US,D,20240301,000000,10,11,9,10,"+volume+",0\n"))
+
+		assert.ErrorIs(t, err, ErrMalformedData, volume)
+		assert.Nil(t, got, volume)
+	}
 }
