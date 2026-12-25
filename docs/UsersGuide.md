@@ -809,7 +809,9 @@ as the run request's `source` (package `strategy`), and accepts a research-only 
 `"research_only": true`, as `--research-only` does.
 Bars are loaded as `trader data status` describes, with the same options and the same
 `--allow-bad` and `--allow-missing`; by default a stale, missing or bad month, or an
-unexplained gap inside the series, fails the run, and nothing is replayed unless every instrument loaded. Every bar available
+unexplained gap inside the series, fails the run, and nothing is replayed unless every instrument loaded.
+(Bars missing across the start of the range, after the last bar of the month before, only warn; see the
+run record below.) Every bar available
 at the same instant reaches the strategy together; an instrument with no bar at that
 instant is absent, never carried forward. When a series has known holes or allowed
 unexplained gaps between its bars, EMAX is told of each one with the first bar after it,
@@ -822,7 +824,10 @@ with the run record below). A strategy client is told of the same gaps at the
 same bars if its run request asks with `"gaps": true` (`strategy.WithGaps` in the Go SDK;
 the protocol is in the documentation of package `strategy`), and of its cancelled entries,
 as of any cancelled order, whether it asks or not. `run.json` records that it asked, as
-`strategy.gaps`. The scanner and the ATR study are not
+`strategy.gaps`. A group's bars, events and gaps are one message, at most 16 MiB: if the
+gaps take one over, the run fails with `sending bars: message of N bytes exceeds 16777216`
+rather than drop any. This takes a message already nearly that large (long order refs
+echoed in events, say) or a gap list of an extraordinary span. The scanner and the ATR study are not
 told of gaps and place no orders.
 
 *Reading what a run did not observe.* A run whose series list any gap, one in the
@@ -1417,11 +1422,17 @@ missing). Three files are enough to read a run:
   of the range is one warning from where it began (from the start of the range when
   the warm-up has no bar the run uses). A run that allows missing data
   (`--allow-missing`) also lists the gaps nothing explains, with `kind`
-  `unexplained`; the warm-up always allows them. A year-end closure and a weekend are
+  `unexplained`; the warm-up always allows them. So does the start of the range: of
+  the bars missing between the warm-up's last bar and the range's first, each run that
+  nothing explains is listed whole and once, wherever the range starts in or after it
+  (a known hole between them splits them into several runs, and in FX data so does a
+  weekend; missing equity sessions on both sides of a weekend are one run), and the run
+  completes even without `--allow-missing`. Missing bars at the start of a range with no warm-up
+  bar before them, or after its last bar, are not judged. A year-end closure and a weekend are
   never warnings. A known hole is not counted as a missing bar after the last one, so
   a strict read of a range that ends on one is complete. Each is also logged as a
-  warning on stderr. An unexplained gap still fails the run unless missing data is
-  allowed. A gap does not stop the run: the replay goes from the bar before it to the
+  warning on stderr. An unexplained gap between two bars of the range still fails the
+  run unless missing data is allowed. A gap does not stop the run: the replay goes from the bar before it to the
   bar after it. But an entry order (market, limit or stop) decided before the gap's end
   is cancelled in the frame of the first bar after the gap, with a reason that names the
   gap, and the strategy is told by an ordinary cancelled event (rule

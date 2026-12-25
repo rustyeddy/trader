@@ -1105,3 +1105,115 @@ func TestLoad_ASeriesGapAtAnEndOfTheRangeIsCutAtTheRequestAndCountsTheBarsThatOp
 		assert.NoError(t, got.Series.Validate())
 	})
 }
+
+// UnexplainedBetween judges two observed bars of different loads as Load judges two
+// bars of one, and returns only what nothing explains.
+func TestUnexplainedBetween(t *testing.T) {
+	at := func(y int, m time.Month, d, h int) time.Time { return utc(y, m, d, h) }
+	open := func(y int, m time.Month, d int) time.Time { return utc(y, m, d, 14).Add(30 * time.Minute) }
+	gap := func(s, e time.Time, n int) Gap { return Gap{Kind: Unexplained, Start: s, End: e, Bars: n} }
+	for _, tc := range []struct {
+		name, source, instrument, interval string
+		trade                              bool
+		prev, next                         time.Time
+		want                               []Gap
+	}{
+		{name: "h1 missing bars", instrument: "EURUSD", interval: "h1", prev: at(2024, 1, 9, 1), next: at(2024, 1, 9, 5),
+			want: []Gap{gap(at(2024, 1, 9, 2), at(2024, 1, 9, 5), 3)}},
+		{name: "h1 adjacent bars", instrument: "EURUSD", interval: "h1", prev: at(2024, 1, 9, 1), next: at(2024, 1, 9, 2)},
+		{name: "d1 missing bar", instrument: "EURUSD", interval: "d1", prev: at(2024, 1, 8, 22), next: at(2024, 1, 10, 22),
+			want: []Gap{gap(at(2024, 1, 9, 22), at(2024, 1, 10, 22), 1)}},
+		{name: "a weekend", instrument: "EURUSD", interval: "h1", prev: at(2024, 1, 5, 21), next: at(2024, 1, 7, 22)},
+		{name: "from an excluded bar in the weekly close", instrument: "EURUSD", interval: "h1", prev: at(2024, 1, 6, 12), next: at(2024, 1, 7, 23),
+			want: []Gap{gap(at(2024, 1, 7, 22), at(2024, 1, 7, 23), 1)}},
+		{name: "a year-end closure", instrument: "EURUSD", interval: "h1", prev: at(2024, 12, 24, 20), next: at(2024, 12, 24, 23)},
+		{name: "a known hole", instrument: "EURUSD", interval: "h1", prev: at(2007, 1, 8, 22), next: at(2007, 1, 9, 21)},
+		{name: "a known hole with unexplained bars on both sides", instrument: "EURUSD", interval: "h1", prev: at(2007, 1, 8, 20), next: at(2007, 1, 9, 23),
+			want: []Gap{gap(at(2007, 1, 8, 21), at(2007, 1, 8, 23), 2), gap(at(2007, 1, 9, 21), at(2007, 1, 9, 23), 2)}},
+		{name: "next is prev", instrument: "EURUSD", interval: "h1", prev: at(2024, 1, 9, 1), next: at(2024, 1, 9, 1)},
+		{name: "next before prev", instrument: "EURUSD", interval: "h1", prev: at(2024, 1, 9, 5), next: at(2024, 1, 9, 1)},
+		{name: "trade: a missing session after a holiday", source: "stooq", instrument: "SPY", interval: "d1", trade: true,
+			prev: open(2011, 2, 18), next: open(2011, 2, 23), want: []Gap{gap(open(2011, 2, 22), open(2011, 2, 23), 1)}},
+		{name: "trade: a weekend and a holiday", source: "stooq", instrument: "SPY", interval: "d1", trade: true,
+			prev: open(2011, 2, 18), next: open(2011, 2, 22)},
+		{name: "trade: a known hole, then an unexplained session", source: "stooq", instrument: "SPY", interval: "d1", trade: true,
+			prev: open(2011, 2, 16), next: open(2011, 2, 22), want: []Gap{gap(open(2011, 2, 18), open(2011, 2, 22), 1)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.source == "" {
+				tc.source = "oanda"
+			}
+
+			got, err := UnexplainedBetween(tc.source, tc.instrument, tc.interval, tc.trade, tc.prev, tc.next)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+	t.Run("an interval the series does not have", func(t *testing.T) {
+		for _, tc := range []struct {
+			interval   string
+			trade      bool
+			prev, next time.Time
+		}{
+			{interval: "m5", prev: at(2024, 1, 9, 1), next: at(2024, 1, 9, 5)},
+			{interval: "", prev: at(2024, 1, 9, 1), next: at(2024, 1, 9, 5)},
+			{interval: "m5", trade: true, prev: open(2011, 2, 18), next: open(2011, 2, 23)},
+			{interval: "h1", trade: true, prev: open(2011, 2, 18), next: open(2011, 2, 23)},
+			{interval: "m5", prev: at(2024, 1, 9, 1), next: at(2024, 1, 9, 1)},
+		} {
+			got, err := UnexplainedBetween("stooq", "SPY", tc.interval, tc.trade, tc.prev, tc.next)
+
+			assert.ErrorIs(t, err, ErrUnsupportedInterval, "%q trade=%v", tc.interval, tc.trade)
+			assert.Empty(t, got)
+		}
+	})
+	// The calendar is not consulted: after the last session it covers there is none,
+	// and these times need not be sessions at all.
+	t.Run("nothing to judge at the end of the calendar or outside it", func(t *testing.T) {
+		for name, tc := range map[string]struct{ prev, next time.Time }{
+			"equal, the last covered session": {prev: open(2028, 12, 29), next: open(2028, 12, 29)},
+			"equal, before the calendar":      {prev: at(1998, 12, 26, 22), next: at(1998, 12, 26, 22)},
+			"reversed, no session opens":      {prev: at(2030, 1, 1, 0), next: at(1998, 1, 1, 0)},
+		} {
+			got, err := UnexplainedBetween("stooq", "SPY", "d1", true, tc.prev, tc.next)
+
+			assert.NoError(t, err, name)
+			assert.Empty(t, got, name)
+		}
+	})
+	t.Run("a trade bar that is no session open", func(t *testing.T) {
+		_, err := UnexplainedBetween("stooq", "SPY", "d1", true, at(2011, 2, 18, 0), open(2011, 2, 23))
+
+		assert.Error(t, err)
+	})
+	t.Run("a trade bar outside the calendar", func(t *testing.T) {
+		_, err := UnexplainedBetween("stooq", "SPY", "d1", true, at(1998, 12, 26, 22), open(2011, 2, 23))
+
+		assert.ErrorIs(t, err, ErrOutsideCalendar)
+	})
+}
+
+func TestLoadResult_ObservedEnds(t *testing.T) {
+	at := func(h int) time.Time { return utc(2024, 1, 6, h) }
+	for name, tc := range map[string]struct {
+		r           LoadResult
+		first, last time.Time
+	}{
+		"no bar":                   {},
+		"selected bars only":       {r: LoadResult{FirstBar: at(2), LastBar: at(3)}, first: at(2), last: at(3)},
+		"excluded bars only":       {r: LoadResult{Excluded: []time.Time{at(4), at(5)}}, first: at(4), last: at(5)},
+		"excluded beyond both":     {r: LoadResult{FirstBar: at(2), LastBar: at(3), Excluded: []time.Time{at(1), at(4)}}, first: at(1), last: at(4)},
+		"excluded before":          {r: LoadResult{FirstBar: at(2), LastBar: at(3), Excluded: []time.Time{at(1)}}, first: at(1), last: at(3)},
+		"excluded after":           {r: LoadResult{FirstBar: at(2), LastBar: at(3), Excluded: []time.Time{at(4)}}, first: at(2), last: at(4)},
+		"excluded between them":    {r: LoadResult{FirstBar: at(2), LastBar: at(5), Excluded: []time.Time{at(3), at(4)}}, first: at(2), last: at(5)},
+		"one selected, one beyond": {r: LoadResult{FirstBar: at(2), LastBar: at(2), Excluded: []time.Time{at(3)}}, first: at(2), last: at(3)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			first, last := tc.r.ObservedEnds()
+
+			assert.Equal(t, tc.first, first)
+			assert.Equal(t, tc.last, last)
+		})
+	}
+}

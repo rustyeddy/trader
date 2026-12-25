@@ -143,10 +143,11 @@ const (
 	Unexplained = marketdata.GapUnexplained
 )
 
-// Gap is a run of missing bars between two bars of a series. A series is only
-// judged between its first and last bar: a last bar that is absent may be a candle
-// still forming, which a download never stores (ADR-090). It is marketdata.Gap; in
-// LoadResult.Gaps its Instrument is not set.
+// Gap is a run of missing bars between two bars of a series. A load judges a series
+// only between its first and last bar: a last bar that is absent may be a candle
+// still forming, which a download never stores (ADR-090). A caller that joins two
+// loads judges what lies between them with UnexplainedBetween. It is marketdata.Gap;
+// in LoadResult.Gaps its Instrument is not set.
 type Gap = marketdata.Gap
 
 // PartitionInput identifies one canonical month of quote data that a load read,
@@ -179,10 +180,11 @@ type LoadResult struct {
 	// Data describes a trade-price series, from its files; nil for quote data and
 	// when no file was read. It is set on a failure after the files agreed.
 	Data *DataInfo
-	// FirstBar and LastBar are when the first and the last bar read in [From, To)
-	// open: the observed coverage, zero when no bar was read. They are the bars of
-	// the months that could be used (Loaded, and Bad when allowed), and are set on
-	// an ErrIncomplete failure too, when those bars are not returned.
+	// FirstBar and LastBar are when the first and the last bar selected in [From, To)
+	// open, zero when none was: bars in Excluded do not count, so a range can have
+	// been observed (ObservedEnds) and have neither. They are bars of the months
+	// that could be used (Loaded, and Bad when allowed), and are set on an
+	// ErrIncomplete failure too, when those bars are not returned.
 	FirstBar, LastBar time.Time
 	// Excluded is when each bar read in [From, To) that the regular-session
 	// selection left out opens, in order; empty when LoadRequest.AsRecorded and
@@ -193,6 +195,23 @@ type LoadResult struct {
 	// quote data; empty for a trade-price series, which Data identifies. A month
 	// that was not used (missing, stale, or bad and not allowed) is not listed.
 	Inputs []PartitionInput
+}
+
+// ObservedEnds returns when the first and the last bar the load observed in
+// [From, To) open. Unlike FirstBar and LastBar, the bars of Excluded count: gaps are
+// judged between observed bars, so one the regular session leaves out bounds a gap
+// too. Both are zero when no bar was read.
+func (r LoadResult) ObservedEnds() (first, last time.Time) {
+	first, last = r.FirstBar, r.LastBar
+	if n := len(r.Excluded); n > 0 {
+		if first.IsZero() || r.Excluded[0].Before(first) {
+			first = r.Excluded[0]
+		}
+		if r.Excluded[n-1].After(last) {
+			last = r.Excluded[n-1]
+		}
+	}
+	return first, last
 }
 
 // IncompleteError is the ErrIncomplete error: the months or the gaps that stopped
@@ -350,16 +369,9 @@ func loadFrom(ctx context.Context, req LoadRequest, series canonical.Series) (Lo
 	}
 	var unexplained []Gap
 	for _, g := range gaps {
-		kind := KnownClosure
-		switch g.Closure {
-		case canonical.Open:
-			kind = Unexplained
-		case canonical.KnownHole:
-			kind = KnownHole
-		}
-		gap := Gap{Kind: kind, Start: g.Start.UTC(), End: g.End.UTC(), Bars: g.Bars}
+		gap := classified(g)
 		result.Gaps = append(result.Gaps, gap)
-		if kind == Unexplained && !req.AllowMissing {
+		if gap.Kind == Unexplained && !req.AllowMissing {
 			unexplained = append(unexplained, gap)
 		}
 	}
@@ -539,6 +551,54 @@ func interiorGaps(source, instrument string, interval canonical.Interval, trade 
 		return canonical.USEquityGapsWith(bars, known)
 	}
 	return canonical.GapsWith(interval, bars, known)
+}
+
+// classified is the Gap of a gap the calendar rules found.
+func classified(g canonical.Gap) Gap {
+	kind := KnownClosure
+	switch g.Closure {
+	case canonical.Open:
+		kind = Unexplained
+	case canonical.KnownHole:
+		kind = KnownHole
+	}
+	return Gap{Kind: kind, Start: g.Start.UTC(), End: g.End.UTC(), Bars: g.Bars}
+}
+
+// UnexplainedBetween returns the unexplained gaps between two bars of one series, the
+// one that opens at prev and the one that opens at next, judged as Load judges two
+// bars of one load: by the US equity calendar when trade (LoadResult.Data not nil), by
+// the FX calendar otherwise. It is for a caller that loaded the two sides separately,
+// such as a run's warm-up and range.
+//
+// prev and next must be opens of observed bars (LoadResult.ObservedEnds) of the same
+// series, both of the schema trade says: the calendar of one cannot place the bars of
+// the other. That they are is not checked here.
+//
+// Weekends, closures and known holes are not returned (see KnownHolesIn). It reads and
+// creates no bar. An interval other than h1 or d1, or other than d1 when trade, is
+// ErrUnsupportedInterval. Otherwise it returns nothing when next is not after prev;
+// when it is, a trade open that is no session of the calendar is an error.
+func UnexplainedBetween(source, instrument, interval string, trade bool, prev, next time.Time) ([]Gap, error) {
+	i := canonical.Interval(interval)
+	if !i.Valid() || (trade && i != canonical.D1) {
+		return nil, fmt.Errorf("%w: %q (quote data is h1 or d1, trade data d1)", ErrUnsupportedInterval, interval)
+	}
+	if !next.After(prev) {
+		return nil, nil
+	}
+	gs, err := interiorGaps(source, instrument, i, trade,
+		[]marketdata.Bar{{Time: prev.UTC()}, {Time: next.UTC()}})
+	if err != nil {
+		return nil, err
+	}
+	var out []Gap
+	for _, g := range gs {
+		if gap := classified(g); gap.Kind == Unexplained {
+			out = append(out, gap)
+		}
+	}
+	return out, nil
 }
 
 // dataInfo describes a trade file's data, or nil for a quote file.

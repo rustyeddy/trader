@@ -97,9 +97,10 @@ build:     raw partition --ReadSourcePartition--> marketdata.SourcePartition
   path, for OANDA or Stooq (`LoadRequest.Source`, checked by `readableSource`, which
   `ReadBars` shares); `service.Status` (`trader data status`) turns its results into a
   `StatusReport` that marshals to JSON, with a trade series' `DataInfo` (snapshot,
-  adjustment) as `SeriesData` and the observed coverage (`LoadResult.FirstBar` and
-  `LastBar`, set by `Load` from the bars it read, also when it fails; `null` in JSON
-  when no bar was read).
+  adjustment) as `SeriesData` and the coverage (`LoadResult.FirstBar` and
+  `LastBar`, set by `Load` from the bars it selected, also when it fails; `null` in JSON
+  when it selected none; bars the regular session left out count only in
+  `LoadResult.ObservedEnds`).
 - `marketdata/service.Verify` (`trader data verify`, ADR-090 section 8) checks a file
   against its raw partition independently of `Build`'s code; `service.VerifyCanonical`
   reads the raw (`oanda.ReadSourcePartition`), calls it per month, and `--sample`
@@ -153,7 +154,11 @@ build:     raw partition --ReadSourcePartition--> marketdata.SourcePartition
   `Series.Gaps` (`marketdata.Gap`, beside the bars: known holes and allowed
   unexplained gaps, with the known holes before the first and after the last bar,
   never a closure or a weekend; ADR-090 section 11), and `RunBacktest` lists them,
-  over the warm-up, the range and what lies between, in `RunWarning`s. `Load` does not call
+  over the warm-up, the range and what lies between, in `RunWarning`s. No load judges
+  the stretch between the warm-up and the range, so `runGaps` has
+  `marketdata/service.UnexplainedBetween` judge it, from the last observed bar of one
+  to the first of the other (`LoadResult.ObservedEnds`, excluded bars included),
+  when both are bars of the source's own schema. `Load` does not call
   `Series.Validate`: every file is validated as it is read and months are read in
   order, so the series is already valid; a consumer that needs the guarantee
   (`runSeries`) validates it itself.
@@ -311,7 +316,8 @@ account and broker (`replay.go`, `backtest.go`):
   bars of the UTC month before `From` when they can be loaded: it uses the loader
   and the run's `AllowBad`, treats a missing month as simply absent, and runs an
   instrument without warm-up (logged) when its earlier months are stale or bad.
-  Only the traded range is strict. The range and the warm-up are two loads, so a
+  Only the traded range is strict: an unexplained gap in the warm-up, or across the
+  start of the range, is a warning, and the run completes (#869). The range and the warm-up are two loads, so a
   warm-up whose data description (`SeriesData`, snapshot fingerprint included)
   differs from the range's fails the run with `ErrDataChanged`: data published
   between the reads never mix into one run. `run.json`'s `data` records the warm-up

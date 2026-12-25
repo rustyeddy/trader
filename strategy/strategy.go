@@ -466,10 +466,10 @@ type Gap struct {
 	// Kind says why the bars are missing: "known_hole" (the provider does not have
 	// them; the gap is on a reviewed list) or "unexplained" (nothing explains them).
 	// Trader fails a client's run with an unexplained gap between two bars of its range,
-	// but not one with it in the warm-up, so a client can be told of one there. Missing
-	// bars between the warm-up's last bar and the range's first are reported only if they
-	// are a known hole. More kinds may follow. Kind is a classification made afterwards, not something that could be known at the time: do not decide a trade
-	// by it. Start, End and Bars follow from the calendar and the bars already sent.
+	// but not one with it in the warm-up or between the warm-up's last bar and the range's
+	// first, so a client can be told of one there. More kinds may follow. Kind is a
+	// classification made afterwards, not something that could be known at the time: do
+	// not decide a trade by it. Start, End and Bars follow from the calendar and the bars already sent.
 	Kind string `json:"kind"`
 	// Start is when the first missing bar would have opened, and End when the bar after
 	// the last missing one would. The bar the gap comes with opens at End or later: a

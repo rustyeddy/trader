@@ -395,9 +395,10 @@ type SeriesResult struct {
 	// whether or not the gaps failed the load. Series.Gaps is what a consumer of the
 	// bars gets (the missing ones only, with the known holes at either end too).
 	Gaps []Gap
-	// FirstBar and LastBar are when the first and last bar read in the range open,
-	// zero when none was: the observed coverage, set also when Err is (see
-	// marketdata/service.LoadResult).
+	// FirstBar and LastBar are when the first and last bar selected in the range
+	// open, zero when none was, set also when Err is: the bars the regular session
+	// left out do not count (see marketdata/service.LoadResult, and its
+	// ObservedEnds).
 	FirstBar, LastBar time.Time
 	// Data describes a trade-price series (a Stooq one) from its files: the
 	// snapshot it was built from, its adjustment and its calendar. Nil for quote
@@ -405,6 +406,9 @@ type SeriesResult struct {
 	Data *DataInfo
 	// Excluded counts the bars the regular-session selection left out.
 	Excluded int
+	// observedFirst and observedLast are LoadResult.ObservedEnds, which a backtest
+	// needs to judge the stretch between its warm-up and its range (runGaps).
+	observedFirst, observedLast time.Time
 	// Inputs identify the canonical months of quote data that were read.
 	Inputs []PartitionInput
 	// Err is why the instrument could not be loaded: an incomplete range, a gap
@@ -515,6 +519,7 @@ func LoadSeries(ctx context.Context, log *slog.Logger, req LoadRequest) ([]Serie
 		}
 		res := SeriesResult{Instrument: symbol, Series: got.Series, Months: got.Months, Gaps: got.Gaps, Data: got.Data,
 			FirstBar: got.FirstBar, LastBar: got.LastBar, Excluded: len(got.Excluded), Inputs: got.Inputs, Err: err}
+		res.observedFirst, res.observedLast = got.ObservedEnds()
 		if err != nil {
 			failed++
 			log.Warn("series not loaded", "symbol", symbol, "error", err)

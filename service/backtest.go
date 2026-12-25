@@ -89,10 +89,11 @@ type BacktestRun struct {
 	Data []RunData
 	// Session is run.json's session: the selection, and what it left out.
 	Session RunSession
-	// Warnings are run.json's warnings (RunWarning): the known provider holes, and
-	// the gaps nothing explains when the run allowed missing data, that the run was
-	// replayed across (in its warm-up, the range and between them), and the spread
-	// shifts in it.
+	// Warnings are run.json's warnings (RunWarning): the known provider holes and
+	// the gaps nothing explains that the run was replayed across, and the spread
+	// shifts in it. An unexplained gap of the warm-up, or across the start of the
+	// range, is listed by a strict run too; one between two bars of the range only
+	// when the run allowed missing data, since it fails a strict run.
 	Warnings []RunWarning
 }
 
@@ -151,10 +152,11 @@ func measured(r SeriesResult) bool {
 // range, and the stretch between them) that no observation exists for, so the
 // replay went from the bar before them to the bar after (#822, #843). Its Kind is
 // GapKnownHole, bars the provider does not have, or GapUnexplained, bars nothing
-// explains. In the range an unexplained gap is there only when the request allowed
-// missing data: without it the gap fails the load and is never a warning. The
-// warm-up is always read allowing missing data (warmupBars), so its unexplained
-// gaps are listed. A year-end closure and
+// explains. An unexplained gap between two bars of the range is there only when the
+// request allowed missing data: without it the gap fails the load and is never a
+// warning. The warm-up is always read allowing missing data (warmupBars), so its
+// unexplained gaps are listed, and so is one across the start of the range, from the
+// last bar of the warm-up to the first of the range (runGaps). A year-end closure and
 // a weekend are not missing and are never warnings. The other kind is
 // WarnSpreadShift: a lasting change of the quoted spread inside the range, so a
 // run's costs are not the same before and after it (#834).
@@ -245,8 +247,14 @@ func gapWarnings(instrument string, gs []marketdata.Gap) []RunWarning {
 //
 //   - A side's own gaps are its Series.Gaps when it selected a bar and, when it
 //     selected none, the gaps its load classified (SeriesResult.Gaps) between the bars
-//     it saw, the excluded ones too. Unexplained gaps are all kept: only a load can
-//     judge one, and none is made up for a stretch no load judged.
+//     it saw, the excluded ones too. Unexplained gaps are all kept.
+//   - Neither load judges the stretch from the last bar the warm-up observed to the
+//     first the range observed (excluded bars count), so its unexplained gaps are
+//     judged here, as between two bars of one load (mdservice.UnexplainedBetween).
+//     Without a bar on both sides nothing bounds a stretch, and none is made up. Nor
+//     is it judged unless both bars are of the source's own schema, trade or quote:
+//     the source's calendar and known holes cannot place others. warmupBars does not
+//     check a warm-up with no selected bar, so it can differ from the range.
 //   - Known holes are asked for once over the stretch the loads left unjudged, [lo, hi),
 //     uncut: from the last warm-up bar (or the request's From when the warm-up
 //     selected none) to the first bar of the range (or the request's To when the range
@@ -256,7 +264,9 @@ func gapWarnings(instrument string, gs []marketdata.Gap) []RunWarning {
 // An instrument with no selected bar on either side adds nothing to the replay and
 // has no gaps, as a series with no bar has none. The warm-up load allows missing
 // data, so its unexplained gaps are listed with their kind; they do not make the run
-// fail, as before.
+// fail. Nor does one across the start of the range, wherever it lies: a strict run
+// completes and warns (owner decision on #869). One between two bars of the range
+// fails a strict load.
 func runGaps(source, interval string, from, to time.Time, r SeriesResult, warm *SeriesResult) ([]marketdata.Gap, error) {
 	warmed := warm != nil && len(warm.Series.Bars) > 0
 	ranged := len(r.Series.Bars) > 0
@@ -296,6 +306,17 @@ func runGaps(source, interval string, from, to time.Time, r SeriesResult, warm *
 	for _, g := range stretch {
 		g.Instrument = r.Instrument
 		out = append(out, g)
+	}
+	trade := tradeSource(source)
+	if warm != nil && !warm.observedLast.IsZero() && !r.observedFirst.IsZero() && (warm.Data != nil) == trade && (r.Data != nil) == trade {
+		across, err := mdservice.UnexplainedBetween(source, r.Instrument, interval, trade, warm.observedLast, r.observedFirst)
+		if err != nil {
+			return nil, err
+		}
+		for _, g := range across {
+			g.Instrument = r.Instrument
+			out = append(out, g)
+		}
 	}
 	slices.SortFunc(out, func(a, b marketdata.Gap) int { return a.Start.Compare(b.Start) })
 	return out, nil
