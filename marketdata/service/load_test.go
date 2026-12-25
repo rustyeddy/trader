@@ -614,7 +614,7 @@ func TestSeriesFirstExpectedSession_FollowsTheSeriesAvailabilityPolicy(t *testin
 			assert.Equal(t, open, got)
 		}
 	}
-	_, _, err := SeriesFirstExpectedSession("alpaca", "QQQ", "d1", from, to, utc(2024, 12, 1, 0))
+	_, _, err := SeriesFirstExpectedSession("alpaca", "DIA", "d1", from, to, utc(2024, 12, 1, 0))
 	assert.ErrorIs(t, err, ErrUnsupportedSeries)
 
 	for now, want := range map[time.Time]bool{utc(2024, 11, 27, 20).Add(59 * time.Minute): false, utc(2024, 11, 27, 21): true} {

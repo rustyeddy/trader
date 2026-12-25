@@ -680,8 +680,10 @@ func TestDefaultSource(t *testing.T) {
 		want        string
 	}{
 		{[]string{"SPY"}, "d1", SourceComposite},
-		{[]string{"QQQ"}, "d1", SourceStooq}, // until Alpaca has QQQ (#812)
+		{[]string{"QQQ"}, "d1", SourceAlpaca},
+		{[]string{"QQQ", "XLK", "TLT"}, "d1", SourceAlpaca},
 		{[]string{"SPY", "QQQ"}, "d1", ""},
+		{[]string{"DIA"}, "d1", SourceOANDA}, // no equity source has it
 		{[]string{"EURUSD"}, "h1", SourceOANDA},
 		{[]string{"EURUSD", "GBPUSD"}, "d1", SourceOANDA},
 		{[]string{"SPY"}, "h1", SourceOANDA}, // no equity source has h1: OANDA, which refuses it on read

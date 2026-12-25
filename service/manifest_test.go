@@ -390,7 +390,7 @@ func TestBuildManifest_ReportsARequestedSeries(t *testing.T) {
 }
 
 // The default is per series (#821): SPY's is the composite, so Stooq SPY is not;
-// QQQ's is Stooq until Alpaca has it.
+// QQQ's is Alpaca's, so Stooq QQQ is not either.
 func TestBuildManifest_OnlyTheDefaultSourceIsMarkedDefault(t *testing.T) {
 	storetest.Root(t)
 	buildSPY(t, stooqRow("20240327", "10"), stooqRow("20240328", "20"))
@@ -403,7 +403,7 @@ func TestBuildManifest_OnlyTheDefaultSourceIsMarkedDefault(t *testing.T) {
 	m := manifestAt(t, utc(2024, 4, 2, 12))
 
 	assert.False(t, datasetOf(t, m, "stooq", "SPY", "d1").Default, "an unqualified read of SPY reads the composite")
-	assert.True(t, datasetOf(t, m, "stooq", "QQQ", "d1").Default, "an unqualified read of QQQ reads Stooq until Alpaca has it")
+	assert.False(t, datasetOf(t, m, "stooq", "QQQ", "d1").Default, "an unqualified read of QQQ reads Alpaca")
 }
 
 // TestBuildManifest_ARefreshAfterARowsAuditDoesNotCertifyCoverageItDidNotSee is the

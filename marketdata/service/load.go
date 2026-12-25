@@ -39,7 +39,8 @@ type DataInfo struct {
 	Currency   string
 	VolumeUnit string
 	// Adjustment says how past prices were rewritten for corporate actions, and
-	// AdjustmentEvidence how that is known ("observed" or "documented").
+	// AdjustmentEvidence how that is known ("observed", "documented" or
+	// "unverified").
 	Adjustment         string
 	AdjustmentEvidence string
 	// SnapshotFingerprint and SnapshotAsOf identify the one input the series was

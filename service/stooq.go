@@ -15,7 +15,8 @@ import (
 // StooqBuildRequest is what one Stooq build asks for. The values come from the
 // transport.
 type StooqBuildRequest struct {
-	// Instrument and Interval name the series; SPY and QQQ d1 are supported.
+	// Instrument and Interval name the series; the d1 series of
+	// SupportedInstruments("stooq", "d1") are supported.
 	Instrument, Interval string
 	// Input is the file to read, relative to the data root: Stooq's daily bundle
 	// ZIP, or one symbol's file in the same format.
@@ -56,7 +57,7 @@ func BuildStooq(ctx context.Context, log *slog.Logger, req StooqBuildRequest, re
 		log = slog.New(slog.DiscardHandler)
 	}
 	if !mdservice.SupportsSeries(stooq.Source, req.Instrument, req.Interval) {
-		return StooqBuild{}, fmt.Errorf("build: stooq supports only SPY and QQQ d1, not %q %q", req.Instrument, req.Interval)
+		return StooqBuild{}, fmt.Errorf("build: stooq supports only %s d1, not %q %q", supportedList(stooq.Source), req.Instrument, req.Interval)
 	}
 	if req.Input == "" {
 		return StooqBuild{}, errors.New("build: no input file")
@@ -122,7 +123,7 @@ type StooqConfig struct {
 // transport.
 type StooqRefreshRequest struct {
 	// Instruments are the symbols to refresh; empty means every Stooq daily
-	// series Trader supports (SPY and QQQ).
+	// series Trader supports.
 	Instruments []string
 	// Now is when the refresh runs: each file records it as its build time, and
 	// each series is judged current or behind as of it. The zero value means
@@ -202,8 +203,7 @@ func RefreshStooq(ctx context.Context, log *slog.Logger, f DailyFetcher, req Sto
 	}
 	for _, symbol := range symbols {
 		if !mdservice.SupportsSeries(stooq.Source, symbol, "d1") {
-			return fmt.Errorf("refresh: stooq supports only %s d1, not %q",
-				strings.Join(mdservice.SupportedInstruments(stooq.Source, "d1"), " and "), symbol)
+			return fmt.Errorf("refresh: stooq supports only %s d1, not %q", supportedList(stooq.Source), symbol)
 		}
 	}
 	now := req.Now

@@ -95,8 +95,8 @@ only from ` + envOANDAToken + `. The data root is --data-root, then ` + envDataR
 marketdata.root in the config file, then the default ` + store.DefaultRoot + `; --instrument, --interval and --base-url also
 fall back to that file.
 
-With --source stooq it optionally refreshes Stooq's daily US equity history (SPY
-and QQQ, ADR-095); Stooq is the historical source, not the current one: one request per symbol, no credential, and the whole history each time,
+With --source stooq it optionally refreshes Stooq's daily history of US funds (SPY,
+QQQ, IWM, EFA, TLT, SHY, GLD and the XL sector funds, ADR-095); Stooq is the historical source, not the current one: one request per symbol, no credential, and the whole history each time,
 since Stooq re-adjusts past prices on every ex-dividend date:
 
   trader data download --source stooq --instrument SPY
@@ -113,7 +113,7 @@ place and fails the command. Without --instrument every supported symbol is refr
 --interval do not apply; --base-url is Stooq's host (default https://stooq.com), and
 the config file's instruments and base_url, which describe OANDA, are not used.
 
-With --source alpaca it downloads one symbol's whole daily history (SPY only)
+With --source alpaca it downloads one symbol's whole daily history (the same funds)
 from Alpaca's consolidated SIP feed, adjusted for splits and dividends, from 2016
 to the latest bar taken as final by now (04:15 New York the next day, after the
 overnight session and the free feed's delay; ADR-098), into raw monthly files that name the feed and

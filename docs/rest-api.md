@@ -25,7 +25,7 @@ trader serve --listen 127.0.0.1:9000 --data-root /srv/data
 | `interval` | yes | `h1` or `d1` |
 | `from` | yes | start, **inclusive**, by the bar's *opening* time. RFC 3339 (any offset is converted to UTC) or a `YYYY-MM-DD` UTC date |
 | `to` | yes | end, **exclusive**, by opening time; same formats |
-| `source` | no | where the bars come from: `oanda` (default) or `stooq`, which has only `SPY` and `QQQ`, `d1` (see [Trade-price data](#trade-price-data)) |
+| `source` | no | where the bars come from: `oanda`, `stooq`, `alpaca` or `composite`; without it, the instrument's default source (see [Default source](#default-source)). The last three have `d1` trade bars of US funds only (see [Trade-price data](#trade-price-data)) |
 | `limit` | no | page size, 1 to 10000, default 1000 |
 | `cursor` | no | `next_cursor` of the previous page; keep every other parameter (except `limit`) the same |
 | `as_of` | no | RFC 3339; keep only the bars that were available at that instant (see Look-ahead) |
@@ -78,7 +78,7 @@ An unknown or repeated parameter is a `400`, so a typo is never silently ignored
 
 ## Trade-price data
 
-`source=stooq` serves SPY and QQQ daily **trade** bars (ADR-095; [how to build them](stooq-daily.md)).
+`source=stooq` serves US fund daily **trade** bars (ADR-095; [how to build them](stooq-daily.md)).
 Each bar has `trade` and no `bid`, `ask` or `mid`. `time` is 09:30 New York and
 `available_at` the scheduled close, 16:00 or 13:00 on an early close; before 2009-03-01
 it is 15 minutes later (16:15 or 13:15), when these funds stopped trading then. `volume` counts
@@ -94,17 +94,34 @@ shares. The response also carries:
 }
 ```
 
+`adjustment_evidence` says how the adjustment is known: `observed` (compared; Stooq SPY
+and QQQ, and `composite`), `documented` (stated by the source; Alpaca) or `unverified`
+(not checked for this series; Stooq's other funds).
+
+### Default source
+
+A request with no `source` reads each instrument from its default (#821): for a US fund
+the first of `composite`, `alpaca` and `stooq` that Trader supports for it, so SPY reads
+`composite` and the other funds, QQQ included, read `alpaca`; a pair reads `oanda`. There
+is no fallback to another source. A `404 no_data` message names the source read.
+
+**Stooq history of QQQ already on disk** is read with `source=stooq` (CLI:
+`--source stooq`) until Alpaca's QQQ has been downloaded **and built** (`trader data
+download --source alpaca`, then `trader data build --source alpaca`; downloading alone
+publishes nothing). Alpaca's history starts in 2016, so earlier bars stay Stooq's.
+
 `version` is the published version of the series the page was read from (ADR-098):
 every bar of one response comes from that one version. It is absent for a series read
 where it was before versions.
 
-The prices are dividend-adjusted: they are not what traded on the day and are rewritten
-by every later dividend. A series is one snapshot. Check that every page has the same
+The prices are dividend-adjusted (see `adjustment_evidence` above for how far that is
+established): they are not what traded on the day and are rewritten by later dividends.
+A series is one snapshot. Check that every page has the same
 `snapshot_fingerprint`; a rebuild between two requests changes it. Weekends and listed
 exchange closures are not gaps; any other missing session is an `unexplained` gap.
 `data` is absent for `oanda`.
 
-`source=alpaca` serves SPY daily trade bars from Alpaca's consolidated (SIP) feed
+`source=alpaca` serves the same funds' daily trade bars from Alpaca's consolidated (SIP) feed
 (ADR-098; [how to download and build them](alpaca-daily.md)). They are like Stooq's, with
 two differences: `available_at` is 04:15 New York on the next day (`"availability_policy":
 "us-equity-overnight-v1"`), after the overnight session that follows the bar's date and the
@@ -462,9 +479,8 @@ the same data root and time. It reads only, and fetches nothing from a provider.
   partitions; `raw_skipped` says so. The raw results are the
   [recorded validation](#recorded-validation): building the manifest opens no raw file.
 - **`default`** is `true` for the dataset a read that names no source reads (a REST
-  bars request, a backtest, a strategy run). Today that is always `oanda`, for every
-  instrument and interval, so an instrument OANDA does not hold (SPY) has no default
-  row. A client can match an unqualified request to the `default` row without guessing.
+  bars request, a backtest, a strategy run). See [Default source](#default-source); an instrument
+  whose default source holds no data for it has no default row. A client can match an unqualified request to the `default` row without guessing.
 - **`enrollment`** is reported for every dataset: its entry in the enrolled-series
   store (ADR-101). `state` is `active`, `pending` (requested and still being acquired,
   ADR-102), `inactive` (withdrawn: no longer refreshed, nothing deleted) or

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	mdservice "github.com/rustyeddy/trader/marketdata/service"
@@ -59,7 +58,7 @@ func RebuildSeries(ctx context.Context, log *slog.Logger, req RebuildRequest, re
 	}
 	if !mdservice.SupportsSeries(req.Source, req.Instrument, "d1") {
 		return Rebuild{}, fmt.Errorf("rebuild: %s has only %s d1, not %q", req.Source,
-			strings.Join(mdservice.SupportedInstruments(req.Source, "d1"), " and "), req.Instrument)
+			supportedList(req.Source), req.Instrument)
 	}
 	if req.Snapshot == "" {
 		return Rebuild{}, fmt.Errorf("rebuild: no snapshot: name the archived input to rebuild from")

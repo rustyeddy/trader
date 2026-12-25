@@ -29,7 +29,8 @@ type SourceRow struct {
 	Complete bool
 	// Unrepresentable reports a row the provider could read and date but whose
 	// prices or volume cannot be held exactly: more precision than a num.Price
-	// carries, a value out of range, or a fractional volume. Bar then holds no
+	// carries, a value out of range, or a fractional volume the provider does not
+	// round. Bar then holds no
 	// prices or volume, and the row can only be a bad record.
 	Unrepresentable bool
 }

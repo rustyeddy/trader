@@ -1,8 +1,13 @@
-# Alpaca SIP daily bars: SPY
+# Alpaca SIP daily bars: US funds
 
-Trader downloads SPY's daily bars from Alpaca's consolidated (SIP) feed, from 2016,
+Trader downloads the daily bars of SPY, QQQ, IWM, EFA, TLT, SHY, GLD, XLB, XLE, XLF,
+XLI, XLK, XLP, XLU, XLV and XLY (#875), one `--instrument` at a time; the examples use
+SPY. The funds other than SPY have not been checked against Alpaca, have no
+`composite` series, and are read from `alpaca` by default (#821).
+
+The bars come from Alpaca's consolidated (SIP) feed, from 2016,
 when Alpaca's history starts, through the latest final session, and builds them as
-canonical daily trade bars (ADR-098, #793). This is the Alpaca half of the combined
+canonical daily trade bars (ADR-098, #793). SPY's is the Alpaca half of the combined
 SPY series of #789, the `composite` source (ADR-100): Stooq's history before
 2022-07-05, rebased, and these bars from it on. `trader data download --source
 composite --instrument SPY` downloads and builds these bars and composes that series

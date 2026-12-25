@@ -119,7 +119,7 @@ func TestMetaSameBuild_ComparesTradeMeta(t *testing.T) {
 
 func TestTradeFile_RoundTripsEveryAdjustment(t *testing.T) {
 	for _, a := range []Adjustment{AdjustmentTotalReturn, AdjustmentSplit, AdjustmentUnadjusted, AdjustmentUnknown} {
-		for _, e := range []Evidence{EvidenceObserved, EvidenceDocumented} {
+		for _, e := range []Evidence{EvidenceObserved, EvidenceDocumented, EvidenceUnverified} {
 			f := tradeFile(t)
 			f.Meta.Trade.Adjustment, f.Meta.Trade.AdjustmentEvidence = a, e
 			got, err := Decode(strings.NewReader(encode(t, f)))
@@ -209,6 +209,7 @@ func TestTradeFile_RequiresCompleteMetadata(t *testing.T) {
 		"volume unit":        func(f *File) { f.Meta.Trade.VolumeUnit = "ticks" },
 		"no adjustment":      func(f *File) { f.Meta.Trade.Adjustment = "" },
 		"no evidence":        func(f *File) { f.Meta.Trade.AdjustmentEvidence = "" },
+		"unknown evidence":   func(f *File) { f.Meta.Trade.AdjustmentEvidence = "assumed" },
 		"no snapshot":        func(f *File) { f.Meta.Trade.SnapshotFingerprint = "" },
 		"short snapshot":     func(f *File) { f.Meta.Trade.SnapshotFingerprint = "sha256:abc" },
 		"upper-case digest":  func(f *File) { f.Meta.Trade.SnapshotFingerprint = "sha256:" + strings.Repeat("A", 64) },

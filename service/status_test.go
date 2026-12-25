@@ -132,8 +132,8 @@ func TestStatus_RefusesWhatItCannotRun(t *testing.T) {
 		want string
 	}{
 		"another source":     {req: func(r *LoadRequest) { r.Source = "bogus" }, want: `source "bogus" (oanda, stooq, alpaca or composite)`},
-		"another instrument": {req: func(r *LoadRequest) { r.Instruments = []string{"SPY", "IWM"} }, want: `stooq has only QQQ and SPY d1, not "IWM" "d1"`},
-		"another interval":   {req: func(r *LoadRequest) { r.Interval = "h1" }, want: "stooq has only QQQ and SPY d1"},
+		"another instrument": {req: func(r *LoadRequest) { r.Instruments = []string{"SPY", "DIA"} }, want: `stooq has only EFA, GLD, IWM, QQQ, SHY, SPY, TLT, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY d1, not "DIA" "d1"`},
+		"another interval":   {req: func(r *LoadRequest) { r.Interval = "h1" }, want: "stooq has only EFA, GLD, IWM, QQQ, SHY, SPY, TLT, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY d1"},
 		"no instrument":      {req: func(r *LoadRequest) { r.Instruments = nil }, want: "no instrument"},
 		"cancelled":          {ctx: cancelled, req: func(*LoadRequest) {}, want: context.Canceled.Error()},
 	} {

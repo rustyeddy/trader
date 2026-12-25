@@ -84,7 +84,7 @@ composite for SPY, then Alpaca, then Stooq for a US equity, and oanda for a pair
 --source oanda reads OANDA's quote bars and judges them on the FX
 calendar: weekends are not gaps, year-end holidays are known closures and runs on
 the reviewed list of provider holes are known holes. --source stooq reads Stooq's
-SPY or QQQ daily trade bars, and --source alpaca Alpaca's SPY daily trade bars
+daily trade bars of a US fund, and --source alpaca Alpaca's daily trade bars of one
 from its consolidated (SIP) feed (ADR-098), and --source composite the SPY series
 composed from the two at a verified cutover (ADR-100); all are judged on the US
 equity session calendar: weekends and exchange holidays are not gaps, and a
@@ -189,6 +189,9 @@ func (a *app) runStatus(cmd *cobra.Command, f statusFlags) error {
 			say("%s: gap %s\n", r.Instrument, service.Gap{Kind: service.GapKind(g.Kind), Start: g.Start, End: g.End, Bars: g.Bars})
 		}
 		say("%s: %s\n", r.Instrument, coverageText(r, "2006-01-02T15:04Z"))
+		if f.source == "" && r.FirstBar == nil { // the reader did not choose it
+			say("%s: nothing found in source %s, the default; name another with --source\n", r.Instrument, opts.source)
+		}
 		if r.LoadError != "" {
 			say("%s: not loadable\n", r.Instrument)
 			continue

@@ -345,6 +345,22 @@ passes QQQ and fails SPY only on its known 2011-02-17 gap (#791).
   validation, not to this series' build.
 - Only SPY d1 has a profile. Another symbol needs its own check of this rule.
 
+* Amendment: fifteen more US funds (owner request, 2026-12-25, #875)
+
+The series and request of this ADR, unchanged, also serve QQQ, IWM, EFA, TLT, SHY, GLD, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV and
+XLY.
+This replaces "Only SPY d1 has a profile" above. Known limits:
+
+- The adjustment is =documented= by Alpaca for all of them. Nothing about these
+  funds' bars was checked against Alpaca: no request was made for this change.
+  The checks of section 4 and the context were made on SPY only.
+- All use =us-equity-overnight-v1= unchanged.
+- Each refresh downloads a fund's whole history (incremental refresh is #812).
+- An equity's default source moves to Alpaca once Trader supports it there
+  (#821): an unqualified read of one of these funds, QQQ included, reads
+  =alpaca=, and finds nothing until it is downloaded.
+- =composite= stays SPY only (ADR-100, #803).
+
 * Alternatives considered
 
 - *=adjustment=all=.* Same SPY bars today, but it also adjusts for spin-offs

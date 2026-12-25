@@ -149,9 +149,15 @@ time,available_at,trade_o,trade_h,trade_l,trade_c,volume
   covers SPY's 4, AAPL's 7 and every value in the bundle without a per-symbol
   width. A price with more precision or out of range is a bad record (=invalid=),
   never rounded.
-- Volume is a whole number of shares (=volume_unit=). A fractional volume (some
-  early Stooq rows, such as IWM 2005) is a bad record in this version. Accepting
-  it is a later decision, needed before those symbols, not before SPY.
+- Volume is a whole number of shares (=volume_unit=). Stooq's adjusted histories
+  of some funds have fractional volumes (such as IWM before late 2022). *Owner
+  decision, 2026-12-25 (#875):* "it is fine to either just lose the fraction or
+  round, it will have no practical impact". =provider/stooq= rounds to the
+  nearest whole share, half to even, exactly; a fraction alone no longer makes a
+  row a bad record. In the fifteen funds of #875 the largest relative change is
+  3.3e-6 (SHY, 2005-05-27). The archived input is unchanged. A negative,
+  non-numeric or out-of-range volume is still refused. This replaces the first
+  version's rule, which made a fraction a bad record.
 - =Bar.Volume='s meaning therefore depends on the source: tick count for OANDA,
   shares here. Its documentation changes to say so.
 
@@ -166,7 +172,7 @@ by the build, never inferred by a reader.
 | =currency=             | quote currency, =USD=                                          |
 | =volume_unit=          | =shares=                                                       |
 | =adjustment=           | =total-return=, =split=, =unadjusted= or =unknown=             |
-| =adjustment_evidence=  | =observed= (inferred by comparing data) or =documented=        |
+| =adjustment_evidence=  | =observed= (inferred by comparing data), =documented= or =unverified= |
 | =snapshot_fingerprint= | sha256 of the series' whole-history input bytes (below)        |
 | =snapshot_as_of=       | date those bytes were obtained, declared by the operator       |
 | =calendar=             | version of the date table used (section 4)                     |
@@ -356,6 +362,31 @@ mourning) still needs a new version when it is announced, and the outside-the-
 calendar error remains the backstop. v3 includes 2028 because #795 asked for
 every year already published; that does not settle the question.
 
+*** Amendment: fifteen more US funds (owner request, 2026-12-25, #875)
+
+The owner asked for daily bars of QQQ, IWM, EFA, TLT, SHY, GLD and the nine
+original sector funds (XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY). Besides
+SPY, these have the =stooq= d1 series, with the profile of SPY's (and, under
+ADR-098, the =alpaca= one). No =composite= series and no backtest market is
+added. Known limits:
+
+- *The adjustment is not measured for the fourteen funds other than QQQ.* Their
+  Stooq files record =adjustment=total-return=,
+  =adjustment_evidence=unverified=, a value added for this (#877 review): the
+  adjustment is assumed from the source's other symbols and has not been checked
+  for them. SPY and QQQ keep =observed=; Alpaca's stay =documented=. Existing
+  files are unchanged. A binary from before this change cannot read an
+  =unverified= file.
+- On SPY, Stooq applies no dividend after March 2025 (#796, ADR-100). The other
+  funds probably have the same fault and have not been measured. It matters most
+  for the bond funds, whose return is mostly income.
+- IWM, EFA, SHY, XLF, XLI, XLP and XLV have fractional volumes before the second
+  half of 2022, which are rounded (section 2).
+- All fourteen but QQQ lack 2011-02-17, as SPY does. It is not on the
+  known-holes list for them, so a strict load covering it fails.
+- The availability policy is unchanged; its venue check (=us-equity-close-v2=
+  amendment) was not repeated for each fund.
+
 ** 5. First-test execution and scope
 
 Dividend-adjusted prices are accepted for a first backtest *to verify the pipeline
@@ -427,7 +458,7 @@ dollar thresholds, no parameter optimisation, no multi-instrument or FX mix.
 - A backtest range on Stooq is all-or-nothing on one snapshot, and old snapshots
   accumulate.
 - 8-decimal columns are wider than SPY needs.
-- Symbols with fractional volume or out-of-range prices are not fully loadable yet.
+- Symbols with out-of-range prices are not fully loadable yet.
 - Follow-up issues, in order: schema and calendar; =provider/stooq= and the SPY
   build; engine market rules; the first backtest with golden output.
 
@@ -464,7 +495,8 @@ Approved 2026-11-26:
 
 1. =canonical-trade-v1= is added as a storage encoding, preserving one
    =marketdata.Bar=, =OHLC()= selection and the existing =canonical-v2= FX files.
-2. Prices have 8 decimals; fractional volume is rejected for now.
+2. Prices have 8 decimals; fractional volume is rejected for now. (Changed
+   2026-12-25 for volume: Stooq's is rounded to whole shares, section 2.)
 3. A series is one snapshot, with no override.
 4. =Time= is 09:30 and =AvailableAt= the scheduled close, from an embedded date
    table.

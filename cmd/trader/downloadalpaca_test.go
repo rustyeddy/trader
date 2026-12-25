@@ -126,7 +126,7 @@ func TestDataDownloadAlpaca_Refusals(t *testing.T) {
 		"--from does not apply":                    {alpacaEnv, append(base, "--instrument", "SPY", "--from", "2024-01-01")},
 		"--interval does not apply":                {alpacaEnv, append(base, "--instrument", "SPY", "--interval", "d1")},
 		"TRADER_ALPACA_KEY_ID and":                 {map[string]string{envAlpacaKeyID: "k"}, append(base, "--instrument", "SPY")},
-		"alpaca supports only SPY d1":              {alpacaEnv, append(base, "--instrument", "QQQ")},
+		"alpaca supports only EFA, GLD":            {alpacaEnv, append(base, "--instrument", "DIA")},
 		"is not oanda, stooq, alpaca or composite": {alpacaEnv, []string{"data", "download", "--source", "bogus"}},
 	} {
 		t.Run(want, func(t *testing.T) {

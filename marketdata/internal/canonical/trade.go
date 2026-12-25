@@ -39,6 +39,9 @@ const (
 	EvidenceObserved Evidence = "observed"
 	// EvidenceDocumented: stated by the source.
 	EvidenceDocumented Evidence = "documented"
+	// EvidenceUnverified: the adjustment has not been verified for this series; it
+	// is assumed from what is known of the source's other symbols.
+	EvidenceUnverified Evidence = "unverified"
 )
 
 // TradeMeta is what a canonical-trade-v1 file records about its data beyond the
@@ -181,7 +184,7 @@ func (f File) checkTradeMeta() error {
 		return bad("adjustment %q", string(m.Adjustment))
 	}
 	switch m.AdjustmentEvidence {
-	case EvidenceObserved, EvidenceDocumented:
+	case EvidenceObserved, EvidenceDocumented, EvidenceUnverified:
 	default:
 		return bad("adjustment evidence %q", string(m.AdjustmentEvidence))
 	}

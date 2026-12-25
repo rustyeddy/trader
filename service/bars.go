@@ -45,7 +45,7 @@ var (
 // time is in [From, To), in ascending order of opening time.
 type BarsRequest struct {
 	// Source names where the bars come from: "oanda" (the default when empty),
-	// "stooq", which has only SPY and QQQ d1, or "alpaca", which has only SPY d1.
+	// "stooq" or "alpaca", which have d1 only, for SPY and the US funds of #875.
 	Source     string
 	Instrument string
 	// Interval is the lower-case token, h1 or d1.
@@ -300,7 +300,12 @@ func ReadBars(ctx context.Context, log *slog.Logger, req BarsRequest) (BarsPage,
 
 	switch {
 	case onlyMissingMonths(got.Months):
-		return page, fmt.Errorf("%w: %s %s %s to %s", ErrNoData, req.Instrument, req.Interval, from.Format(time.RFC3339), to.Format(time.RFC3339))
+		from, to := from.Format(time.RFC3339), to.Format(time.RFC3339)
+		named := ""
+		if req.Source == "" { // the reader did not choose it: say that Trader did
+			named = " (the default source; none was named)"
+		}
+		return page, fmt.Errorf("%w: %s %s %s to %s in source %s%s", ErrNoData, req.Instrument, req.Interval, from, to, source, named)
 	case req.Strict && !page.Coverage.Complete:
 		return page, fmt.Errorf("%w: %s %s: %d bad, %d missing and %d stale months, %d unexplained gaps, %d bars missing after the last",
 			ErrBarsIncomplete, req.Instrument, req.Interval, page.Coverage.Summary.Bad, page.Coverage.Summary.Missing,

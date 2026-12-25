@@ -303,9 +303,9 @@ func TestDataStatus_RefusesABadSourceOrFormatBeforeReading(t *testing.T) {
 		"--source", "stooq", "--from", "2024-03-01", "--to", "2024-04-01"}
 	for want, args := range map[string][]string{
 		`--format "yaml"`: statusArgs(t, root, "2024-02-01", "--format", "yaml"),
-		`source "bogus" (oanda, stooq, alpaca or composite)`: statusArgs(t, root, "2024-02-01", "--source", "bogus"),
-		"stooq has only QQQ and SPY d1":                      statusArgs(t, root, "2024-02-01", "--source", "stooq"),
-		"--source stooq needs --instrument":                  noInstrument,
+		`source "bogus" (oanda, stooq, alpaca or composite)`:                                               statusArgs(t, root, "2024-02-01", "--source", "bogus"),
+		"stooq has only EFA, GLD, IWM, QQQ, SHY, SPY, TLT, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY d1": statusArgs(t, root, "2024-02-01", "--source", "stooq"),
+		"--source stooq needs --instrument":                                                                noInstrument,
 	} {
 		t.Run(want, func(t *testing.T) {
 			out, _, err := runData(t, nil, args...)
@@ -424,4 +424,21 @@ func TestDataStatus_NoSourceReadsTheInstrumentsDefault(t *testing.T) {
 		assert.Equal(t, "composite", got.Source, interval)
 		assert.Equal(t, "d1", got.Interval, interval)
 	}
+}
+
+// With no --source, a fund with nothing in its default source says which source
+// that was (#875); a named source needs no such line.
+func TestDataStatus_NothingFoundNamesTheDefaultSource(t *testing.T) {
+	root := storetest.Root(t)
+	args := []string{"data", "status", "--config", writeConfig(t, ""), "--data-root", root,
+		"--instrument", "QQQ", "--from", "2024-03-01", "--to", "2024-04-01"}
+
+	out, _, err := runData(t, nil, args...)
+
+	assert.Error(t, err)
+	assert.Contains(t, out, "QQQ: nothing found in source alpaca, the default; name another with --source")
+	out, _, err = runData(t, nil, append(args, "--source", "alpaca")...)
+	assert.Error(t, err)
+	assert.Contains(t, out, "QQQ 2024-03: missing")
+	assert.NotContains(t, out, "nothing found")
 }

@@ -94,7 +94,7 @@ func TestDataDownloadStooq_Refusals(t *testing.T) {
 	for want, args := range map[string][]string{
 		"--from and --to do not apply":             stooqDownloadArgs(t, root, srv.URL, "--from", "2024-01-01"),
 		"has only the d1 interval":                 stooqDownloadArgs(t, root, srv.URL, "--interval", "h1"),
-		`only QQQ and SPY d1, not "IWM"`:           stooqDownloadArgs(t, root, srv.URL, "--instrument", "IWM"),
+		`XLV, XLY d1, not "DIA"`:                   stooqDownloadArgs(t, root, srv.URL, "--instrument", "DIA"),
 		"not an absolute http":                     stooqDownloadArgs(t, root, "stooq.com"),
 		"is not oanda, stooq, alpaca or composite": {"data", "download", "--source", "bogus"},
 	} {
