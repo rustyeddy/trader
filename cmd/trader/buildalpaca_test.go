@@ -20,7 +20,7 @@ func TestDataBuildAlpaca_Refusals(t *testing.T) {
 		"--from does not apply to --source alpaca": {"--instrument", "SPY", "--from", "2024-01-01"},
 		"--input does not apply":                   {"--instrument", "SPY", "--input", "x"},
 		"has only d1":                              {"--instrument", "SPY", "--interval", "h1"},
-		"supports only SPY d1":                     {"--instrument", "QQQ"},
+		"alpaca supports only EFA, GLD":            {"--instrument", "DIA"},
 		"no raw files":                             {"--instrument", "SPY"},
 	} {
 		t.Run(want, func(t *testing.T) {

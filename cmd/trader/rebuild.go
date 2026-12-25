@@ -27,7 +27,7 @@ func newRebuildCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "rebuild",
 		Short: "Rebuild a Stooq, Alpaca or composite series from its archived input, as a new version",
-		Long: `Rebuild one published trade-price series (Stooq SPY or QQQ, Alpaca SPY, composite SPY; d1) from
+		Long: `Rebuild one published trade-price series (a Stooq or Alpaca US fund, or composite SPY; d1) from
 the archived input it was built from, under the builder, calendar and availability
 policy of this binary, and publish it as a new version, keeping the previous one
 (ADR-098):

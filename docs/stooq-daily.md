@@ -1,10 +1,12 @@
-# Stooq daily bars: SPY and QQQ
+# Stooq daily bars: US funds
 
-Trader builds two equity series, SPY and QQQ daily trade-price bars, from Stooq's daily
-history (ADR-095, #735, #740). They can be built, optionally refreshed from Stooq, and
+Trader builds daily trade-price bars from Stooq's daily history for these US funds:
+SPY, QQQ, IWM, EFA, TLT, SHY, GLD and the sector funds XLB, XLE, XLF, XLI, XLK, XLP,
+XLU, XLV and XLY (ADR-095, #735, #740, #875). Several have limits: see
+[The funds added in #875](#the-funds-added-in-875). They can be built, optionally refreshed from Stooq, and
 read, and SPY can be backtested as a research-only run (#736, ADR-099): see
 `trader backtest --source stooq` in the [User's Guide](UsersGuide.md#trader-backtest).
-QQQ has no market in the engine yet.
+Only SPY has a market in the engine.
 
 Stooq is the **historical** source. Current equity data comes from Alpaca, with Stooq
 supplying the sessions before a verified cutover: the `composite` source (ADR-100, #789;
@@ -38,7 +40,36 @@ agrees (ADR-095). `trader data build` only reads its input.
 | Symbol | Member of `d_us_txt.zip` |
 |---|---|
 | SPY | `data/daily/us/nyse etfs/2/spy.us.txt` |
-| QQQ | `data/daily/us/nasdaq etfs/qqq.us.txt` |
+| QQQ, TLT, SHY | `data/daily/us/nasdaq etfs/<sym>.us.txt` |
+| IWM, EFA, GLD | `data/daily/us/nyse etfs/1/<sym>.us.txt` |
+| XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY | `data/daily/us/nyse etfs/2/<sym>.us.txt` |
+
+`<sym>` is the symbol in lower case.
+
+## The funds added in #875
+
+Built from the bundle on 2026-12-25 into a scratch root, `--snapshot-as-of 2026-09-10`,
+and counted over 2005-02-01 (QQQ: 1999-03-01) to 2026-09-10:
+
+| Fund | Good bars | Bad records | Missing sessions |
+|---|---|---|---|
+| QQQ | 6,918 | 0 | 1999-11-16 (known hole) |
+| TLT, GLD, XLB, XLE, XLK, XLU, XLY | 5,418 each | 0 | 2011-02-17 |
+| IWM | 993 | 4,425 | none after 2022-09-26, the first good bar |
+| EFA | 1,067 | 4,351 | none after 2022-06-09 |
+| SHY | 967 | 4,451 | none after 2022-11-01 |
+| XLF, XLI, XLP, XLV | 998 each | 4,420 each | none after 2022-09-19 |
+
+- **Seven funds are not complete data from Stooq** (IWM, EFA, SHY, XLF, XLI, XLP,
+  XLV): their earlier volumes are fractional, which is a bad record (ADR-095). The
+  build publishes, then fails; strict reads refuse the bad months, and a refresh
+  publishes nothing.
+- **2011-02-17** has no row for any of these funds but QQQ, as for SPY. It is not on
+  the known-holes list for them, so a strict read that covers it fails.
+- **The dividend adjustment has not been measured** for any fund but SPY and QQQ,
+  although the files say `adjustment_evidence` `observed`. On SPY, Stooq applies no
+  dividend after March 2025 (#796, ADR-100); the others probably have the same fault.
+  It matters most for TLT and SHY, whose return is mostly income.
 
 ## Refresh
 
@@ -49,7 +80,7 @@ trader data download --data-root "$root" --source stooq --instrument SPY
 This optional historical refresh brings a series up to the latest session Stooq has
 published, as a new snapshot. It is not how Trader keeps equity data current (Alpaca,
 #789), and it needs a Stooq that answers automated requests with CSV, which it did not on
-2026-12-06. Without `--instrument` it refreshes SPY and QQQ.
+2026-12-06. Without `--instrument` it refreshes every supported fund.
 
 - **One request per symbol**, no credential, no retry:
   `https://stooq.com/q/d/l/?i=d&s=spy.us` (`--base-url` changes the host). The whole

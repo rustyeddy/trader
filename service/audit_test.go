@@ -302,7 +302,7 @@ func TestAudit_RefusesWhatItCannotRun(t *testing.T) {
 	assert.Error(t, errNegative)
 	assert.ErrorIs(t, errCancelled, context.Canceled)
 	assert.ErrorContains(t, errSource, `source "bogus"`)
-	assert.ErrorContains(t, errNotStooq, "stooq has only QQQ and SPY d1")
+	assert.ErrorContains(t, errNotStooq, "stooq has only EFA, GLD, IWM, QQQ, SHY, SPY, TLT, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY d1")
 }
 
 func TestAudit_ACanonicalMonthWhoseRawIsGoneCannotBeCertified(t *testing.T) {

@@ -469,11 +469,15 @@ func readableSource(source string, instruments []string, interval string) (strin
 	}
 	for _, symbol := range instruments {
 		if !mdservice.SupportsSeries(source, symbol, interval) {
-			return "", fmt.Errorf("%s has only %s d1, not %q %q", source,
-				strings.Join(mdservice.SupportedInstruments(source, "d1"), " and "), symbol, interval)
+			return "", fmt.Errorf("%s has only %s d1, not %q %q", source, supportedList(source), symbol, interval)
 		}
 	}
 	return source, nil
+}
+
+// supportedList is the symbols source has at d1, for an error message.
+func supportedList(source string) string {
+	return strings.Join(mdservice.SupportedInstruments(source, "d1"), ", ")
 }
 
 // tradeSource reports whether source is one of trade-price series (Stooq,

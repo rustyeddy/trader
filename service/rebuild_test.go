@@ -78,11 +78,11 @@ func TestRebuildSeries_Refusals(t *testing.T) {
 	version := func() string { return currentPath(t, SourceStooq, "SPY", utc(2024, 3, 1, 0)) }
 	before := version()
 	for want, req := range map[string]RebuildRequest{
-		`source "oanda"`:             {Source: "oanda", Instrument: "SPY", Snapshot: fingerprint},
-		`stooq has only QQQ and SPY`: {Source: SourceStooq, Instrument: "IWM", Snapshot: fingerprint},
-		"no snapshot":                {Source: SourceStooq, Instrument: "SPY"},
-		"not 64 lower-case hex":      {Source: SourceStooq, Instrument: "SPY", Snapshot: "sha256:abc"},
-		"snapshot: open":             {Source: SourceStooq, Instrument: "SPY", Snapshot: "sha256:" + string(bytes.Repeat([]byte("0"), 64))},
+		`source "oanda"`:          {Source: "oanda", Instrument: "SPY", Snapshot: fingerprint},
+		`stooq has only EFA, GLD`: {Source: SourceStooq, Instrument: "DIA", Snapshot: fingerprint},
+		"no snapshot":             {Source: SourceStooq, Instrument: "SPY"},
+		"not 64 lower-case hex":   {Source: SourceStooq, Instrument: "SPY", Snapshot: "sha256:abc"},
+		"snapshot: open":          {Source: SourceStooq, Instrument: "SPY", Snapshot: "sha256:" + string(bytes.Repeat([]byte("0"), 64))},
 	} {
 		_, err := RebuildSeries(ctx, nil, req, nil)
 		require.Error(t, err, want)

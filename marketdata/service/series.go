@@ -52,18 +52,36 @@ type seriesProfile struct {
 // seriesID names a series BuildSeries supports.
 type seriesID struct{ source, instrument, interval string }
 
+// usFunds are the US funds, besides SPY, whose daily series are supported from
+// Stooq and Alpaca (#875). SPY is listed apart: it alone has a composed series.
+var usFunds = []string{
+	"EFA", "GLD", "IWM", "QQQ", "SHY", "TLT",
+	"XLB", "XLE", "XLF", "XLI", "XLK", "XLP", "XLU", "XLV", "XLY",
+}
+
 // profiles lists the supported series (ADR-095). Stooq's daily history is
 // dividend-adjusted, as observed by comparison with unadjusted-for-dividends
-// prices of each symbol (ADR-073, #728, #740). Alpaca's is requested from its
-// consolidated (SIP) feed with adjustment=all, which Alpaca documents as split
-// and dividend adjusted (ADR-098, #793).
-var profiles = map[seriesID]seriesProfile{
-	{"stooq", "QQQ", "d1"}:  stooqTotalReturn,
-	{"stooq", "SPY", "d1"}:  stooqTotalReturn,
-	{"alpaca", "SPY", "d1"}: alpacaSIPTotalReturn,
-	// Stooq's history before the cutover, rebased onto Alpaca's SIP bars (ADR-100):
-	// the adjustment is established by comparing the two over their overlap.
-	{SourceComposite, "SPY", "d1"}: compositeTotalReturn,
+// prices of SPY and QQQ (ADR-073, #728, #740); the other funds of usFunds are
+// recorded the same way but have not been measured (ADR-095, amendment of
+// #875). Alpaca's is requested from its consolidated (SIP) feed with
+// adjustment=split,dividend, which Alpaca documents as split and dividend
+// adjusted (ADR-098, #793).
+var profiles = seriesProfiles()
+
+func seriesProfiles() map[seriesID]seriesProfile {
+	m := map[seriesID]seriesProfile{
+		{"stooq", "SPY", "d1"}:  stooqTotalReturn,
+		{"alpaca", "SPY", "d1"}: alpacaSIPTotalReturn,
+		// Stooq's history before the cutover, rebased onto Alpaca's SIP bars
+		// (ADR-100): the adjustment is established by comparing the two over their
+		// overlap.
+		{SourceComposite, "SPY", "d1"}: compositeTotalReturn,
+	}
+	for _, symbol := range usFunds {
+		m[seriesID{"stooq", symbol, "d1"}] = stooqTotalReturn
+		m[seriesID{"alpaca", symbol, "d1"}] = alpacaSIPTotalReturn
+	}
+	return m
 }
 
 var (

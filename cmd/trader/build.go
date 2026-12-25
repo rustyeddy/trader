@@ -59,7 +59,10 @@ the config file, then the default ` + store.DefaultRoot + `; --instrument and
 --interval also fall back to that file.
 h1 and d1 only.
 
-With --source stooq it builds the whole history of SPY or QQQ daily trade bars
+The US funds --source stooq and alpaca support are SPY, QQQ, IWM, EFA, TLT, SHY,
+GLD, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV and XLY; composite has SPY only.
+
+With --source stooq it builds the whole history of one US fund's daily trade bars
 (canonical-trade-v1, ADR-095) from Stooq's own daily format:
 
   trader data build --source stooq --instrument SPY \
@@ -74,7 +77,7 @@ input was obtained, required the first time its bytes are built. A row that is n
 a good bar is kept as a bad record, and the command then fails after publishing.
 --instrument must be given; --interval is d1.
 
-With --source alpaca it builds SPY's daily trade bars from the raw SIP months
+With --source alpaca it builds one US fund's daily trade bars from the raw SIP months
 trader data download --source alpaca wrote (ADR-098):
 
   trader data build --source alpaca --instrument SPY

@@ -356,6 +356,31 @@ mourning) still needs a new version when it is announced, and the outside-the-
 calendar error remains the backstop. v3 includes 2028 because #795 asked for
 every year already published; that does not settle the question.
 
+*** Amendment: fifteen more US funds (owner request, 2026-12-25, #875)
+
+The owner asked for daily bars of QQQ, IWM, EFA, TLT, SHY, GLD and the nine
+original sector funds (XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY). Besides
+SPY, these have the =stooq= d1 series, with the profile of SPY's (and, under
+ADR-098, the =alpaca= one). No =composite= series and no backtest market is
+added. Known limits:
+
+- *The adjustment is not measured for the new funds.* Their files record
+  =adjustment=total-return=, =adjustment_evidence=observed=, but the comparison
+  behind "observed" was made on SPY and QQQ only. There is no evidence value for
+  "assumed from the source's other symbols", and adding one is a file format
+  change that this did not make.
+- On SPY, Stooq applies no dividend after March 2025 (#796, ADR-100). The other
+  funds probably have the same fault and have not been measured. It matters most
+  for the bond funds, whose return is mostly income.
+- *Fractional volume (section 2)* makes IWM, EFA, SHY, XLF, XLI, XLP and XLV
+  unusable from the archived bundle before the second half of 2022: every row
+  up to then is a bad record, the build fails after publishing, and strict reads
+  refuse those months. Accepting fractional volume stays a later decision.
+- All fourteen but QQQ lack 2011-02-17, as SPY does. It is not on the
+  known-holes list for them, so a strict load covering it fails.
+- The availability policy is unchanged; its venue check (=us-equity-close-v2=
+  amendment) was not repeated for each fund.
+
 ** 5. First-test execution and scope
 
 Dividend-adjusted prices are accepted for a first backtest *to verify the pipeline

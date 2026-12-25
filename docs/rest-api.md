@@ -25,7 +25,7 @@ trader serve --listen 127.0.0.1:9000 --data-root /srv/data
 | `interval` | yes | `h1` or `d1` |
 | `from` | yes | start, **inclusive**, by the bar's *opening* time. RFC 3339 (any offset is converted to UTC) or a `YYYY-MM-DD` UTC date |
 | `to` | yes | end, **exclusive**, by opening time; same formats |
-| `source` | no | where the bars come from: `oanda` (default) or `stooq`, which has only `SPY` and `QQQ`, `d1` (see [Trade-price data](#trade-price-data)) |
+| `source` | no | where the bars come from: `oanda` (default) or `stooq`, which has only [US funds](stooq-daily.md), `d1` (see [Trade-price data](#trade-price-data)) |
 | `limit` | no | page size, 1 to 10000, default 1000 |
 | `cursor` | no | `next_cursor` of the previous page; keep every other parameter (except `limit`) the same |
 | `as_of` | no | RFC 3339; keep only the bars that were available at that instant (see Look-ahead) |
@@ -78,7 +78,7 @@ An unknown or repeated parameter is a `400`, so a typo is never silently ignored
 
 ## Trade-price data
 
-`source=stooq` serves SPY and QQQ daily **trade** bars (ADR-095; [how to build them](stooq-daily.md)).
+`source=stooq` serves US fund daily **trade** bars (ADR-095; [how to build them](stooq-daily.md)).
 Each bar has `trade` and no `bid`, `ask` or `mid`. `time` is 09:30 New York and
 `available_at` the scheduled close, 16:00 or 13:00 on an early close; before 2009-03-01
 it is 15 minutes later (16:15 or 13:15), when these funds stopped trading then. `volume` counts
@@ -104,7 +104,7 @@ by every later dividend. A series is one snapshot. Check that every page has the
 exchange closures are not gaps; any other missing session is an `unexplained` gap.
 `data` is absent for `oanda`.
 
-`source=alpaca` serves SPY daily trade bars from Alpaca's consolidated (SIP) feed
+`source=alpaca` serves the same funds' daily trade bars from Alpaca's consolidated (SIP) feed
 (ADR-098; [how to download and build them](alpaca-daily.md)). They are like Stooq's, with
 two differences: `available_at` is 04:15 New York on the next day (`"availability_policy":
 "us-equity-overnight-v1"`), after the overnight session that follows the bar's date and the

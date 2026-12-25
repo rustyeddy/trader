@@ -1,8 +1,10 @@
 package service
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
+	"github.com/rustyeddy/trader/num"
 	"io/fs"
 	"strings"
 	"testing"
@@ -83,8 +85,8 @@ func TestBuildStooq_Errors(t *testing.T) {
 		want   string
 		is     error
 	}{
-		"another instrument": {mutate: func(r *StooqBuildRequest) { r.Instrument = "IWM" }, want: "only SPY and QQQ d1"},
-		"another interval":   {mutate: func(r *StooqBuildRequest) { r.Interval = "h1" }, want: "only SPY and QQQ d1"},
+		"another instrument": {mutate: func(r *StooqBuildRequest) { r.Instrument = "DIA" }, want: "only EFA, GLD, IWM, QQQ, SHY, SPY, TLT, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY d1"},
+		"another interval":   {mutate: func(r *StooqBuildRequest) { r.Interval = "h1" }, want: "only EFA, GLD, IWM, QQQ, SHY, SPY, TLT, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY d1"},
 		"no input":           {mutate: func(r *StooqBuildRequest) { r.Input = "" }, want: "no input"},
 		"missing input":      {mutate: func(r *StooqBuildRequest) { r.Input = "stooq/raw/none" }, is: fs.ErrNotExist},
 		"no date":            {mutate: func(r *StooqBuildRequest) { r.SnapshotAsOf = "" }, is: mdservice.ErrSnapshotDate},
@@ -112,7 +114,7 @@ func TestReadBars_RefusesOtherStooqSeriesAndMixedSnapshots(t *testing.T) {
 	ctx := context.Background()
 	req := BarsRequest{Source: "stooq", Instrument: "SPY", Interval: "d1", From: utc(2024, 3, 1, 0), To: utc(2024, 5, 1, 0)}
 	for _, mutate := range []func(*BarsRequest){
-		func(r *BarsRequest) { r.Instrument = "IWM" }, func(r *BarsRequest) { r.Interval = "h1" },
+		func(r *BarsRequest) { r.Instrument = "DIA" }, func(r *BarsRequest) { r.Interval = "h1" },
 		func(r *BarsRequest) { r.Source = "dukascopy" },
 	} {
 		other := req
@@ -359,22 +361,26 @@ func TestRefreshStooq_AFailedRefreshKeepsTheLastGoodSeriesAndTheRestCarryOn(t *t
 func TestRefreshStooq_RefreshesEverySupportedSymbolByDefault(t *testing.T) {
 	storetest.Root(t)
 	body := downloadRows("500.5", "2024-03-05")
-	f := &fakeStooq{bodies: map[string]string{"SPY": body, "QQQ": body}, retrieved: afterTuesday}
+	all := mdservice.SupportedInstruments("stooq", "d1")
+	f := &fakeStooq{bodies: map[string]string{}, retrieved: afterTuesday}
+	for _, symbol := range all {
+		f.bodies[symbol] = body
+	}
 
 	got, err := refresh(t, f, afterTuesday)
 
 	require.NoError(t, err)
-	assert.Equal(t, []string{"QQQ", "SPY"}, f.calls)
-	assert.Len(t, got, 2)
+	assert.Equal(t, all, f.calls)
+	assert.Len(t, got, len(all))
 }
 
 func TestRefreshStooq_RefusesBeforeAnyRequest(t *testing.T) {
 	storetest.Root(t)
 	f := &fakeStooq{}
 
-	_, err := refresh(t, f, afterTuesday, "SPY", "IWM")
+	_, err := refresh(t, f, afterTuesday, "SPY", "DIA")
 
-	assert.ErrorContains(t, err, `stooq supports only QQQ and SPY d1, not "IWM"`)
+	assert.ErrorContains(t, err, `stooq supports only EFA, GLD, IWM, QQQ, SHY, SPY, TLT, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY d1, not "DIA"`)
 	assert.Empty(t, f.calls)
 
 	cancelled, cancel := context.WithCancel(context.Background())
@@ -393,4 +399,33 @@ func TestDownloadStooq_RefusesABadBaseURLBeforeAnyRequest(t *testing.T) {
 	err := DownloadStooq(context.Background(), nil, StooqConfig{BaseURL: "ftp://stooq.com"}, StooqRefreshRequest{}, nil)
 
 	assert.ErrorContains(t, err, "not an absolute http or https URL")
+}
+
+// A fund of #875 other than SPY and QQQ builds from a bundle member and reads back.
+func TestBuildStooq_AnotherFundFromABundleEndToEnd(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create("data/daily/us/nasdaq etfs/tlt.us.txt")
+	require.NoError(t, err)
+	_, err = w.Write([]byte(stooqHeader + "TLT.US,D,20240327,000000,94.5,95,94,94.8,100,0\r\n" +
+		"TLT.US,D,20240328,000000,94.8,95.5,94.6,95.2,200,0\r\n"))
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+	require.NoError(t, store.Write(ctx, "stooq/raw/bundle.zip", buf.Bytes()))
+
+	got, err := BuildStooq(ctx, nil, StooqBuildRequest{Instrument: "TLT", Interval: "d1", Input: "stooq/raw/bundle.zip",
+		Member: "data/daily/us/nasdaq etfs/tlt.us.txt", SnapshotAsOf: "2026-09-10"}, nil)
+	require.NoError(t, err)
+	assert.NotEmpty(t, got.Version)
+
+	page, err := ReadBars(ctx, nil, BarsRequest{Source: "stooq", Instrument: "TLT", Interval: "d1",
+		From: utc(2024, 3, 1, 0), To: utc(2024, 4, 1, 0)})
+	require.NoError(t, err)
+	require.Len(t, page.Bars, 2)
+	assert.Equal(t, "TLT", page.Bars[1].Instrument)
+	assert.Equal(t, num.MustParsePrice("95.2"), page.Bars[1].Trade.Close)
+	require.NotNil(t, page.Data)
+	assert.Equal(t, "total-return", page.Data.Adjustment)
 }

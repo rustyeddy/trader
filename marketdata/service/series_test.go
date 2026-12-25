@@ -251,7 +251,7 @@ func TestBuildSeries_RefusalsWriteNothing(t *testing.T) {
 	}{
 		"no bytes":               {func(s *Snapshot) { s.Data = nil }, ErrInvalidRequest},
 		"no partitions":          {func(s *Snapshot) { s.Partitions = nil }, ErrInvalidRequest},
-		"another symbol":         {func(s *Snapshot) { s.Partitions[0].Instrument = "IWM" }, ErrUnsupportedSeries},
+		"another symbol":         {func(s *Snapshot) { s.Partitions[0].Instrument = "DIA" }, ErrUnsupportedSeries},
 		"another source":         {func(s *Snapshot) { s.Partitions[0].Source = "alpaca" }, ErrUnsupportedSeries},
 		"mixed series":           {func(s *Snapshot) { s.Partitions[1].Interval = "h1" }, marketdata.ErrInvalidSource},
 		"months unordered":       {func(s *Snapshot) { s.Partitions[0], s.Partitions[1] = s.Partitions[1], s.Partitions[0] }, marketdata.ErrInvalidSource},
@@ -512,7 +512,20 @@ func TestBuildSeries_StrictRefusesWhenAMonthOnDiskCannotBeRead(t *testing.T) {
 }
 
 func TestSupportedInstruments(t *testing.T) {
-	assert.Equal(t, []string{"QQQ", "SPY"}, SupportedInstruments("stooq", "d1"))
+	funds := []string{"EFA", "GLD", "IWM", "QQQ", "SHY", "SPY", "TLT", "XLB", "XLE", "XLF", "XLI", "XLK", "XLP", "XLU", "XLV", "XLY"}
+	for _, source := range []string{"stooq", "alpaca"} {
+		assert.Equal(t, funds, SupportedInstruments(source, "d1"), source)
+		for _, symbol := range funds {
+			assert.True(t, SupportsSeries(source, symbol, "d1"), "%s %s", source, symbol)
+			assert.False(t, SupportsSeries(source, symbol, "h1"), "%s %s h1", source, symbol)
+		}
+		assert.False(t, SupportsSeries(source, "DIA", "d1"), source)
+	}
+	for _, symbol := range funds {
+		assert.Equal(t, symbol == "SPY", SupportsSeries(SourceComposite, symbol, "d1"), "composite %s", symbol)
+		assert.Equal(t, symbol == "SPY", Composes(SourceComposite, symbol, "d1"), "composes %s", symbol)
+	}
+	assert.Equal(t, []string{"SPY"}, SupportedInstruments(SourceComposite, "d1"))
 	assert.Empty(t, SupportedInstruments("stooq", "h1"))
 	assert.Empty(t, SupportedInstruments("oanda", "d1"))
 }

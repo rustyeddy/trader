@@ -633,18 +633,22 @@ func TestBacktestSource(t *testing.T) {
 	}
 }
 
-// An omitted source is the instruments' default (#821): composite SPY, Stooq QQQ
-// until Alpaca has it, OANDA for a pair; a pair and an equity have none.
+// An omitted source is the instruments' default (#821): composite SPY, Alpaca QQQ
+// (it has no composite), OANDA for a pair; a pair and an equity have none.
 func TestBacktestSource_AnOmittedSourceIsTheInstrumentsDefault(t *testing.T) {
 	for _, tc := range []struct {
 		instruments []string
 		want        string
-	}{{[]string{"SPY"}, SourceComposite}, {[]string{"QQQ"}, SourceStooq}, {[]string{"EURUSD", "USDJPY"}, SourceOANDA}} {
+	}{{[]string{"SPY"}, SourceComposite}, {[]string{"EURUSD", "USDJPY"}, SourceOANDA}} {
 		got, err := backtestSource("", tc.instruments, "d1")
 		require.NoError(t, err, tc.instruments)
 		assert.Equal(t, tc.want, got, tc.instruments)
 	}
-	_, err := backtestSource("", []string{"EURUSD", "SPY"}, "d1")
+	// Alpaca is not a source Trader can backtest, so a fund that defaults to it
+	// needs a named source.
+	_, err := backtestSource("", []string{"QQQ"}, "d1")
+	assert.ErrorContains(t, err, `source "alpaca" is not supported`)
+	_, err = backtestSource("", []string{"EURUSD", "SPY"}, "d1")
 	assert.EqualError(t, err, "no one default source for EURUSD,SPY: EURUSD reads from oanda and SPY from composite; name a source")
 }
 
@@ -1156,7 +1160,7 @@ func TestRunBacktest_AStooqRunMustBeAcceptedAsResearchOnly(t *testing.T) {
 	req = spyRequest(t)
 	req.Interval = "h1"
 	_, err = RunBacktest(context.Background(), nil, req)
-	require.ErrorContains(t, err, `stooq has only QQQ and SPY d1`)
+	require.ErrorContains(t, err, `stooq has only EFA, GLD, IWM, QQQ, SHY, SPY, TLT, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY d1`)
 }
 
 // An OANDA run records no evidence class and no data object, as before.

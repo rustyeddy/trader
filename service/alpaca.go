@@ -92,7 +92,7 @@ func alpacaClient(cfg AlpacaConfig) (*alpaca.Client, error) {
 // adjusted for splits and dividends, from alpaca.HistoryStart to the latest bar
 // final at req.Now, and keeps it as the symbol's raw months
 // (alpaca.WriteRaw): every month is rewritten, so the raw files are one download,
-// on one adjustment basis. Only the supported series are fetched (SPY d1). report
+// on one adjustment basis. Only the supported d1 series are fetched. report
 // (may be nil) is called for each month written. Nothing is built; see
 // BuildAlpaca. log may be nil.
 func DownloadAlpacaRaw(ctx context.Context, log *slog.Logger, f AlpacaFetcher, req AlpacaDownloadRequest, report func(AlpacaRawMonth)) (AlpacaDownload, error) {
@@ -100,7 +100,7 @@ func DownloadAlpacaRaw(ctx context.Context, log *slog.Logger, f AlpacaFetcher, r
 		log = slog.New(slog.DiscardHandler)
 	}
 	if !mdservice.SupportsSeries(alpaca.Source, req.Instrument, "d1") {
-		return AlpacaDownload{}, fmt.Errorf("download: alpaca supports only SPY d1, not %q", req.Instrument)
+		return AlpacaDownload{}, fmt.Errorf("download: alpaca supports only %s d1, not %q", supportedList(alpaca.Source), req.Instrument)
 	}
 	if req.Now.IsZero() {
 		return AlpacaDownload{}, errors.New("download: no retrieval time")
@@ -161,7 +161,7 @@ func BuildAlpaca(ctx context.Context, log *slog.Logger, req AlpacaBuildRequest, 
 		log = slog.New(slog.DiscardHandler)
 	}
 	if !mdservice.SupportsSeries(alpaca.Source, req.Instrument, "d1") {
-		return AlpacaBuild{}, fmt.Errorf("build: alpaca supports only SPY d1, not %q", req.Instrument)
+		return AlpacaBuild{}, fmt.Errorf("build: alpaca supports only %s d1, not %q", supportedList(alpaca.Source), req.Instrument)
 	}
 	builtAt := req.BuiltAt
 	if builtAt.IsZero() {

@@ -81,7 +81,7 @@ func TestDownloadAlpacaRaw_Refusals(t *testing.T) {
 		f   *fakeDaily
 		req AlpacaDownloadRequest
 	}{
-		"unsupported symbol":  {&fakeDaily{}, AlpacaDownloadRequest{Instrument: "QQQ", Now: now}},
+		"unsupported symbol":  {&fakeDaily{}, AlpacaDownloadRequest{Instrument: "DIA", Now: now}},
 		"no time":             {&fakeDaily{}, AlpacaDownloadRequest{Instrument: "SPY"}},
 		"the provider failed": {&fakeDaily{err: errors.New("http 403")}, AlpacaDownloadRequest{Instrument: "SPY", Now: now}},
 		"no bars":             {&fakeDaily{}, AlpacaDownloadRequest{Instrument: "SPY", Now: now}},
@@ -213,8 +213,8 @@ func TestAlpacaRefresh_FailuresKeepTheLastGoodSeries(t *testing.T) {
 
 func TestBuildAlpaca_Refusals(t *testing.T) {
 	storetest.Root(t)
-	_, err := BuildAlpaca(context.Background(), nil, AlpacaBuildRequest{Instrument: "QQQ"}, nil)
-	assert.ErrorContains(t, err, "only SPY d1")
+	_, err := BuildAlpaca(context.Background(), nil, AlpacaBuildRequest{Instrument: "DIA"}, nil)
+	assert.ErrorContains(t, err, "not \"DIA\"")
 	_, err = BuildAlpaca(context.Background(), nil, AlpacaBuildRequest{Instrument: "SPY"}, nil)
 	assert.ErrorIs(t, err, alpaca.ErrNoRaw)
 	require.NoError(t, store.Write(context.Background(), "alpaca/raw/SPY/2024/11/SPY-2024-11-d1-sip-split-dividend.csv", []byte("junk\n")))
@@ -277,4 +277,26 @@ func TestAlpacaStatusAndAudit_NameTheFeedAndApplyTheStrictCoverageCheck(t *testi
 	empty.AllowMissing = true
 	_, err = Audit(ctx, nil, empty)
 	require.NoError(t, err)
+}
+
+// A fund of #875 other than SPY and QQQ downloads, builds and reads back.
+func TestAlpaca_AnotherFundDownloadsAndBuildsEndToEnd(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	f := &fakeDaily{bars: novemberBars("600")}
+	now := utc(2024, 12, 1, 12)
+
+	_, err := DownloadAlpacaRaw(ctx, nil, f, AlpacaDownloadRequest{Instrument: "XLK", Now: now}, nil)
+	require.NoError(t, err)
+	require.Len(t, f.reqs, 1)
+	assert.Equal(t, "XLK", f.reqs[0].Symbol)
+	built, err := BuildAlpaca(ctx, nil, AlpacaBuildRequest{Instrument: "XLK", BuiltAt: now}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "sip", built.Feed)
+
+	page, err := ReadBars(ctx, nil, BarsRequest{Instrument: "XLK", Interval: "d1", From: utc(2024, 11, 1, 0), To: utc(2024, 12, 1, 0)})
+	require.NoError(t, err, "an unqualified read of XLK reads Alpaca")
+	require.Len(t, page.Bars, 4)
+	require.NotNil(t, page.Data)
+	assert.Equal(t, "sip", page.Data.Feed)
 }
