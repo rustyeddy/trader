@@ -211,15 +211,19 @@ func TestSettings_APreConversionRecordRoundTrips(t *testing.T) {
 	assert.Equal(t, legacy, string(got))
 }
 
-// A Stooq run records SPY's limits and is research-only; an FX run records
-// neither SPY nor any evidence.
+// A Stooq run records the US ETFs' limits and is research-only; an FX run records
+// none of them, and no evidence.
 func TestRunSettingsForAndEvidence_OfAStooqRun(t *testing.T) {
 	settings, err := RunSettingsFor("stooq")
 	require.NoError(t, err)
 	assert.Empty(t, settings.Source, "the source is the caller's to set")
 	got, err := json.Marshal(settings.Instruments)
 	require.NoError(t, err)
-	assert.JSONEq(t, `[{"instrument": "SPY", "margin_rate": "1", "min_units": "1", "unit_step": "1",
+	assert.JSONEq(t, `[{"instrument": "PSQ", "margin_rate": "1", "min_units": "1", "unit_step": "1",
+		"entry_buffer_rate": "0.02", "quote_currency": "USD", "conversion": "none"},
+		{"instrument": "SH", "margin_rate": "1", "min_units": "1", "unit_step": "1",
+		"entry_buffer_rate": "0.02", "quote_currency": "USD", "conversion": "none"},
+		{"instrument": "SPY", "margin_rate": "1", "min_units": "1", "unit_step": "1",
 		"entry_buffer_rate": "0.02", "quote_currency": "USD", "conversion": "none"}]`, string(got))
 	assert.Equal(t, EntryPolicyPriceBound, settings.EntryPolicy)
 
@@ -229,7 +233,7 @@ func TestRunSettingsForAndEvidence_OfAStooqRun(t *testing.T) {
 
 	composite, err := RunSettingsFor("composite")
 	require.NoError(t, err)
-	assert.Equal(t, settings, composite, "the composed series trades the same SPY market")
+	assert.Equal(t, settings, composite, "the composed series trades the same markets")
 	evidence, err = RunEvidence("composite")
 	require.NoError(t, err)
 	assert.Equal(t, &Evidence{Class: "research-only", Reasons: []string{"adjusted-prices", "no-bid-or-ask", "costs-none", "composed-sources"}}, evidence)
@@ -240,7 +244,7 @@ func TestRunSettingsForAndEvidence_OfAStooqRun(t *testing.T) {
 		assert.Nil(t, evidence, source)
 		fx, err := RunSettingsFor(source)
 		require.NoError(t, err)
-		assert.Len(t, fx.Instruments, 7, "no SPY in an FX run's settings")
+		assert.Len(t, fx.Instruments, 7, "no ETF in an FX run's settings")
 		plain, err := RunSettings()
 		require.NoError(t, err)
 		assert.Equal(t, plain, fx, "RunSettings is an FX run's")

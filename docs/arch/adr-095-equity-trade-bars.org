@@ -388,6 +388,22 @@ added. Known limits:
 - The availability policy is unchanged; its venue check (=us-equity-close-v2=
   amendment) was not repeated for each fund.
 
+*** Amendment: the inverse ETFs SH and PSQ (2026-12-29, #884)
+
+SH (ProShares Short S&P500) and PSQ (ProShares Short QQQ) are added as USD ETFs,
+with =d1= series from =stooq=, =alpaca= and =composite= (the rule shared by the
+other funds, ADR-100 section 12) and a backtest market each (ADR-099). Their
+prices are their own, never derived from SPY or QQQ. Known limits:
+
+- Their history, gaps and Stooq/Alpaca overlap have not yet been measured.
+- Their Stooq files record =adjustment_evidence=unverified=. Stooq applies no
+  SPY dividend after March 2025 (#796); these funds may have the same fault.
+- Whether each source adjusts correctly for their splits, including reverse
+  splits, has not been checked.
+- They have no reviewed known holes. If they lack 2011-02-17, as the other ETFs
+  do in Stooq's history, a strict load across it fails until the hole is
+  reviewed and listed.
+
 ** 5. First-test execution and scope
 
 Dividend-adjusted prices are accepted for a first backtest *to verify the pipeline

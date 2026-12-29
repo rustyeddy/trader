@@ -1,12 +1,14 @@
 # Stooq daily bars: US funds
 
 Trader builds daily trade-price bars from Stooq's daily history for these US funds:
-SPY, QQQ, IWM, EFA, TLT, SHY, GLD and the sector funds XLB, XLE, XLF, XLI, XLK, XLP,
-XLU, XLV and XLY (ADR-095, #735, #740, #875). Several have limits: see
-[The funds added in #875](#the-funds-added-in-875). They can be built, optionally refreshed from Stooq, and
-read, and SPY can be backtested as a research-only run (#736, ADR-099): see
-`trader backtest --source stooq` in the [User's Guide](UsersGuide.md#trader-backtest).
-Only SPY has a market in the engine.
+SPY, QQQ, IWM, EFA, TLT, SHY, GLD, the sector funds XLB, XLE, XLF, XLI, XLK, XLP,
+XLU, XLV and XLY, and the inverse ETFs SH and PSQ (ADR-095, #735, #740, #875, #884).
+Several have limits: see [The funds added in #875](#the-funds-added-in-875) and
+[SH and PSQ](#sh-and-psq-884). They can be built, optionally refreshed from Stooq, and
+read, and SPY, SH and PSQ can be backtested as a research-only run (#736, #884,
+ADR-099): see `trader backtest --source stooq` in the
+[User's Guide](UsersGuide.md#trader-backtest). The other funds have no market in the
+engine.
 
 Stooq is the **historical** source. Current equity data comes from Alpaca, with Stooq
 supplying the sessions before a verified cutover: the `composite` source (ADR-100, #789, #878;
@@ -44,7 +46,12 @@ agrees (ADR-095). `trader data build` only reads its input.
 | IWM, EFA, GLD | `data/daily/us/nyse etfs/1/<sym>.us.txt` |
 | XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY | `data/daily/us/nyse etfs/2/<sym>.us.txt` |
 
-`<sym>` is the symbol in lower case.
+`<sym>` is the symbol in lower case. The members for SH and PSQ are not recorded here;
+find them in your bundle:
+
+```sh
+unzip -Z1 <bundle> | grep -iE '/(sh|psq)\.us\.txt$'
+```
 
 ## The funds added in #875
 
@@ -67,6 +74,23 @@ and counted over 2005-02-01 (QQQ: 1999-03-01) to 2026-09-10:
   their files say `adjustment_evidence` `unverified` (SPY and QQQ: `observed`). On SPY,
   Stooq applies no dividend after March 2025 (#796, ADR-100); the others probably have
   the same fault. It matters most for TLT and SHY, whose return is mostly income.
+
+## SH and PSQ (#884)
+
+SH (ProShares Short S&P500) and PSQ (ProShares Short QQQ) are USD ETFs, built from
+their own rows like any other fund. Their prices are never derived from SPY or QQQ.
+
+- **History, gaps and the Stooq/Alpaca overlap have not yet been measured.** The
+  snapshot, `trader data status`, `trader data audit` and the composition check report
+  them once the series are built.
+- **The Stooq adjustment is `unverified`.** Stooq applies no SPY dividend after March
+  2025 (#796), and these funds may have the same fault.
+- **Splits are not checked.** Whether each source adjusts correctly for the funds'
+  splits, including reverse splits, has not been checked.
+- **No reviewed known holes.** Stooq lacks 2011-02-17 for the other ETFs, so SH and PSQ
+  may lack it too. If they do, a strict read or backtest across that date fails as an
+  unexplained gap until the hole is reviewed and listed.
+- **Composition is refused** if the level check at the cutover fails.
 
 ## Refresh
 

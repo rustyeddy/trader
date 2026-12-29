@@ -316,7 +316,7 @@ func TestRunBacktest_ACompositeRepublishedBetweenTheLoadsFailsTheRun(t *testing.
 func TestBuildComposite_Refusals(t *testing.T) {
 	storetest.Root(t)
 	_, err := BuildComposite(context.Background(), nil, CompositeBuildRequest{Instrument: "DIA"}, nil)
-	assert.ErrorContains(t, err, `composite has only EFA, GLD, IWM, QQQ, SHY, SPY,`)
+	assert.ErrorContains(t, err, `composite has only EFA, GLD, IWM, PSQ, QQQ, SH, SHY, SPY,`)
 	_, err = BuildComposite(context.Background(), nil, CompositeBuildRequest{Instrument: "SPY"}, nil)
 	assert.ErrorIs(t, err, ErrComposition, "no published inputs")
 	_, err = RefreshComposite(context.Background(), nil, &fakeDaily{}, CompositeRefreshRequest{Instrument: "DIA"}, nil)
@@ -395,6 +395,37 @@ func publishHistory(t *testing.T, symbol string, from time.Time, skip ...string)
 	require.NoError(t, err)
 	_, err = BuildComposite(ctx, nil, CompositeBuildRequest{Instrument: symbol, BuiltAt: afterAugust31}, nil)
 	require.NoError(t, err)
+}
+
+// TestReadBars_AnInverseETFFromEachSource (#884): SH and PSQ build and read back
+// from Stooq, Alpaca and the composite, each on its own bars, with no SPY or QQQ
+// series on disk, and with the adjustment evidence of each source.
+func TestReadBars_AnInverseETFFromEachSource(t *testing.T) {
+	for _, symbol := range []string{"SH", "PSQ"} {
+		t.Run(symbol, func(t *testing.T) {
+			storetest.Root(t)
+			publishHistory(t, symbol, utc(2022, 5, 2, 0))
+
+			for source, want := range map[string]struct{ evidence, firstDate, firstClose string }{
+				SourceStooq:     {"unverified", "2022-05-02", "300"},
+				"alpaca":        {"documented", "2022-06-01", "600"},
+				SourceComposite: {"unverified", "2022-05-02", "600"}, // Stooq's, rebased
+			} {
+				from, err := time.Parse(time.DateOnly, want.firstDate)
+				require.NoError(t, err)
+				page, err := ReadBars(context.Background(), nil, BarsRequest{Source: source, Instrument: symbol, Interval: "d1",
+					From: from, To: utc(2022, 9, 1, 0), Strict: true})
+
+				require.NoError(t, err, source)
+				require.NotEmpty(t, page.Bars, source)
+				assert.Equal(t, symbol, page.Bars[0].Instrument, source)
+				assert.Equal(t, want.firstDate, page.Bars[0].Time.Format(time.DateOnly), source)
+				assert.Equal(t, want.firstClose, page.Bars[0].Trade.Close.String(), source)
+				require.NotNil(t, page.Data, source)
+				assert.Equal(t, want.evidence, page.Data.AdjustmentEvidence, source)
+			}
+		})
+	}
 }
 
 // requestComposite dry-runs a request for symbol's composite from from.

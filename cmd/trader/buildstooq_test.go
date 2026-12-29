@@ -78,7 +78,7 @@ func TestDataBuildStooq_Refusals(t *testing.T) {
 		"--from and --to do not apply": with("--from", "2024-01-01"),
 		"exactly one --instrument":     stooqArgs(t, root, "--input", stooqInput),
 		"needs --input":                stooqArgs(t, root, "--instrument", "SPY"),
-		"only EFA, GLD, IWM, QQQ, SHY, SPY, TLT, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY d1": with("--interval", "h1"),
+		"only EFA, GLD, IWM, PSQ, QQQ, SH, SHY, SPY, TLT, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY d1": with("--interval", "h1"),
 		"is not a ZIP": with("--member", "x"),
 		"is not oanda, stooq, alpaca or composite": {"data", "build", "--source", "dukascopy"},
 		"--input applies only to --source ":        {"data", "build", "--input", "x"},

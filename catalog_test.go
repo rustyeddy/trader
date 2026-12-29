@@ -756,28 +756,34 @@ func TestNewCatalog_ChecksTheEntryBufferRate(t *testing.T) {
 	}
 }
 
-// A Stooq run's one market (ADR-095, ADR-099).
-func TestStooqCatalog_HoldsSPY(t *testing.T) {
+// A Stooq run's markets: the US ETFs (ADR-095, ADR-099, #884).
+func TestStooqCatalog_HoldsTheUSETFs(t *testing.T) {
 	c := must1(stooqCatalog())
 
-	assert.Equal(t, []string{"SPY"}, c.keys())
-	spy := c.byKey["SPY"]
-	assert.Equal(t, instr.ETFID("ARCX", "SPY"), spy.instrument.ID())
-	assert.Equal(t, num.MustParsePrice("0.00000001"), spy.tick, "adjusted prices are never rounded")
-	assert.Equal(t, oneUnit, spy.unitStep, "whole shares")
-	assert.Equal(t, oneUnit, spy.minUnits())
-	assert.Equal(t, rateOne, spy.rules.marginRate, "a cash account")
-	assert.Equal(t, usdCurrency, spy.quote)
-	assert.Nil(t, spy.rules.entryBuffer)
-	require.NotNil(t, spy.rules.entryBufferRate)
-	assert.Equal(t, num.MustParseRate("0.02"), *spy.rules.entryBufferRate)
-	assert.True(t, spy.listing.Tradable())
+	assert.Equal(t, []string{"PSQ", "SH", "SPY"}, c.keys())
+	for _, symbol := range c.keys() {
+		m := c.byKey[symbol]
+		assert.Equal(t, instr.ETFID("ARCX", symbol), m.instrument.ID(), symbol)
+		assert.Equal(t, "ARCX", m.listing.Venue(), symbol)
+		assert.Equal(t, symbol, m.listing.Symbol())
+		assert.Equal(t, num.MustParsePrice("0.00000001"), m.tick, "%s: adjusted prices are never rounded", symbol)
+		assert.Equal(t, oneUnit, m.unitStep, "%s: whole shares", symbol)
+		assert.Equal(t, oneUnit, m.minUnits(), symbol)
+		assert.True(t, m.rules.maxUnits.IsZero(), "%s: no maximum", symbol)
+		assert.Equal(t, rateOne, m.rules.marginRate, "%s: a cash account", symbol)
+		assert.Equal(t, usdCurrency, m.quote, symbol)
+		assert.Nil(t, m.rules.entryBuffer, symbol)
+		require.NotNil(t, m.rules.entryBufferRate, symbol)
+		assert.Equal(t, num.MustParseRate("0.02"), *m.rules.entryBufferRate, symbol)
+		assert.True(t, m.listing.Tradable(), symbol)
+	}
+	assert.NotSame(t, c.byKey["SPY"].rules.entryBufferRate, c.byKey["SH"].rules.entryBufferRate, "each its own copy")
 	assert.Equal(t, []string{ReasonAdjustedPrices, ReasonNoBidOrAsk, ReasonCostsNone}, c.researchOnly)
 	assert.Empty(t, testMarkets().researchOnly, "an FX run is not research-only by its markets")
 }
 
-// A composite run's one market is the Stooq run's SPY (ADR-100), research-only
-// for one more reason.
+// A composite run's markets are the Stooq run's (ADR-100), research-only for
+// one more reason.
 func TestCompositeCatalog_HoldsTheStooqMarketWithOneMoreReason(t *testing.T) {
 	c, stooq := must1(compositeCatalog()), must1(stooqCatalog())
 
@@ -785,10 +791,11 @@ func TestCompositeCatalog_HoldsTheStooqMarketWithOneMoreReason(t *testing.T) {
 	assert.Equal(t, []string{ReasonAdjustedPrices, ReasonNoBidOrAsk, ReasonCostsNone, ReasonComposedSources}, c.researchOnly)
 }
 
-// A Stooq or composite run trades SPY; any other source the FX markets, as before.
+// A Stooq or composite run trades the US ETFs; any other source the FX markets,
+// as before.
 func TestCatalogFor_ChoosesTheMarketsByTheSource(t *testing.T) {
-	assert.Equal(t, []string{"SPY"}, must1(catalogFor("stooq")).keys())
-	assert.Equal(t, []string{"SPY"}, must1(catalogFor("composite")).keys())
+	assert.Equal(t, []string{"PSQ", "SH", "SPY"}, must1(catalogFor("stooq")).keys())
+	assert.Equal(t, []string{"PSQ", "SH", "SPY"}, must1(catalogFor("composite")).keys())
 	for _, source := range []string{"", "oanda", "test"} {
 		assert.Equal(t, testMarkets().keys(), must1(catalogFor(source)).keys(), source)
 	}

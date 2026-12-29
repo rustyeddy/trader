@@ -452,13 +452,13 @@ func defaultCatalog() (*catalog, error) {
 
 // sourceStooq is the source whose bars the engine trades on stooqCatalog. Which
 // markets a run trades is chosen by the source of its bars
-// (marketdata.Series.Source): SPY is in the catalog only of a Stooq run, so the
-// settings an FX run records do not change (ADR-095). Which sources a run may name
-// is the application's to check, not the engine's.
+// (marketdata.Series.Source): the US ETFs are in the catalog only of a Stooq or
+// composite run, so the settings an FX run records do not change (ADR-095). Which
+// sources a run may name is the application's to check, not the engine's.
 const sourceStooq = "stooq"
 
-// sourceComposite is the source of the SPY series composed from Stooq's history
-// and Alpaca's SIP bars (ADR-100), traded on compositeCatalog.
+// sourceComposite is the source of the series composed from Stooq's history and
+// Alpaca's SIP bars (ADR-100), traded on compositeCatalog.
 const sourceComposite = "composite"
 
 // catalogFor is the catalog of a run on bars from source: stooqCatalog for
@@ -474,55 +474,63 @@ func catalogFor(source string) (*catalog, error) {
 	return defaultCatalog()
 }
 
-// spyEntryBufferRate is SPY's entry buffer as a fraction of its sizing price
-// (ADR-099): 2%, the smallest whole percent that covers 99% of the
-// next-session opens of the Stooq SPY series, 2005-02-25 to 2026-09-10, on the
-// side a long buys (99.06%; 1%: 95.40%). A rate, not a price, because the
-// dividend adjustment scales every earlier price: a rate admits the same
-// entries whatever the adjustment factor, and a price distance would not.
-var spyEntryBufferRate = num.MustParseRate("0.02")
+// etfEntryBufferRate is the entry buffer of a US ETF market as a fraction of its
+// sizing price (ADR-099). The 2% was measured on SPY only: it is the smallest
+// whole percent that covers 99% of the next-session opens of the Stooq SPY
+// series, 2005-02-25 to 2026-09-10, on the side a long buys (99.06%; 1%:
+// 95.40%). It is applied to SH and PSQ without measurement (#884). A lower
+// coverage for them, PSQ especially, would mean more entries rejected past the
+// price bound, not worse fills. A rate, not a price, because the dividend
+// adjustment scales every earlier price: a rate admits the same entries whatever
+// the adjustment factor, and a price distance would not.
+var etfEntryBufferRate = num.MustParseRate("0.02")
 
-// stooqCatalog is the market of a run on Stooq's daily trade bars (ADR-095,
-// ADR-099), spyCatalog's SPY, and every run on it is research-only: Stooq's daily
-// prices are dividend-adjusted trade prices (ADR-073, ADR-095), and no
-// commission, spread or slippage is charged on them. QQQ, which Stooq also
-// serves, has no market yet.
+// stooqCatalog is the markets of a run on Stooq's daily trade bars (ADR-095,
+// ADR-099), etfCatalog's SPY, SH and PSQ, and every run on them is
+// research-only: Stooq's daily prices are dividend-adjusted trade prices
+// (ADR-073, ADR-095), and no commission, spread or slippage is charged on them.
+// QQQ and the other funds Stooq also serves have no market yet.
 func stooqCatalog() (*catalog, error) {
-	return spyCatalog(ReasonAdjustedPrices, ReasonNoBidOrAsk, ReasonCostsNone)
+	return etfCatalog(ReasonAdjustedPrices, ReasonNoBidOrAsk, ReasonCostsNone)
 }
 
-// compositeCatalog is the market of a run on the composed SPY series (ADR-100):
-// stooqCatalog's SPY market, and every run on it is research-only for the same
-// reasons and one more, that its history joins two providers' series at a cutover,
-// the earlier rebased (ReasonComposedSources).
+// compositeCatalog is the markets of a run on the composed series (ADR-100):
+// stooqCatalog's markets, and every run on them is research-only for the same
+// reasons and one more, that their history joins two providers' series at a
+// cutover, the earlier rebased (ReasonComposedSources).
 func compositeCatalog() (*catalog, error) {
-	return spyCatalog(ReasonAdjustedPrices, ReasonNoBidOrAsk, ReasonCostsNone, ReasonComposedSources)
+	return etfCatalog(ReasonAdjustedPrices, ReasonNoBidOrAsk, ReasonCostsNone, ReasonComposedSources)
 }
 
-// spyCatalog is the market of a run on SPY's daily trade bars (ADR-099), whose
-// runs are research-only for the reasons given: SPY, an ETF listed on NYSE Arca,
-// settling in USD with a multiplier of 1. Its tick is 0.00000001, the scale of
-// the canonical prices, so adjusted prices are never rounded; it trades whole
-// shares, at least one; its margin rate is 1, a cash account with no leverage;
-// and its entry buffer is spyEntryBufferRate.
-func spyCatalog(researchOnly ...string) (*catalog, error) {
-	ins, err := instr.NewETF("ARCX", "SPY")
-	if err != nil {
-		return nil, err
-	}
+// etfCatalog is the US ETF markets of a run on daily trade bars (ADR-099), whose
+// runs are research-only for the reasons given: SPY and the inverse ETFs SH and
+// PSQ (#884), each an ETF listed on NYSE Arca, settling in USD with a multiplier
+// of 1. A market's tick is 0.00000001, the scale of the canonical prices, so
+// adjusted prices are never rounded; it trades whole shares, at least one; its
+// margin rate is 1, a cash account with no leverage; and its entry buffer is
+// etfEntryBufferRate.
+func etfCatalog(researchOnly ...string) (*catalog, error) {
 	spec, err := instr.NewSpec(num.MustParsePrice("0.00000001"), oneUnit, rateOne, usdCurrency)
 	if err != nil {
 		return nil, err
 	}
-	listing, err := instr.NewListing(instr.ListingParams{
-		Instrument: ins, Provider: "SIM", Venue: "ARCX", Symbol: "SPY", Spec: spec, Tradable: true,
-	})
-	if err != nil {
-		return nil, err
+	var entries []marketConfig
+	for _, symbol := range []string{"SPY", "SH", "PSQ"} {
+		ins, err := instr.NewETF("ARCX", symbol)
+		if err != nil {
+			return nil, err
+		}
+		listing, err := instr.NewListing(instr.ListingParams{
+			Instrument: ins, Provider: "SIM", Venue: "ARCX", Symbol: symbol, Spec: spec, Tradable: true,
+		})
+		if err != nil {
+			return nil, err
+		}
+		buffer := etfEntryBufferRate
+		entries = append(entries, marketConfig{key: symbol, instrument: ins, listing: listing,
+			rules: tradingRules{marginRate: rateOne, minUnits: oneUnit, entryBufferRate: &buffer}})
 	}
-	buffer := spyEntryBufferRate
-	c, err := newCatalog(marketConfig{key: "SPY", instrument: ins, listing: listing,
-		rules: tradingRules{marginRate: rateOne, minUnits: oneUnit, entryBufferRate: &buffer}})
+	c, err := newCatalog(entries...)
 	if err != nil {
 		return nil, err
 	}

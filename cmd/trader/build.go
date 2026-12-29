@@ -59,8 +59,9 @@ the config file, then the default ` + store.DefaultRoot + `; --instrument and
 --interval also fall back to that file.
 h1 and d1 only.
 
-The US funds --source stooq and alpaca support are SPY, QQQ, IWM, EFA, TLT, SHY,
-GLD, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV and XLY; composite has them all.
+The US funds --source stooq and alpaca support are SPY, SH, PSQ, QQQ, IWM, EFA,
+TLT, SHY, GLD, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV and XLY; composite has
+them all.
 
 With --source stooq it builds the whole history of one US fund's daily trade bars
 (canonical-trade-v1, ADR-095) from Stooq's own daily format:

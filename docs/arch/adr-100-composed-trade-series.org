@@ -348,6 +348,16 @@ as gaps on the reviewed known-hole list (ADR-090 section 7).
 binary. Compose all 15 with it on the data root before it replaces the serving
 binary, or unqualified reads find nothing in between.
 
+*** Amendment: SH and PSQ (2026-12-29, #884)
+
+The inverse ETFs SH and PSQ have composite d1 series under this section's shared
+rule: cutover 2022-07-05, the 15 bp level check, the 5 bp return tolerance, later
+differences recorded. Composition is refused if the level check fails. Their
+adjustment evidence is =unverified=. Their overlap, gaps and split behavior have
+not yet been measured, and they have no reviewed known holes. Unlike the other
+funds of this section, they can be backtested (ADR-099, amendment of #884), with
+an entry buffer of 2% that was measured on SPY only.
+
 * Consequences
 
 - One SPY series runs from 2005-02-25 to the latest final session. Before the

@@ -512,7 +512,7 @@ func TestBuildSeries_StrictRefusesWhenAMonthOnDiskCannotBeRead(t *testing.T) {
 }
 
 func TestSupportedInstruments(t *testing.T) {
-	funds := []string{"EFA", "GLD", "IWM", "QQQ", "SHY", "SPY", "TLT", "XLB", "XLE", "XLF", "XLI", "XLK", "XLP", "XLU", "XLV", "XLY"}
+	funds := []string{"EFA", "GLD", "IWM", "PSQ", "QQQ", "SH", "SHY", "SPY", "TLT", "XLB", "XLE", "XLF", "XLI", "XLK", "XLP", "XLU", "XLV", "XLY"}
 	for _, source := range []string{"stooq", "alpaca"} {
 		assert.Equal(t, funds, SupportedInstruments(source, "d1"), source)
 		for _, symbol := range funds {
@@ -923,9 +923,18 @@ func TestBuildSeries_StrictRefusesAMonthThatIsNotTheOnePublished(t *testing.T) {
 
 // TestKnownHoles_EveryFundHasItsStooqHoleAndTheCompositeCarriesIt (#878): the
 // reviewed list has, for SPY and each of usFunds, the one session Stooq's archive
-// lacks, under stooq and composite; the sessions beside it are not excused.
+// lacks, under stooq and composite; the sessions beside it are not excused. SH
+// and PSQ (#884) have none: their data has not been reviewed.
 func TestKnownHoles_EveryFundHasItsStooqHoleAndTheCompositeCarriesIt(t *testing.T) {
 	for _, symbol := range append([]string{"SPY"}, usFunds...) {
+		if symbol == "SH" || symbol == "PSQ" {
+			for _, source := range []string{"stooq", SourceComposite} {
+				holes, err := KnownHolesIn(source, symbol, "d1", true, day2(1999, time.January, 1), day2(2026, time.January, 1))
+				require.NoError(t, err)
+				assert.Empty(t, holes, "%s %s", source, symbol)
+			}
+			continue
+		}
 		missing := day2(2011, time.February, 17)
 		if symbol == "QQQ" {
 			missing = day2(1999, time.November, 16)
