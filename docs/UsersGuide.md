@@ -1094,8 +1094,9 @@ It names no direction or size, and `price` must be a whole number of ticks (an o
 otherwise malformed one fails the run). Trader binds it to the position held at that
 moment; with no position, or with a stop close already resting on it, it is `rejected`. It
 cannot be moved or cancelled. It never fills on the bar it was decided on; from the next bar
-it fills at `price`, or at the open when the bar opens past it, on the exit side of a quoted
-bar. A market close fills first; when the protective stop and the stop close are both
+it fills at the open of a bar that opens past `price`, or else at `price` when a bar reaches
+it, on the exit side of a quoted bar, and until then stays resting, even if the market was
+already past `price` when it was decided. A market close fills first; when the protective stop and the stop close are both
 reached after a bar's open, the protective stop fills, even if the stop close is the nearer
 level. Both come before the take profit. It lasts only as long as its position: any other
 exit cancels it (`cancelled`, reason `position closed`), and it never applies to a later

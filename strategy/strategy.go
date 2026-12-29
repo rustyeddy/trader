@@ -413,9 +413,12 @@ type ordersMessage struct {
 // entries).
 //
 // Like any order of the strategy's it never fills on the bar it was decided on.
-// From the next bar it fills at Price, or at the bar's open when the bar opens
-// past it; a level the market is already past when it is decided therefore fills
-// at the next open. It closes all that is left of its position. Within a bar the
+// From the next bar, each bar's own prices decide: it fills at the bar's open
+// when the bar opens past Price, or else at Price when the bar reaches it, and
+// otherwise stays resting. Where the market was when it was decided is not
+// remembered: even with the market already past Price then, it does not fill if
+// the next bar opens back on the safe side and never reaches Price.
+// It closes all that is left of its position. Within a bar the
 // exits keep their precedence: a market close fills at the open first; then the
 // protective stop, then the stop close, then the take profit. So a bar that
 // opens past only one of the two stops fills that one, but a bar whose range

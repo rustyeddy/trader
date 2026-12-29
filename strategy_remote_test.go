@@ -1057,6 +1057,34 @@ func TestRemoteStrategy_StopClose(t *testing.T) {
 	}
 }
 
+// A market already past the level when the stop close is decided is not
+// remembered: a next bar that opens back on the safe side and never reaches the
+// level leaves it resting.
+func TestRemoteStrategy_AStopCloseAlreadyPassedWaitsForALaterTouch(t *testing.T) {
+	const level = 110150 // bar 2 closes at 1.10100, past it
+	for _, short := range []mirror{false, true} {
+		t.Run(short.direction(), func(t *testing.T) {
+			m := short
+			bars := entryBars(m,
+				[4]int64{110200, 110250, level + 1, 110200}, // 3: opens back on the safe side
+				[4]int64{110200, 110200, level, 110200},     // 4: touches
+				calm,
+			)
+			_, events, err := runStops(t, bars, map[int][]remotestrat.Order{
+				1: {plainEntry(m, "entry")},
+				2: {stopCloseRequest(m, level, "sig")},
+			})
+			require.NoError(t, err)
+
+			assert.Equal(t, []string{
+				"2: accepted open strategy entry", "2: filled open strategy entry @1.1",
+				"3: accepted close strategy sig",
+				"4: filled close strategy sig @" + m.px(level).String(),
+			}, told(events))
+		})
+	}
+}
+
 // A market close retires the stop close with the position, so a later position,
 // whose range passes the old level, is not touched by it.
 func TestRemoteStrategy_AStopCloseDoesNotOutliveItsPosition(t *testing.T) {
