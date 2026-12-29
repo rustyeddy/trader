@@ -101,6 +101,7 @@ func toWireEvent(e feedbackEvent, ref string) remotestrat.Event {
 		Action:     o.action.String(),
 		Units:      o.units,
 		Cause:      o.reason.String(),
+		Target:     o.target,
 	}
 	if o.direction != noDirection {
 		w.Direction = o.direction.String()

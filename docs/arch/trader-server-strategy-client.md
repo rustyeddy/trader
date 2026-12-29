@@ -78,7 +78,7 @@ The messages inside the loops are the ones that exist today (`strategy.Client.Wa
 | Validates the request, makes the RunID and the run directory | Receives the RunID in the answer; never makes one |
 | Loads the bars (the market-data service's policy for missing, bad and stale months) | Never reads market data files |
 | Decides when bars are complete, so what the client may know and when | Sees only completed bars and what Trader did with its earlier requests |
-| Sizes, applies the account's risk rules, executes, keeps account and positions | Asks for orders: instrument, action, direction, prices. Never units, ids or fills |
+| Sizes, applies the account's risk rules, executes, keeps account and positions | Asks for orders: instrument, action, direction, prices, an expiry, or the cancel of a waiting entry by the id it was told (#880). Never sized units (bar a stopless open), new ids or fills |
 | Writes the journal and `run.json`, and ends the run with a status | Reads the terminal result; may keep its own notes |
 | Ends the run on any protocol violation | Ends its own side by disconnecting |
 

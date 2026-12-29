@@ -29,6 +29,8 @@ const (
 	close
 	reduce
 	amend // tighten the protective stop or target of an open position, or turn a fixed stop into a trailing one
+	// cancelEntry withdraws a waiting open, named by target (#880).
+	cancelEntry
 )
 
 type orderType uint8
@@ -176,6 +178,10 @@ type order struct {
 	// the broker cancels it instead of executing it on that bar or any later
 	// one. The zero time means good until cancelled.
 	expires time.Time
+
+	// target is the id of the waiting open a cancelEntry withdraws; empty on every
+	// other order.
+	target string
 
 	// decidedAt is when the strategy decided on the order: the availability of
 	// the bar it saw, stamped by the trader. The order may not fill on a bar
@@ -343,7 +349,21 @@ func (o *order) validate() error {
 	if !o.expires.IsZero() && (o.action != open || !o.expires.After(o.Time)) {
 		return fmt.Errorf("%w: expiry must be after the order's time and only an open has one", errInvalidOrder)
 	}
+	if o.target != "" && o.action != cancelEntry {
+		return fmt.Errorf("%w: only a cancel names a target", errInvalidOrder)
+	}
 	switch o.action {
+	case cancelEntry:
+		switch {
+		case o.instrument == "":
+			return fmt.Errorf("%w: cancel requires an instrument", errInvalidOrder)
+		case o.target == "":
+			return fmt.Errorf("%w: cancel requires the target order id", errInvalidOrder)
+		case o.direction != noDirection:
+			return fmt.Errorf("%w: cancel takes no direction (got %s)", errInvalidOrder, o.direction)
+		case !o.price.IsZero():
+			return fmt.Errorf("%w: cancel takes no price", errInvalidOrder)
+		}
 	case noAction:
 		return fmt.Errorf("%w: order requires an action", errInvalidOrder)
 	case open:
@@ -458,6 +478,8 @@ func (a action) String() string {
 		return "reduce"
 	case amend:
 		return "amend"
+	case cancelEntry:
+		return "cancel"
 	}
 	return "unknown"
 }

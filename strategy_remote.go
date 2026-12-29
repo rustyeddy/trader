@@ -131,7 +131,8 @@ func orderTime(instrument string, bars []marketdata.Bar) time.Time {
 // toOrder maps one request onto an order and validates it. It sets only what the
 // worker may say: the trader stamps the account and decision time, and the
 // broker the id, size and state. An amend with a take profit is refused here:
-// a worker amends the stop and the trail, not the target.
+// a worker amends the stop and the trail, not the target. So is an expiry that
+// is not UTC, or is on a market order: only a resting open expires for a worker.
 func toOrder(q remotestrat.Order, at time.Time) (*order, error) {
 	act, err := parseAction(q.Action)
 	if err != nil {
@@ -150,7 +151,17 @@ func toOrder(q remotestrat.Order, at time.Time) (*order, error) {
 	if act == amend && !q.TakeProfit.IsZero() {
 		return nil, fmt.Errorf("%w: a worker's amend carries no take profit; it moves the stop or the trail", errInvalidOrder)
 	}
+	if !q.Expires.IsZero() {
+		if _, offset := q.Expires.Zone(); offset != 0 {
+			return nil, fmt.Errorf("%w: expiry %s is not UTC", errInvalidOrder, q.Expires.Format(time.RFC3339))
+		}
+		if typ == marketOrder {
+			return nil, fmt.Errorf("%w: only a limit or stop open expires", errInvalidOrder)
+		}
+	}
 	o := &order{
+		expires:    q.Expires.UTC(), // the zero time stays zero
+		target:     q.Target,
 		instrument: q.Instrument,
 		action:     act,
 		direction:  dir,
@@ -181,6 +192,8 @@ func parseAction(s string) (action, error) {
 		return reduce, nil
 	case "amend":
 		return amend, nil
+	case "cancel":
+		return cancelEntry, nil
 	}
 	return noAction, fmt.Errorf("unsupported action %q", s)
 }

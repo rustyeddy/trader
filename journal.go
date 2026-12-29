@@ -56,6 +56,9 @@ type journalLine struct {
 	TakeProfit num.Price `json:"take_profit,omitzero"`
 	Trail      num.Price `json:"trail,omitzero"`
 	Expires    time.Time `json:"expires,omitzero"`
+	// Target is the id of the entry a cancel withdraws, on its requested and
+	// filled lines.
+	Target string `json:"target,omitempty"`
 
 	// What happened; on the requested line, the units a stopless open asked for
 	// (ADR-097), which has no stop_loss.
@@ -114,6 +117,7 @@ func (j *journal) record(o *order, e orderEvent) {
 		// can be read alone: which instrument, what it did and why (a protective
 		// stop's fill says "stop loss").
 		l.Instrument, l.Action, l.Cause = o.instrument, o.action.String(), o.reason.String()
+		l.Target = o.target
 		if o.direction != noDirection {
 			l.Direction = o.direction.String()
 		}

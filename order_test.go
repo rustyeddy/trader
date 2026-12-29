@@ -12,16 +12,44 @@ import (
 
 func TestAction_String(t *testing.T) {
 	tests := map[action]string{
-		noAction:   "none",
-		open:       "open",
-		add:        "add",
-		close:      "close",
-		reduce:     "reduce",
-		amend:      "amend",
-		action(99): "unknown",
+		noAction:    "none",
+		open:        "open",
+		add:         "add",
+		close:       "close",
+		reduce:      "reduce",
+		amend:       "amend",
+		cancelEntry: "cancel",
+		action(99):  "unknown",
 	}
 	for a, want := range tests {
 		assert.Equal(t, want, a.String())
+	}
+}
+
+func TestOrder_Validate_Cancel(t *testing.T) {
+	good := func() *order {
+		return &order{Time: testStart, instrument: "EURUSD", action: cancelEntry, orderType: marketOrder, target: "t-1"}
+	}
+	require.NoError(t, good().validate())
+
+	for name, edit := range map[string]func(*order){
+		"no instrument": func(o *order) { o.instrument = "" },
+		"no target":     func(o *order) { o.target = "" },
+		"direction":     func(o *order) { o.direction = long },
+		"price":         func(o *order) { o.price = px(110000) },
+		"stop":          func(o *order) { o.stopLoss = px(109000) },
+		"target price":  func(o *order) { o.takeProfit = px(112000) },
+		"trail":         func(o *order) { o.trail = px(500) },
+		"quantity":      func(o *order) { o.quantity = qty(1) },
+		"expiry":        func(o *order) { o.expires = testStart.Add(time.Hour) },
+		"limit type":    func(o *order) { o.orderType, o.price = limitOrder, px(110000) },
+		"not a cancel":  func(o *order) { o.action = close },
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := good()
+			edit(o)
+			assert.ErrorIs(t, o.validate(), errInvalidOrder)
+		})
 	}
 }
 

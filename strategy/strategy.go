@@ -106,6 +106,18 @@
 //	            "price":"1.10000","stop_loss":"1.09000","trail":"0.00800"}]}
 //	{"orders":[{"instrument":"EURUSD","action":"amend","stop_loss":"1.09500"}]}
 //
+// A limit or stop open may say when it stops waiting, and a cancel withdraws one
+// that has not filled, naming the ID of its Accepted event (see Order):
+//
+//	{"orders":[{"instrument":"EURUSD","action":"open","direction":"long","type":"limit",
+//	            "price":"1.09500","stop_loss":"1.09000",
+//	            "expires":"2024-01-05T00:00:00Z","ref":"entry"}]}
+//	{"orders":[{"instrument":"EURUSD","action":"cancel","target":"sim-1","ref":"pull"}]}
+//
+// Without "expires" an entry waits until it is filled or cancelled. A server that
+// does not support these refuses "expires" and "target" as fields it does not
+// define, and the run fails on that answer with none of its orders processed.
+//
 // Trader v0.6.0 and earlier do not support trail or amend: they refuse "trail"
 // as a field they do not define and "amend" as an unsupported action, and the run
 // fails on that answer with none of its orders processed, so such a request is
@@ -297,9 +309,10 @@ type ordersMessage struct {
 
 // Order is what a worker may ask for. It is a request on the wire, not the
 // trader's order: the trader maps it onto its own order, sizes it, applies the
-// account's risk rules and the broker executes it. A worker cannot name an id,
-// account, state or fill; such a field is refused. It names the units only of a
-// stopless open (see Units).
+// account's risk rules and the broker executes it. A worker cannot name an
+// order's id, account, state or fill; such a field is refused. The one id it
+// sends back is the Target of a cancel. It names the units only of a stopless
+// open (see Units).
 //
 // # Stopless open
 //
@@ -368,9 +381,47 @@ type ordersMessage struct {
 // stop's moves have no event of their own; they only go toward profit, so the
 // last applied level is the least the stop can be. The exit is reported as a
 // Filled event with Cause "stop loss" or "take profit".
+//
+// # Expiry
+//
+// A limit or stop open may carry Expires, an absolute UTC time (a zero offset):
+// the first bar time at which it is no longer live. The first bar of its
+// instrument that opens at or after Expires cancels it before it can fill, even
+// if that bar trades through the price, as when Expires falls in a closure and
+// the bar after it gaps through. The event is Cancelled with Reason "expired"
+// and that bar's time. Nothing happens between bars: until that bar arrives the
+// entry still waits, and a cancel can withdraw it. Expires must be after the time
+// of the bar the order was decided on (for an instrument with no bar in the
+// group, after the time the group became available). An earlier one, a non-UTC
+// one, or one on a market open or any other action is an invalid order and fails
+// the run.
+//
+// # Cancel
+//
+// A cancel withdraws a waiting entry. It carries Instrument, Target, the ID from
+// the entry's Accepted event, and optionally Ref, its own label: no Direction,
+// Price, StopLoss, TakeProfit, Units, Trail, Expires or Type other than market.
+// It is processed with the group it is decided on, after that group's bars have
+// filled, expired and closed out whatever they did, and in the order of the
+// answer's list, so an open listed after a cancel on the same instrument takes
+// its place. The outcome comes as events with the next group:
+//
+//   - When the target is a waiting open of this run on Instrument: the entry's
+//     Cancelled event (its own ID and Ref, Reason "cancelled by request"), then
+//     the cancel's Accepted and Filled (for a cancel Filled means applied:
+//     nothing was executed), both with the cancel's ID and Ref and with Target.
+//     The entry never fills, and what it reserved is released.
+//   - Otherwise a Rejected event with the cancel's Ref and Target, no ID, and
+//     the Reason: the entry filled, expired or was already cancelled (by the
+//     strategy, a gap or a margin closeout), the ID is unknown or of another
+//     instrument, or it is not an entry, such as a protective stop. Nothing
+//     changes, exposure and protection included, and the run goes on.
+//
+// The run's journal records the same: the entry's "cancelled" line, and the
+// cancel's own lines, whose "requested" and "filled" lines carry "target".
 type Order struct {
 	Instrument string `json:"instrument"`
-	Action     string `json:"action"`              // Action is "open", "add", "close", "reduce" or "amend".
+	Action     string `json:"action"`              // Action is "open", "add", "close", "reduce", "amend" or "cancel".
 	Direction  string `json:"direction,omitempty"` // Direction is "long" or "short", for an open only.
 	Type       string `json:"type,omitempty"`      // Type is "market" (the default when empty), "limit" or "stop".
 	// Price is the trigger of a limit or stop order, or the reference price of a
@@ -412,6 +463,11 @@ type Order struct {
 	// it can start the trail tighter than a real broker would. A market entry fills
 	// at the bar's open, before any of its range.
 	Trail num.Price `json:"trail,omitzero"`
+	// Expires, on a limit or stop open, is when it stops waiting (see Expiry).
+	// Zero means good until cancelled.
+	Expires time.Time `json:"expires,omitzero"`
+	// Target, on a cancel, is the ID of the entry to withdraw (see Cancel).
+	Target string `json:"target,omitempty"`
 	// Ref is the worker's own label for the order. The trader echoes it on the
 	// order's events so the worker can tell which request an event is about. It
 	// means nothing to the trader.
@@ -421,7 +477,7 @@ type Order struct {
 // Event kinds.
 const (
 	Accepted  = "accepted"  // the trader sized the order and queued it with the broker
-	Filled    = "filled"    // the broker executed it, or applied an amend
+	Filled    = "filled"    // the broker executed it, or applied an amend or a cancel
 	Rejected  = "rejected"  // the trader or broker refused it; Reason says why
 	Cancelled = "cancelled" // it was accepted, then withdrawn before it filled
 )
@@ -445,17 +501,19 @@ type Event struct {
 	Instrument string `json:"instrument"`
 	Action     string `json:"action"`
 	Direction  string `json:"direction,omitempty"`
-	// Units is the size the trader chose, for Accepted and Filled; an amend has
-	// none.
+	// Units is the size the trader chose, for Accepted and Filled; an amend or a
+	// cancel has none.
 	Units num.Quantity `json:"units,omitzero"`
-	// Price is the fill price, for Filled; an amend has none.
+	// Price is the fill price, for Filled; an amend or a cancel has none.
 	Price num.Price `json:"price,omitzero"`
 	// Cause is why the order exists: "strategy" for a worker's order, or
 	// "stop loss", "take profit" or "margin closeout" for one the broker made. A
 	// Filled event with cause "stop loss" is a protective-stop exit.
 	Cause string `json:"cause"`
-	// Reason says why, for Rejected.
+	// Reason says why, for Rejected and Cancelled.
 	Reason string `json:"reason,omitempty"`
+	// Target, on the events of a cancel, is the ID of the entry it names.
+	Target string `json:"target,omitempty"`
 }
 
 // Gap is a run of expected bars of one instrument that Trader has no observation for,
