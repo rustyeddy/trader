@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"crypto/md5"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -70,6 +72,24 @@ func TestNewRootCmd_PrintsEveryScenarioSummaryToStdout(t *testing.T) {
 	} {
 		assert.Contains(t, out.String(), scenario+":")
 	}
+}
+
+// The six EMAX summaries are a baseline (AGENTS.md): stdout must be byte for
+// byte what `go run ./cmd/trader 2>/dev/null | md5sum` pins. Change the
+// checksum only together with AGENTS.md, for an approved change of results.
+func TestNewRootCmd_EMAXSummariesMatchTheBaseline(t *testing.T) {
+	silenceLogs(t)
+	t.Chdir("../..")
+
+	var out bytes.Buffer
+	a := newApp()
+	a.cmd.SetOut(&out)
+	a.cmd.SetArgs([]string{})
+
+	require.NoError(t, a.execute())
+
+	assert.Equal(t, "94b6850539868a8b8a0edc9618cce9e6",
+		fmt.Sprintf("%x", md5.Sum(out.Bytes())), "EMAX summaries changed:\n%s", out.String())
 }
 
 func TestNewRootCmd_RejectsPositionalArguments(t *testing.T) {
