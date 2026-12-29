@@ -1054,6 +1054,12 @@ func TestRunBacktest_AccountJournalReconcilesWithTheRecord(t *testing.T) {
 // opens a long and is refused a short. skip leaves a session out.
 func spyMarch(t *testing.T, skip string) string {
 	t.Helper()
+	return etfMarch(t, "SPY", skip)
+}
+
+// etfMarch is spyMarch's history as symbol's own, under its Stooq ticker.
+func etfMarch(t *testing.T, symbol, skip string) string {
+	t.Helper()
 	closes := []int{500, 498, 496, 494, 492, 495, 499, 503, 507, 511, 509, 505, 501, 497, 493, 490, 488, 486, 485, 484}
 	var rows []string
 	i := 0
@@ -1067,9 +1073,72 @@ func spyMarch(t *testing.T, skip string) string {
 		if date == skip {
 			continue
 		}
-		rows = append(rows, fmt.Sprintf("SPY.US,D,%s,000000,%d.5,%d.9,%d.1,%d,1000,0\r\n", date, c, c+1, c-1, c))
+		rows = append(rows, fmt.Sprintf("%s.US,D,%s,000000,%d.5,%d.9,%d.1,%d,1000,0\r\n", symbol, date, c, c+1, c-1, c))
 	}
-	return buildSPY(t, rows...)
+	in := putStooq(t, strings.Join(rows, ""))
+	in.Instrument = symbol
+	built, err := BuildStooq(context.Background(), nil, in, nil)
+	require.NoError(t, err)
+	return built.Fingerprint
+}
+
+// The inverse ETFs (#884) are backtested on their own bars: a long opens and
+// closes, and a short is refused.
+func TestRunBacktest_AnInverseETFOpensAndClosesALong(t *testing.T) {
+	for _, symbol := range []string{"SH", "PSQ"} {
+		t.Run(symbol, func(t *testing.T) {
+			storetest.Root(t)
+			fingerprint := etfMarch(t, symbol, "")
+			req := spyRequest(t)
+			req.Instruments = []string{symbol}
+
+			res, err := RunBacktest(context.Background(), nil, req)
+
+			require.NoError(t, err)
+			assert.Equal(t, results.Completed, res.Status)
+			run := readRunDir(t, res.Dir)
+			assert.Equal(t, results.Completed, run.rec["status"])
+			data := run.rec["data"].([]any)
+			require.Len(t, data, 1)
+			used := data[0].(map[string]any)
+			assert.Equal(t, symbol, used["instrument"])
+			assert.Equal(t, fingerprint, used["snapshot_fingerprint"])
+			assert.Equal(t, "unverified", used["adjustment_evidence"])
+
+			// A fill line names its instrument, action and direction; a close has
+			// no direction of its own, so it is tied to its open by open_order.
+			var opened, closed, shortsAsked, shortsRefused int
+			longs, shorts := map[any]bool{}, map[any]bool{}
+			for _, e := range run.events {
+				if e["action"] == "open" && e["direction"] == "short" && e["state"] == "requested" {
+					shorts[e["order"]] = true
+					shortsAsked++
+				}
+				if shorts[e["order"]] {
+					assert.NotEqual(t, "filled", e["state"], "no share is sold short")
+					if e["state"] == "rejected" && e["reason"] == "short sale of a share: "+symbol {
+						shortsRefused++
+					}
+				}
+				if e["state"] != "filled" {
+					continue
+				}
+				assert.Equal(t, symbol, e["instrument"])
+				assert.Equal(t, "trade", e["price_basis"])
+				switch {
+				case e["action"] == "open" && e["direction"] == "long":
+					longs[e["id"]] = true
+					opened++
+				case e["action"] == "close" && longs[e["open_order"]]:
+					closed++
+				}
+			}
+			assert.Positive(t, opened, "a long opens")
+			assert.Positive(t, closed, "and closes")
+			assert.Positive(t, shortsAsked, "a short is attempted")
+			assert.Equal(t, shortsAsked, shortsRefused, "and every short is refused")
+		})
+	}
 }
 
 // spyRequest is a Stooq SPY d1 backtest of March 2024, accepted as research-only.
@@ -1105,8 +1174,9 @@ func TestRunBacktest_AStooqSPYRunIsResearchOnlyAndRecordsItsData(t *testing.T) {
 		"calendar": "us-equity-calendar-v3", "snapshot_fingerprint": fingerprint, "snapshot_as_of": "2026-09-10",
 		"bars": float64(20), "first_bar": "2024-03-01T14:30:00Z", "last_bar": "2024-03-28T13:30:00Z", "warmup_bars": float64(0)}}, run.rec["data"])
 	instruments := run.rec["settings"].(map[string]any)["instruments"].([]any)
-	require.Len(t, instruments, 1)
-	assert.Equal(t, "SPY", instruments[0].(map[string]any)["instrument"])
+	require.Len(t, instruments, 3)
+	assert.True(t, slices.ContainsFunc(instruments, func(i any) bool { return i.(map[string]any)["instrument"] == "SPY" }),
+		"SPY's settings are recorded")
 
 	var fills, shorts int
 	for _, e := range run.events {
@@ -1156,7 +1226,7 @@ func TestRunBacktest_AStooqRunMustBeAcceptedAsResearchOnly(t *testing.T) {
 	req = spyRequest(t)
 	req.Interval = "h1"
 	_, err = RunBacktest(context.Background(), nil, req)
-	require.ErrorContains(t, err, `stooq has only EFA, GLD, IWM, QQQ, SHY, SPY, TLT, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY d1`)
+	require.ErrorContains(t, err, `stooq has only EFA, GLD, IWM, PSQ, QQQ, SH, SHY, SPY, TLT, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY d1`)
 }
 
 // An OANDA run records no evidence class and no data object, as before.

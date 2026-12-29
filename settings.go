@@ -168,8 +168,9 @@ func RunSettings() (Settings, error) {
 }
 
 // RunSettingsFor is RunSettings for a run on bars from source: a Stooq or a
-// composite run trades SPY (ADR-099, ADR-100), and any other run the FX markets. Like RunSettings it leaves
-// Source empty for the caller to set.
+// composite run trades the US ETF markets, SPY, SH and PSQ (ADR-099, ADR-100),
+// and any other run the FX markets. Like RunSettings it leaves Source empty for
+// the caller to set.
 func RunSettingsFor(source string) (Settings, error) {
 	br, act, err := newRunBroker(source)
 	if err != nil {

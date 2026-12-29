@@ -56,7 +56,7 @@ type seriesID struct{ source, instrument, interval string }
 // Stooq and Alpaca (#875) and composed from the two (#878). SPY is listed apart:
 // its composition has a stricter rule (ADR-100).
 var usFunds = []string{
-	"EFA", "GLD", "IWM", "QQQ", "SHY", "TLT",
+	"EFA", "GLD", "IWM", "PSQ", "QQQ", "SH", "SHY", "TLT",
 	"XLB", "XLE", "XLF", "XLI", "XLK", "XLP", "XLU", "XLV", "XLY",
 }
 
@@ -64,8 +64,9 @@ var usFunds = []string{
 // dividend-adjusted, as observed by comparison with unadjusted-for-dividends
 // prices of SPY and QQQ (ADR-073, #728, #740); the other funds of usFunds have
 // not been measured and are recorded as unverified (ADR-095, amendment of
-// #875). A fund's composed series carries its Stooq history, so it records the
-// same evidence as that history. Alpaca's is requested from its consolidated (SIP) feed with
+// #875). That includes the inverse ETFs SH and PSQ (#884): their adjustment, of
+// dividends and of splits, has not been checked. A fund's composed series carries
+// its Stooq history, so it records the same evidence as that history. Alpaca's is requested from its consolidated (SIP) feed with
 // adjustment=split,dividend, which Alpaca documents as split and dividend
 // adjusted (ADR-098, #793).
 var profiles = seriesProfiles()

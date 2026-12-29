@@ -96,7 +96,7 @@ marketdata.root in the config file, then the default ` + store.DefaultRoot + `; 
 fall back to that file.
 
 With --source stooq it optionally refreshes Stooq's daily history of US funds (SPY,
-QQQ, IWM, EFA, TLT, SHY, GLD and the XL sector funds, ADR-095); Stooq is the historical source, not the current one: one request per symbol, no credential, and the whole history each time,
+SH, PSQ, QQQ, IWM, EFA, TLT, SHY, GLD and the XL sector funds, ADR-095); Stooq is the historical source, not the current one: one request per symbol, no credential, and the whole history each time,
 since Stooq re-adjusts past prices on every ex-dividend date:
 
   trader data download --source stooq --instrument SPY

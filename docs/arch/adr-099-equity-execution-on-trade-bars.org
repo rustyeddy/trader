@@ -74,6 +74,19 @@ are refused. =stooqCatalog= holds one market:
 QQQ, which Stooq also serves, has no market: a QQQ run is refused as an unknown
 instrument. It needs its own review (its venue history, ADR-095's v2 amendment).
 
+*** Amendment: markets for SH and PSQ (2026-12-29, #884)
+
+=stooqCatalog= and =compositeCatalog= hold three markets, =SPY=, =SH= and =PSQ=,
+each with the rules in the table above (=ARCX:<symbol>=). A run's settings list
+all three, whichever it trades. QQQ and the other funds still have none.
+
+The 2% entry buffer of section 4 was measured on SPY only. It is applied to SH
+and PSQ *without measurement*. A lower coverage for them, PSQ especially, would
+mean more entries rejected past the price bound, not worse fills.
+
+SH and PSQ compose by the rule shared by the other funds (ADR-100 section 12).
+Their limits are in ADR-095's amendment of #884.
+
 ** 3. Fills, stops and costs on trade bars
 
 - *Fill price.* Every order trades on =Trade=: there is no side to choose. A

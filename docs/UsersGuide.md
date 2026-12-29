@@ -192,7 +192,7 @@ trader data build --data-root /srv/data --source composite --instrument SPY
 ```
 
 Composes SPY's daily series from the current published Stooq and Alpaca SIP series
-(ADR-100) and publishes it under `composite/versions/SPY/d1/`. The other 15 US funds
+(ADR-100) and publishes it under `composite/versions/SPY/d1/`. The other 17 US funds
 compose the same way under their own rule ([below](#composed-series-of-the-other-funds)).
 SPY's rule:
 
@@ -226,8 +226,8 @@ Every bar is available at 04:15 New York the next day, Alpaca's policy.
 
 #### Composed series of the other funds
 
-QQQ, IWM, EFA, TLT, SHY, GLD, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV and XLY share
-one rule (ADR-100 section 12), with the same cutover (2022-07-05) and rebasing:
+SH, PSQ, QQQ, IWM, EFA, TLT, SHY, GLD, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV and XLY
+share one rule (ADR-100 section 12), with the same cutover (2022-07-05) and rebasing:
 
 - **Level check, 15 bp.** The ratio of the closes stays within 0.0015 of the factor
   over 20 overlapping sessions each side of the cutover, or nothing is published.
@@ -241,10 +241,29 @@ one rule (ADR-100 section 12), with the same cutover (2022-07-05) and rebasing:
 - **Known limits.** Stooq's dividends before 2016 are unverified (the adjustment evidence
   is `unverified`, `observed` for QQQ). A later Alpaca error is not refused and may not
   be listed: only differences above 5 bp on sessions both providers have are, and the
-  sessions after the Stooq history ends (2026-09-10 for the bundle held) are Alpaca's
-  alone, checked by nothing in this comparison. Stooq's missing sessions (QQQ 1999-11-16;
-  2011-02-17 for the others) are gaps reported as `known_hole`.
-- **No backtest market.** Only SPY can be backtested.
+  sessions after the Stooq history ends (for the previously reviewed series, that is all
+  but SH and PSQ, 2026-09-10 for the bundle held) are Alpaca's alone, checked by nothing
+  in this comparison. For those same series, Stooq's missing sessions (QQQ 1999-11-16;
+  2011-02-17 for the rest of them) are gaps reported as `known_hole`. SH and PSQ have no
+  reviewed known holes, so a session missing from either is an unexplained gap. Where
+  their Stooq history ends, and their history, gaps, overlap and split adjustment, have
+  not been measured ([Stooq daily bars](stooq-daily.md#sh-and-psq-884)).
+- **Backtest markets.** SPY, SH and PSQ can be backtested; the other funds can be read
+  only.
+
+**SH and PSQ (#884).** Build in this order: the Stooq and Alpaca series, then the
+composite, then enroll it. For each of `SH` and `PSQ` (find the bundle member with
+`unzip -Z1`, see [Stooq daily bars](stooq-daily.md#input)):
+
+```sh
+trader data build --data-root /srv/data --source stooq --instrument SH \
+  --input stooq/raw/d_us_txt.zip --member '<member of sh.us.txt>' --snapshot-as-of <date obtained>
+trader data download --data-root /srv/data --source alpaca --instrument SH
+trader data build --data-root /srv/data --source alpaca --instrument SH
+trader data build --data-root /srv/data --source composite --instrument SH
+trader data enroll --data-root /srv/data --source composite --instrument SH \
+  --interval d1 --from <first session of the built series>
+```
 
 Build and publish the fund's Stooq and Alpaca series first, then
 `trader data build --source composite --instrument QQQ`, or refresh with
@@ -1004,11 +1023,19 @@ through fills at the open. SPY trades whole shares on a cash account (margin rat
 its entry buffer is 2% of the sizing price (`entry_buffer_rate`); an opening short is
 rejected and journaled ("short sale of a share"), so EMAX trades it long only. SPY's
 missing 2011-02-17 session is a known provider hole: a run across it completes and
-records it in `run.json`'s `warnings`. No other fund has a market yet.
+records it in `run.json`'s `warnings`.
 
-`--source composite` backtests the composed SPY series ([The composed SPY
-series](#the-composed-spy-series), ADR-100) the same way, on the same SPY
-market. Its `evidence` adds the reason `composed-sources`, and its `data` adds the
+SH and PSQ (#884) have markets too, with SPY's rules: run them with `--instrument SH`
+or `--instrument PSQ`, on their own bars. Their 2% entry buffer was measured on SPY
+only and is applied to them **without measurement**. A lower coverage for them, PSQ
+especially, would mean more entries rejected past the price bound, not worse fills.
+They have no reviewed known holes, so a run across a missing session fails. A run's
+`settings.instruments` lists `PSQ`, `SH` and `SPY`, whichever it trades. No other fund
+has a market.
+
+`--source composite` backtests the composed series ([The composed SPY
+series](#the-composed-spy-series), ADR-100) the same way, on the same
+markets. Its `evidence` adds the reason `composed-sources`, and its `data` adds the
 `composition`: the cutover, each input's source, feed, snapshot and version, and the
 rebase rule and factor, beside the composed series' own snapshot and `version`. Every bar is available at 04:15 New York the next day, so the strategy
 decides then, before the next session opens, and a market order fills at the next
