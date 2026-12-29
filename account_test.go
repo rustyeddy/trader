@@ -791,6 +791,19 @@ func TestAccount_ApplyFill_CloseRealizesPnLIntoTheBalanceAndRemovesThePosition(t
 	}
 }
 
+func TestAccount_ApplyFill_AStopCloseOnlyClosesThePositionItWasBoundTo(t *testing.T) {
+	act := newAccount("a", usd(10000), testMarkets())
+	act.positions["EURUSD"] = &position{instrument: "EURUSD", direction: long, units: qty(10000), entryPrice: px(110000), openOrder: "sim-4"}
+	cl := &order{id: "sim-3", instrument: "EURUSD", action: close, orderType: stopOrder, boundOpen: "sim-1", fillPrice: px(109000)}
+
+	err := fillOn(act, cl)
+
+	require.ErrorIs(t, err, errNoPosition)
+	assert.True(t, isRejection(err))
+	assert.Equal(t, usd(10000), act.balance)
+	assert.Len(t, act.positions, 1)
+}
+
 func TestAccount_ApplyFill_OpenAndRejectedCloseLeaveTheBalanceAlone(t *testing.T) {
 	act := newAccount("a", usd(10000), testMarkets())
 	aboutAnotherLimit(act) // an open with no stop

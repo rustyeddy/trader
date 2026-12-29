@@ -107,6 +107,12 @@ func (br *broker) submit(ctx context.Context, o *order) error {
 		}
 	}
 
+	if o.stopClose() {
+		if err := br.bindStop(act, o); err != nil {
+			return err
+		}
+	}
+
 	// Only an open is sized against what pending opens hold; a close never
 	// depends on adding them up, so that arithmetic cannot stop an exit.
 	var reserved reservation
@@ -133,6 +139,37 @@ func (br *broker) submit(ctx context.Context, o *order) error {
 		"type", o.orderType,
 		"units", o.units)
 	br.enqueue(o)
+	return nil
+}
+
+// bindStop admits the stop close o (#881): it binds o to the position the account
+// holds in o's instrument now, giving it that position's direction, which says
+// which side of a bar triggers it. An off-tick trigger is an invalid order and
+// fails the run. With no position (errNoPosition), or with a stop close already
+// resting on it (errStopPending), o is rejected: the resting one is left as it
+// is, never replaced. There is no check of the trigger against the latest price:
+// a level the next bar opens past fills at that open, as any gapped stop does.
+//
+// The binding holds for the life of that position only. complete cancels o when
+// a fill closes the position, so it can never act on a later one.
+func (br *broker) bindStop(act *account, o *order) error {
+	m, ok := act.markets.lookup(o.instrument)
+	if !ok {
+		return fmt.Errorf("stop close: %w: %q", errUnknownInstrument, o.instrument)
+	}
+	if err := m.checkOrderPrices(o); err != nil {
+		return fmt.Errorf("stop close: %w", err)
+	}
+	pos := act.positions[o.instrument]
+	if pos == nil {
+		return reject(o, o.Time, "%w: stop %s on %s", errNoPosition, o.action, o.instrument)
+	}
+	if slices.ContainsFunc(br.orders[o.instrument], func(x *order) bool {
+		return x.accountID == o.accountID && x.stopClose()
+	}) {
+		return reject(o, o.Time, "%w: account %s on %s", errStopPending, o.accountID, o.instrument)
+	}
+	o.direction, o.boundOpen = pos.direction, pos.openOrder
 	return nil
 }
 
@@ -449,10 +486,17 @@ func (br *broker) reserved(act *account, except *order) (reservation, error) {
 const phases = 4
 
 // phase is the pass of a bar in which the order is considered: market orders
-// first (they fill at the open), then resting entries, then protective stops,
-// then take profits. The order between entries is unobservable (one pending
-// open per account and instrument); stops before targets is the pessimistic
-// choice when a bar reaches both.
+// first (they fill at the open), then resting entries, then stops, then take
+// profits. The order between entries is unobservable (one pending open per
+// account and instrument); stops before targets is the pessimistic choice when a
+// bar reaches both.
+//
+// A position's protective stop and the strategy's stop close (#881) share the
+// stop pass, in queue order, and the protective stop is always queued first: it
+// is placed when the position is, which a stop close needs to be admitted. So
+// when one pass triggers both, the protective stop fills and the stop close is
+// cancelled, even where the stop close is the nearer level. A bar that opens past
+// only one of them fills that one, in the at-open pass.
 func (o *order) phase() int {
 	switch {
 	case o.orderType == marketOrder:
@@ -856,15 +900,16 @@ func (br *broker) closeouts() []*order {
 
 // complete is the one place an order reaches its end: it leaves the queue and
 // joins completed, in the order the transitions actually happened. A filled
-// close ends the position, so the broker's resting exits for it go with it;
-// when one exit fills the other is cancelled here (one cancels the other).
+// close ends the position, so the resting exits for it go with it: the broker's
+// own and the strategy's stop close. When one exit fills the others are cancelled
+// here (one cancels the other), before they can be considered again.
 func (br *broker) complete(o *order) {
 	br.completed = append(br.completed, o)
 	br.orders[o.instrument] = slices.DeleteFunc(br.orders[o.instrument], func(q *order) bool { return q == o })
 	if o.action == close && o.state == stateFilled {
 		br.cancelWhere(o.Time, "position closed", func(x *order) bool {
 			return x.accountID == o.accountID && x.instrument == o.instrument &&
-				x.action == close && x.reason != reasonStrategy
+				x.action == close && (x.reason != reasonStrategy || x.stopClose())
 		})
 	}
 }

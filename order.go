@@ -183,6 +183,11 @@ type order struct {
 	// other order.
 	target string
 
+	// boundOpen is, on a stop close (stopClose), the id of the open that made the
+	// position the broker bound it to at admission; empty on every other order. It
+	// can close that position only.
+	boundOpen string
+
 	// decidedAt is when the strategy decided on the order: the availability of
 	// the bar it saw, stamped by the trader. The order may not fill on a bar
 	// that opened before then, whatever the instrument. Zero only on orders
@@ -298,7 +303,9 @@ var errInvalidOrder = errors.New("invalid order")
 // handler.
 //
 // Every request must explicitly name marketOrder, limitOrder or stopOrder;
-// noOrder and unknown types are invalid.
+// noOrder and unknown types are invalid. A limit order only opens. A stop order
+// opens, or is a stop close (#881): a close with a trigger price and, as any
+// close, no direction, stop, target, trail, quantity or expiry.
 //
 // An open must carry a reference price and either a stop, which Trader sizes it
 // from, or a quantity and no stop (a stopless open, ADR-097), never both. A
@@ -322,8 +329,12 @@ func (o *order) validate() error {
 	switch o.orderType {
 	case marketOrder:
 	case limitOrder, stopOrder:
-		if o.action != open {
-			return fmt.Errorf("%w: a %s order can only open (got %s)", errInvalidOrder, o.orderType, o.action)
+		switch {
+		case o.action == open:
+		case o.orderType == limitOrder:
+			return fmt.Errorf("%w: a limit order can only open (got %s)", errInvalidOrder, o.action)
+		case o.action != close:
+			return fmt.Errorf("%w: a stop order can only open or close (got %s)", errInvalidOrder, o.action)
 		}
 		if o.price.IsZero() {
 			return fmt.Errorf("%w: a %s order requires a trigger price", errInvalidOrder, o.orderType)
@@ -429,6 +440,13 @@ func (o *order) validate() error {
 // named (ADR-097).
 func (o *order) stopless() bool {
 	return o.action == open && o.stopLoss.IsZero() && !o.quantity.IsZero()
+}
+
+// stopClose reports whether o is a strategy's own resting stop close (#881). The
+// broker's protective stop is also a stop order that closes, but its reason is
+// reasonStopLoss.
+func (o *order) stopClose() bool {
+	return o.action == close && o.orderType == stopOrder && o.reason == reasonStrategy
 }
 
 // pastBound reports whether p is a worse entry price than the order's bound

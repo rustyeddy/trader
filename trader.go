@@ -95,6 +95,10 @@ var errNoOrder = errors.New("no such pending order")
 // for the account on that instrument.
 var errOpenPending = errors.New("an open is already pending")
 
+// errStopPending is an expected outcome: a position has at most one resting stop
+// close (#881), so a second is refused while one is waiting.
+var errStopPending = errors.New("a stop close is already resting")
+
 // errCloseoutGuard is an expected outcome: the account was margin-closed-out on
 // this bar, so a strategy open on the same observation is refused.
 var errCloseoutGuard = errors.New("margin closeout on this bar")
