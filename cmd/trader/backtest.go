@@ -55,7 +55,8 @@ A run that fails or is cancelled is journaled too, with its status and why.
 
 --source stooq backtests Stooq's SPY, SH and PSQ daily trade bars (ADR-095,
 ADR-099): the
-prices are dividend-adjusted trade prices with no bid or ask, and no commission,
+prices are trade prices with no bid or ask, dividend-adjusted by Stooq (for SH
+and PSQ that adjustment is unverified), and no commission,
 spread or slippage is charged, so the result is research-only, not evidence of
 executable performance. Such a run is refused unless --research-only accepts it,
 and run.json then records "evidence": {"class": "research-only", ...} and the

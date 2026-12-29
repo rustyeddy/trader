@@ -241,11 +241,13 @@ share one rule (ADR-100 section 12), with the same cutover (2022-07-05) and reba
 - **Known limits.** Stooq's dividends before 2016 are unverified (the adjustment evidence
   is `unverified`, `observed` for QQQ). A later Alpaca error is not refused and may not
   be listed: only differences above 5 bp on sessions both providers have are, and the
-  sessions after the Stooq history ends (2026-09-10 for the bundle held) are Alpaca's
-  alone, checked by nothing in this comparison. Stooq's missing sessions (QQQ 1999-11-16;
-  2011-02-17 for the others) are gaps reported as `known_hole`. SH and PSQ have no
-  reviewed known holes, and their history, gaps, overlap and split adjustment have not
-  been measured ([Stooq daily bars](stooq-daily.md#sh-and-psq-884)).
+  sessions after the Stooq history ends (for the previously reviewed series, that is all
+  but SH and PSQ, 2026-09-10 for the bundle held) are Alpaca's alone, checked by nothing
+  in this comparison. For those same series, Stooq's missing sessions (QQQ 1999-11-16;
+  2011-02-17 for the rest of them) are gaps reported as `known_hole`. SH and PSQ have no
+  reviewed known holes, so a session missing from either is an unexplained gap. Where
+  their Stooq history ends, and their history, gaps, overlap and split adjustment, have
+  not been measured ([Stooq daily bars](stooq-daily.md#sh-and-psq-884)).
 - **Backtest markets.** SPY, SH and PSQ can be backtested; the other funds can be read
   only.
 
