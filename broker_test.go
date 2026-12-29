@@ -15,6 +15,81 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// heldWithStopClose is a broker whose account holds a long filled on day 1, with
+// a stop close resting at price.
+func heldWithStopClose(t *testing.T, price int64) (*broker, *account, *order) {
+	t.Helper()
+	br, act := newFillBroker()
+	submittedOrder(t, br, open, long)
+	require.NoError(t, br.onBar(context.Background(), fillBar(1, 110000)))
+	o := &order{Time: testStart.AddDate(0, 0, 1), accountID: "a", instrument: "EURUSD",
+		action: close, orderType: stopOrder, price: px(price)}
+	require.NoError(t, br.submit(context.Background(), o))
+	return br, act, o
+}
+
+func TestBroker_Submit_BindsAStopCloseToThePosition(t *testing.T) {
+	captureLogs(t)
+	_, act, o := heldWithStopClose(t, 109500)
+
+	assert.Equal(t, long, o.direction)
+	assert.Equal(t, act.positions["EURUSD"].openOrder, o.boundOpen)
+	assert.NotEmpty(t, o.boundOpen)
+	assert.Equal(t, stateSubmitted, o.state)
+}
+
+func TestBroker_Submit_AStopCloseOfAnUnknownInstrumentIsAnError(t *testing.T) {
+	captureLogs(t)
+	br, _ := newFillBroker()
+	err := br.submit(context.Background(), &order{Time: testStart, accountID: "a", instrument: "NOPE",
+		action: close, orderType: stopOrder, price: px(109500)})
+
+	require.ErrorIs(t, err, errUnknownInstrument)
+	assert.False(t, isRejection(err))
+}
+
+// A stop close closes what is left of its position: the engine has no reduce yet,
+// so the position is shrunk by hand.
+func TestBroker_OnBar_AStopCloseClosesTheRemainingUnits(t *testing.T) {
+	captureLogs(t)
+	br, act, o := heldWithStopClose(t, 109500)
+	act.positions["EURUSD"].units = qty(100)
+
+	require.NoError(t, br.onBar(context.Background(), fillBar(2, 109000)))
+
+	assert.Equal(t, stateFilled, o.state)
+	assert.Equal(t, qty(100), o.units)
+	assert.Empty(t, act.positions)
+	require.Len(t, act.trades, 1)
+	assert.Equal(t, qty(100), act.trades[0].units)
+}
+
+// A long's stop close sells, so a quoted bar triggers it on the bid.
+func TestBroker_OnBar_AStopCloseTriggersOnItsExitSide(t *testing.T) {
+	captureLogs(t)
+	br, _, o := heldWithStopClose(t, 109500)
+
+	// The bid's low is 1.09500; the mid's and the ask's stay above it.
+	require.NoError(t, br.onBar(context.Background(),
+		quotedBar("EURUSD", 2, [4]int64{109700, 109800, 109500, 109600}, 20, 20)))
+
+	assert.Equal(t, stateFilled, o.state)
+	assert.Equal(t, px(109500), o.fillPrice)
+	assert.Equal(t, basisBid, o.priceBasis)
+}
+
+func TestBroker_ACloseoutRetiresTheStopClose(t *testing.T) {
+	captureLogs(t)
+	br, act, o := heldWithStopClose(t, 109500)
+	b := fillBar(2, 110000)
+
+	require.NoError(t, br.closePosition(b, act, act.positions["EURUSD"], reasonMarginCloseout, px(110000), "mid"))
+
+	assert.Equal(t, stateCancelled, o.state)
+	assert.Equal(t, "position closed", lastReason(o))
+	assert.Empty(t, br.orders["EURUSD"])
+}
+
 func TestBroker_AddAccount(t *testing.T) {
 	b := newBroker("b", testMarkets())
 	act := b.addAccount("a1", usd(500))

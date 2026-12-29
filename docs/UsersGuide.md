@@ -1084,6 +1084,25 @@ Trader v0.6.0 and earlier do not support `trail` or `amend`: they refuse the req
 and fail the run. Servers that contain this change support both. The `strategy.Order`
 GoDoc is the full contract.
 
+A strategy client can also rest its exit signal as a stop on the position it holds (#881):
+
+```json
+{"orders":[{"instrument":"EURUSD","action":"close","type":"stop","price":"1.09500","ref":"exit"}]}
+```
+
+It names no direction or size, and `price` must be a whole number of ticks (an off-tick or
+otherwise malformed one fails the run). Trader binds it to the position held at that
+moment; with no position, or with a stop close already resting on it, it is `rejected`. It
+cannot be moved or cancelled. It never fills on the bar it was decided on; from the next bar
+it fills at the open of a bar that opens past `price`, or else at `price` when a bar reaches
+it, on the exit side of a quoted bar, and until then stays resting, even if the market was
+already past `price` when it was decided. A market close fills first; when the protective stop and the stop close are both
+reached after a bar's open, the protective stop fills, even if the stop close is the nearer
+level. Both come before the take profit. It lasts only as long as its position: any other
+exit cancels it (`cancelled`, reason `position closed`), and it never applies to a later
+one. Sizing and risk still count the protective stop alone. A server without this support
+fails the run on it.
+
 A strategy client can also withdraw an entry that has not filled (#880). A limit or stop
 open may carry `expires`, an absolute UTC time: the first bar of its instrument that opens
 at or after it cancels the entry (`cancelled`, reason `expired`) before it can fill, also

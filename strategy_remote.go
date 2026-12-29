@@ -133,6 +133,7 @@ func orderTime(instrument string, bars []marketdata.Bar) time.Time {
 // broker the id, size and state. An amend with a take profit is refused here:
 // a worker amends the stop and the trail, not the target. So is an expiry that
 // is not UTC, or is on a market order: only a resting open expires for a worker.
+// A close of type "stop" is a stop close (#881); order.validate holds its rules.
 func toOrder(q remotestrat.Order, at time.Time) (*order, error) {
 	act, err := parseAction(q.Action)
 	if err != nil {

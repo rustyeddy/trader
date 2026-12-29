@@ -106,6 +106,15 @@
 //	            "price":"1.10000","stop_loss":"1.09000","trail":"0.00800"}]}
 //	{"orders":[{"instrument":"EURUSD","action":"amend","stop_loss":"1.09500"}]}
 //
+// A close may rest as a stop on the position the strategy holds (see Order, Stop
+// close):
+//
+//	{"orders":[{"instrument":"EURUSD","action":"close","type":"stop",
+//	            "price":"1.09500","ref":"exit"}]}
+//
+// Servers before #881 refuse it ("a stop order can only open"), and the run
+// fails on that answer with none of its orders processed.
+//
 // A limit or stop open may say when it stops waiting, and a cancel withdraws one
 // that has not filled, naming the ID of its Accepted event (see Order):
 //
@@ -333,8 +342,8 @@ type ordersMessage struct {
 //
 // Prices are decimal strings. Action and Direction use the trader's own words.
 // Prices and trails are in the instrument's price units. A protective level
-// (StopLoss, TakeProfit), a Trail and the trigger Price of a limit or stop order
-// must be a whole number of the instrument's ticks: an off-tick one is an invalid
+// (StopLoss, TakeProfit), a Trail and the trigger Price of a limit or stop order,
+// a stop close's included, must be a whole number of the instrument's ticks: an off-tick one is an invalid
 // order, refused rather than rounded, and like any invalid order it fails the
 // run. The Price of a market open is the exception: it is only a reference, which
 // Trader replaces with the decision close rounded to a tick (see Price), so it
@@ -382,6 +391,48 @@ type ordersMessage struct {
 // last applied level is the least the stop can be. The exit is reported as a
 // Filled event with Cause "stop loss" or "take profit".
 //
+// # Stop close
+//
+// A close with Type "stop" rests at the broker and closes the position when the
+// market reaches Price, for an exit signal that is a price level:
+//
+//	{"instrument":"EURUSD","action":"close","type":"stop","price":"1.09500"}
+//
+// It carries Instrument, Price and optionally Ref: no Direction, Units, StopLoss,
+// TakeProfit, Trail or Expires. Price must be a whole number of ticks. A stop
+// close that breaks these rules is invalid and fails the run. A limit close is
+// not supported.
+//
+// Trader binds it to the position held when the order is processed, which gives
+// it that position's direction: a long's is a sell stop, triggered when the bar's
+// low reaches Price, and a short's a buy stop, triggered by the high, each on the
+// exit side of a quoted bar. It is Rejected, with the Reason, when there is no
+// position (also in the same answer as the open, or before that open fills), or
+// when a stop close already rests on it: a position has one, which a second
+// neither replaces nor moves, and a Cancel cannot withdraw it (a Cancel is for
+// entries).
+//
+// Like any order of the strategy's it never fills on the bar it was decided on.
+// From the next bar, each bar's own prices decide: it fills at the bar's open
+// when the bar opens past Price, or else at Price when the bar reaches it, and
+// otherwise stays resting. Where the market was when it was decided is not
+// remembered: even with the market already past Price then, it does not fill if
+// the next bar opens back on the safe side and never reaches Price.
+// It closes all that is left of its position. Within a bar the
+// exits keep their precedence: a market close fills at the open first; then the
+// protective stop, then the stop close, then the take profit. So a bar that
+// opens past only one of the two stops fills that one, but a bar whose range
+// reaches both after its open fills the protective stop, even when the stop close
+// is the nearer level.
+//
+// It lasts only as long as its position. When anything else closes the position
+// (the protective stop, the take profit, a close, a margin closeout) it is
+// Cancelled with Reason "position closed", in the same group as that exit and not
+// necessarily after it, and it never applies to a later position. Its events are
+// Accepted (no Units), then Filled (Cause "strategy", with the Units closed and
+// the Price) or Cancelled. It does not change the protective stop, sizing or the
+// account's aggregate risk, which count the protective stop alone.
+//
 // # Expiry
 //
 // A limit or stop open may carry Expires, an absolute UTC time (a zero offset):
@@ -425,7 +476,7 @@ type Order struct {
 	Direction  string `json:"direction,omitempty"` // Direction is "long" or "short", for an open only.
 	Type       string `json:"type,omitempty"`      // Type is "market" (the default when empty), "limit" or "stop".
 	// Price is the trigger of a limit or stop order, or the reference price of a
-	// market order. An open requires it. Trader sizes a market open from the close
+	// market order. An open requires it, and so does a stop close (see Stop close). Trader sizes a market open from the close
 	// of the instrument's bar in the group being answered, not from this price,
 	// which is recorded as asked; a market open is rejected if the group has no bar
 	// of the instrument, or its stop is not on the losing side of that close or its

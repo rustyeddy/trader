@@ -964,6 +964,11 @@ func (a *account) applyFill(o *order, p num.Price, at time.Time, others reservat
 		if pos == nil {
 			return rejected("%w: %s", errNoPosition, o.instrument)
 		}
+		// The broker cancels a stop close with its position (complete), so this is
+		// a last guard: it never closes a position it was not bound to (#881).
+		if o.stopClose() && o.boundOpen != pos.openOrder {
+			return rejected("%w: the position %s was bound to on %s is gone", errNoPosition, o.id, o.instrument)
+		}
 		pnl, conv, err := a.pnlAt(pos, p, o.fillQuote) // realized: closing at the fill
 		if err != nil {
 			return err

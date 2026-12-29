@@ -938,3 +938,303 @@ func TestRemoteStrategy_TheCancelledEntryAndItsGapComeTogether(t *testing.T) {
 	assert.Equal(t, []int{2}, gapsAt)
 	assert.Equal(t, []int{2}, cancelledAt)
 }
+
+// plainEntry is an open at 1.10000 with a fixed stop at 1.09000 (1.11000 short).
+func plainEntry(m mirror, ref string) remotestrat.Order {
+	return remotestrat.Order{Instrument: "EURUSD", Action: "open", Direction: m.direction(),
+		Price: m.px(110000), StopLoss: m.px(109000), Ref: ref}
+}
+
+func stopCloseRequest(m mirror, points int64, ref string) remotestrat.Order {
+	return remotestrat.Order{Instrument: "EURUSD", Action: "close", Type: "stop", Price: m.px(points), Ref: ref}
+}
+
+// calm is a bar that reaches no level a stop close test uses.
+var calm = [4]int64{110100, 110150, 110000, 110100}
+
+// journaledStopClose is the stop close's journal: each line's state and reason,
+// with the time of the bar it happened on and its fill price when it filled.
+func journaledStopClose(lines []line) []string {
+	var out []string
+	n := 0.0
+	for _, l := range lines {
+		if n == 0 && l.str("state") == "requested" && l.str("type") == "stop" &&
+			l.str("action") == "close" && l.str("cause") == "strategy" {
+			n = l["order"].(float64)
+		}
+		if n == 0 || l["order"] != n {
+			continue
+		}
+		s := l.str("time")[11:13] + " " + l.str("state")
+		if r := l.str("reason"); r != "" {
+			s += " " + r
+		}
+		if f := l.str("fill_price"); f != "" {
+			s += " @" + f
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// A stop close decided on bar 2, whose range already reached its level, waits for
+// a later bar; there it triggers on an exact touch, or fills at the open of a bar
+// that gaps past it. Which of it and the other exits fills follows the engine's
+// precedence, and whatever fills, nothing else of that position stays resting.
+func TestRemoteStrategy_StopClose(t *testing.T) {
+	const level = 109900 // bar 2's low, 1.09850, is already past it
+	tests := []struct {
+		name  string
+		level int64
+		bars  [][4]int64 // from bar 3
+		exit  string     // the exit's cause
+		price int64
+		stop  []string // the stop close's journal after "submitted"
+	}{
+		{"exact touch", level, [][4]int64{{110000, 110050, level, 110000}},
+			"strategy", level, []string{"02 filled @"}},
+		{"a point short, then the touch", level, [][4]int64{{110000, 110050, level + 1, 110000}, {110000, 110050, level, 110000}},
+			"strategy", level, []string{"03 filled @"}},
+		{"gap through", level, [][4]int64{{109700, 109750, 109600, 109650}},
+			"strategy", 109700, []string{"02 filled @"}},
+		{"protective stop in the same range", 109500, [][4]int64{{110100, 110150, 108900, 108950}},
+			"stop loss", 109000, []string{"02 cancelled position closed"}},
+		{"open past both", 109500, [][4]int64{{108800, 108850, 108700, 108750}},
+			"stop loss", 108800, []string{"02 cancelled position closed"}},
+		{"open past the stop close only", 109500, [][4]int64{{109400, 109450, 108900, 108950}},
+			"strategy", 109400, []string{"02 filled @"}},
+	}
+	for _, short := range []mirror{false, true} {
+		for _, tt := range tests {
+			t.Run(short.direction()+"/"+tt.name, func(t *testing.T) {
+				m := short
+				lines, events, err := runStops(t, entryBars(m, append(tt.bars, calm)...), map[int][]remotestrat.Order{
+					1: {plainEntry(m, "entry")},
+					2: {stopCloseRequest(m, tt.level, "sig")},
+				})
+				require.NoError(t, err)
+
+				ref := "sig"
+				want := []string{"2: accepted open strategy entry", "2: filled open strategy entry @1.1"}
+				if len(tt.bars) == 2 {
+					want = append(want, "3: accepted close strategy sig", "4: filled close strategy sig @"+m.px(tt.price).String())
+				} else {
+					want = append(want, "3: accepted close strategy sig")
+					if tt.exit == "stop loss" {
+						ref = ""
+						want = append(want, "3: cancelled close strategy sig (position closed)")
+					}
+					want = append(want, "3: filled close "+tt.exit+" "+ref+" @"+m.px(tt.price).String())
+				}
+				assert.Equal(t, want, told(events))
+
+				wantStop := []string{"01 requested", "01 sized", "01 submitted"}
+				for _, s := range tt.stop {
+					if strings.HasSuffix(s, "@") {
+						s += m.px(tt.price).String()
+					}
+					wantStop = append(wantStop, s)
+				}
+				assert.Equal(t, wantStop, journaledStopClose(lines))
+
+				closes := 0
+				for _, l := range lines {
+					if l.str("state") == "filled" && l.str("action") == "close" {
+						closes++
+						assert.Equal(t, tt.exit, l.str("cause"))
+						assert.Equal(t, "sim-1", l.str("open_order"))
+						assert.Equal(t, m.direction(), l.str("direction"))
+					}
+				}
+				assert.Equal(t, 1, closes, "the position is closed once")
+				if tt.exit == "strategy" {
+					h := stopHistory(lines)
+					require.NotEmpty(t, h)
+					assert.Equal(t, "cancelled position closed", h[len(h)-1], "the protective stop goes with it")
+				}
+			})
+		}
+	}
+}
+
+// A market already past the level when the stop close is decided is not
+// remembered: a next bar that opens back on the safe side and never reaches the
+// level leaves it resting.
+func TestRemoteStrategy_AStopCloseAlreadyPassedWaitsForALaterTouch(t *testing.T) {
+	const level = 110150 // bar 2 closes at 1.10100, past it
+	for _, short := range []mirror{false, true} {
+		t.Run(short.direction(), func(t *testing.T) {
+			m := short
+			bars := entryBars(m,
+				[4]int64{110200, 110250, level + 1, 110200}, // 3: opens back on the safe side
+				[4]int64{110200, 110200, level, 110200},     // 4: touches
+				calm,
+			)
+			_, events, err := runStops(t, bars, map[int][]remotestrat.Order{
+				1: {plainEntry(m, "entry")},
+				2: {stopCloseRequest(m, level, "sig")},
+			})
+			require.NoError(t, err)
+
+			assert.Equal(t, []string{
+				"2: accepted open strategy entry", "2: filled open strategy entry @1.1",
+				"3: accepted close strategy sig",
+				"4: filled close strategy sig @" + m.px(level).String(),
+			}, told(events))
+		})
+	}
+}
+
+// A market close retires the stop close with the position, so a later position,
+// whose range passes the old level, is not touched by it.
+func TestRemoteStrategy_AStopCloseDoesNotOutliveItsPosition(t *testing.T) {
+	for _, short := range []mirror{false, true} {
+		t.Run(short.direction(), func(t *testing.T) {
+			m := short
+			again := plainEntry(m, "again")
+			again.Price = m.px(110100)
+			bars := entryBars(m,
+				calm,                                     // 3: the market close
+				calm,                                     // 4: it fills; the worker opens again
+				calm,                                     // 5: that fills
+				[4]int64{110100, 110100, 109300, 109400}, // 6: through the old stop close's 1.09500
+				calm,
+			)
+			lines, events, err := runStops(t, bars, map[int][]remotestrat.Order{
+				1: {plainEntry(m, "entry")},
+				2: {stopCloseRequest(m, 109500, "sig")},
+				3: {{Instrument: "EURUSD", Action: "close", Ref: "flat"}},
+				4: {again},
+			})
+			require.NoError(t, err)
+
+			at := m.px(110100).String()
+			assert.Equal(t, []string{
+				"2: accepted open strategy entry", "2: filled open strategy entry @1.1",
+				"3: accepted close strategy sig",
+				"4: accepted close strategy flat",
+				"4: cancelled close strategy sig (position closed)",
+				"4: filled close strategy flat @" + at,
+				"5: accepted open strategy again", "5: filled open strategy again @" + at,
+			}, told(events))
+			assert.Equal(t, []string{"01 requested", "01 sized", "01 submitted", "03 cancelled position closed"},
+				journaledStopClose(lines))
+		})
+	}
+}
+
+// A position has one resting stop close: a second is refused and the first keeps
+// its level. With no position, before the open fills or after a stop-out, a stop
+// close is refused too. A refusal is not an error.
+func TestRemoteStrategy_RefusedStopCloses(t *testing.T) {
+	for _, short := range []mirror{false, true} {
+		t.Run(short.direction(), func(t *testing.T) {
+			m := short
+			bars := entryBars(m,
+				calm,                                     // 3
+				[4]int64{110000, 110050, 109600, 109700}, // 4: past the refused 1.09900
+				[4]int64{109700, 109750, 109500, 109600}, // 5: touches 1.09500
+				calm,                                     // 6
+			)
+			_, events, err := runStops(t, bars, map[int][]remotestrat.Order{
+				1: {plainEntry(m, "entry"), stopCloseRequest(m, 109500, "early")},
+				2: {stopCloseRequest(m, 109500, "sig")},
+				3: {stopCloseRequest(m, 109900, "second")},
+				5: {stopCloseRequest(m, 109500, "late")},
+			})
+			require.NoError(t, err)
+
+			got := told(events)
+			require.Len(t, got, 7)
+			assert.Equal(t, []string{
+				"2: accepted open strategy entry",
+				"2: rejected close strategy early (no position to close: stop close on EURUSD)",
+				"2: filled open strategy entry @1.1",
+				"3: accepted close strategy sig",
+			}, got[:4])
+			assert.Contains(t, got[4], "4: rejected close strategy second (a stop close is already resting:")
+			assert.Equal(t, []string{
+				"5: filled close strategy sig @" + m.px(109500).String(),
+				"6: rejected close strategy late (no position to close: stop close on EURUSD)",
+			}, got[5:])
+		})
+	}
+}
+
+// The stop close shares the stops' precedence over the take profit.
+func TestRemoteStrategy_AStopCloseComesBeforeTheTakeProfit(t *testing.T) {
+	for _, short := range []mirror{false, true} {
+		t.Run(short.direction(), func(t *testing.T) {
+			m := short
+			open := plainEntry(m, "entry")
+			open.TakeProfit = m.px(112000)
+			_, events, err := runStops(t, entryBars(m, [4]int64{110100, 112100, 109400, 110000}), map[int][]remotestrat.Order{
+				1: {open},
+				2: {stopCloseRequest(m, 109500, "sig")},
+			})
+			require.NoError(t, err)
+			got := told(events)
+			require.NotEmpty(t, got)
+			assert.Equal(t, "3: filled close strategy sig @"+m.px(109500).String(), got[len(got)-1])
+		})
+	}
+}
+
+// A stop close that never triggers changes nothing about the entry, its sizing or
+// its protective stop.
+func TestRemoteStrategy_AnIdleStopCloseChangesNothingElse(t *testing.T) {
+	run := func(orders map[int][]remotestrat.Order) []line {
+		lines, _, err := runStops(t, entryBars(false, calm, [4]int64{110000, 110050, 108900, 108950}), orders)
+		require.NoError(t, err)
+		return lines
+	}
+	without := run(map[int][]remotestrat.Order{1: {plainEntry(false, "entry")}})
+	with := run(map[int][]remotestrat.Order{
+		1: {plainEntry(false, "entry")},
+		// Below the protective stop, so that stop is always reached first.
+		2: {stopCloseRequest(false, 108000, "sig")},
+	})
+
+	others := func(lines []line) []line {
+		var out []line
+		for _, l := range lines {
+			if l["order"] == float64(3) {
+				continue
+			}
+			delete(l, "seq")
+			out = append(out, l)
+		}
+		return out
+	}
+	assert.Equal(t, others(without), others(with))
+}
+
+// A stop close that is not a legal order, an off-tick trigger included, fails the
+// run.
+func TestRemoteStrategy_InvalidStopCloseFailsTheRun(t *testing.T) {
+	ok := stopCloseRequest(false, 109500, "sig")
+	tests := []struct {
+		name string
+		edit func(*remotestrat.Order)
+		want string
+	}{
+		{"off-tick", func(q *remotestrat.Order) { q.Price = num.MustParsePrice("1.095005") }, "price 1.095005 is not a multiple of EURUSD's tick"},
+		{"no price", func(q *remotestrat.Order) { q.Price = num.Price{} }, "requires a trigger price"},
+		{"a direction", func(q *remotestrat.Order) { q.Direction = "long" }, "close takes no direction"},
+		{"a stop loss", func(q *remotestrat.Order) { q.StopLoss = px(109000) }, "carries no stop loss"},
+		{"units", func(q *remotestrat.Order) { q.Units = qty(1) }, "only an open carries a quantity"},
+		{"a limit close", func(q *remotestrat.Order) { q.Type = "limit" }, "a limit order can only open"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			q := ok
+			tt.edit(&q)
+			_, _, err := runStops(t, entryBars(false, calm), map[int][]remotestrat.Order{
+				1: {plainEntry(false, "entry")},
+				2: {q},
+			})
+			require.ErrorIs(t, err, errInvalidOrder)
+			assert.ErrorContains(t, err, tt.want)
+		})
+	}
+}
