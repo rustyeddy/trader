@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -568,6 +569,212 @@ func TestRemoteStrategy_AnAmendWithAZeroTrailKeepsTrailing(t *testing.T) {
 				"submitted trailed to " + by(110200),
 				"filled @" + by(110200),
 			}, stopHistory(lines), "no trail amendment: the trail stayed 0.005")
+		})
+	}
+}
+
+// Bars for a long limit at 1.09500 with a stop at 1.09000: quiet stays above the
+// limit, dip trades through it (and not the stop), deep through the stop.
+var (
+	quiet = [4]int64{110000, 110050, 109950, 110000}
+	dip   = [4]int64{110000, 110050, 109400, 109600}
+	deep  = [4]int64{109600, 109650, 108900, 108950}
+)
+
+func limitEntry(ref string, expires time.Time) remotestrat.Order {
+	return remotestrat.Order{Instrument: "EURUSD", Action: "open", Direction: "long", Type: "limit",
+		Price: px(109500), StopLoss: px(109000), Expires: expires, Ref: ref}
+}
+
+func cancelRequest(target, ref string) remotestrat.Order {
+	return remotestrat.Order{Instrument: "EURUSD", Action: "cancel", Target: target, Ref: ref}
+}
+
+// barTime is when bar n (from 1) of stopBars opens.
+func barTime(n int) time.Time { return time.Date(2024, 1, 2, n-1, 0, 0, 0, time.UTC) }
+
+// notWaiting is the reason a cancel of target is refused with.
+func notWaiting(target string) string {
+	return "no such pending order: " + target + " is not a waiting entry on EURUSD"
+}
+
+func TestRemoteStrategy_CancelARestingEntry(t *testing.T) {
+	lines, events, err := runStops(t, stopBars(quiet, quiet, dip, dip), map[int][]remotestrat.Order{
+		1: {limitEntry("entry", time.Time{})},
+		2: {cancelRequest("sim-1", "pull")},
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{
+		"2: accepted open strategy entry",
+		"3: cancelled open strategy entry (cancelled by request)",
+		"3: accepted cancel strategy pull",
+		"3: filled cancel strategy pull",
+	}, told(events), "the bars that reach the limit afterwards fill nothing")
+	require.Len(t, events[2], 3)
+	assert.Equal(t, "sim-1", events[2][0].ID)
+	assert.Empty(t, events[2][0].Target)
+	for _, e := range events[2][1:] {
+		assert.Equal(t, "sim-2", e.ID)
+		assert.Equal(t, "sim-1", e.Target)
+		assert.True(t, e.Units.IsZero())
+		assert.True(t, e.Price.IsZero())
+		assert.True(t, e.Time.Equal(barTime(2)), "at the decision boundary")
+	}
+
+	var got []string
+	for _, l := range lines {
+		s := l.str("state")
+		if target := l.str("target"); target != "" {
+			s += " " + l.str("action") + " " + target
+		}
+		got = append(got, fmt.Sprintf("%v %s", l["order"], s))
+	}
+	assert.Equal(t, []string{
+		"1 requested", "1 sized", "1 submitted",
+		"2 requested cancel sim-1", "1 cancelled", "2 sized", "2 submitted", "2 filled cancel sim-1",
+	}, got)
+}
+
+// A cancel is decided after the completed bar has executed, so an entry that bar
+// filled or expired is no longer there to cancel, and a second cancel of one
+// entry finds nothing. A refusal changes nothing.
+func TestRemoteStrategy_CancelOfAStaleTargetIsRejected(t *testing.T) {
+	entered := []string{"2: accepted open strategy entry", "2: filled open strategy entry @1.095"}
+	late := "rejected cancel strategy late (" + notWaiting("sim-1") + ")"
+	tests := []struct {
+		name   string
+		bars   marketdata.Series
+		orders map[int][]remotestrat.Order
+		want   []string
+	}{
+		{"filled on the decision bar", stopBars(quiet, dip, deep, deep),
+			map[int][]remotestrat.Order{1: {limitEntry("entry", time.Time{})}, 2: {cancelRequest("sim-1", "late")}},
+			append(slices.Clone(entered), "3: "+late, "3: filled close stop loss  @1.09")},
+		{"the protective stop as target", stopBars(quiet, dip, quiet, deep),
+			map[int][]remotestrat.Order{1: {limitEntry("entry", time.Time{})}, 2: {cancelRequest("sim-2", "stop")}},
+			append(slices.Clone(entered), "3: rejected cancel strategy stop ("+notWaiting("sim-2")+")",
+				"4: filled close stop loss  @1.09")},
+		{"expired on the decision bar", stopBars(quiet, quiet, dip, dip),
+			map[int][]remotestrat.Order{1: {limitEntry("entry", barTime(3))}, 3: {cancelRequest("sim-1", "late")}},
+			[]string{"2: accepted open strategy entry", "3: cancelled open strategy entry (expired)", "4: " + late}},
+		{"cancelled twice", stopBars(quiet, quiet, dip, dip),
+			map[int][]remotestrat.Order{
+				1: {limitEntry("entry", time.Time{})},
+				2: {cancelRequest("sim-1", "pull"), cancelRequest("sim-1", "again")},
+				3: {cancelRequest("sim-1", "late")},
+			},
+			[]string{"2: accepted open strategy entry",
+				"3: cancelled open strategy entry (cancelled by request)",
+				"3: accepted cancel strategy pull", "3: filled cancel strategy pull",
+				"3: rejected cancel strategy again (" + notWaiting("sim-1") + ")",
+				"4: " + late}},
+		{"an unknown id", stopBars(quiet, quiet, dip, deep),
+			map[int][]remotestrat.Order{1: {limitEntry("entry", time.Time{})}, 2: {cancelRequest("sim-9", "typo")}},
+			[]string{"2: accepted open strategy entry",
+				"3: rejected cancel strategy typo (" + notWaiting("sim-9") + ")",
+				"3: filled open strategy entry @1.095", "4: filled close stop loss  @1.09"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			lines, events, err := runStops(t, tt.bars, tt.orders)
+			require.NoError(t, err, "a refusal is a trading outcome, not a failure")
+
+			assert.Equal(t, tt.want, told(events))
+			cancels := 0
+			for _, l := range lines {
+				if l.str("state") == "cancelled" && l["order"] == float64(1) {
+					cancels++
+				}
+			}
+			assert.LessOrEqual(t, cancels, 1, "the entry is cancelled, and its reservation released, once")
+		})
+	}
+}
+
+// The replacement listed after a cancel takes the cancelled entry's place, sized
+// as the first one was: what that one reserved is free again. A good-until-
+// cancelled entry waits through any number of bars and then fills.
+func TestRemoteStrategy_AReplacementAndASurvivingEntry(t *testing.T) {
+	_, events, err := runStops(t, stopBars(quiet, quiet, quiet, quiet, quiet, dip, quiet), map[int][]remotestrat.Order{
+		1: {limitEntry("first", time.Time{})},
+		2: {cancelRequest("sim-1", "pull"), limitEntry("second", time.Time{})},
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{
+		"2: accepted open strategy first",
+		"3: cancelled open strategy first (cancelled by request)",
+		"3: accepted cancel strategy pull", "3: filled cancel strategy pull",
+		"3: accepted open strategy second",
+		"6: filled open strategy second @1.095",
+	}, told(events))
+	assert.Equal(t, events[1][0].Units, events[2][3].Units)
+}
+
+// An entry expires on the first bar that opens at or after its expiry, before the
+// bar can fill it, whether the expiry is that bar's opening or fell while nothing
+// traded.
+func TestRemoteStrategy_Expiry(t *testing.T) {
+	// closure moves bar 3 on two days: nothing trades between it and bar 2.
+	closure := func(third [4]int64) marketdata.Series {
+		s := stopBars(quiet, quiet, third)
+		s.Bars[2].Time = s.Bars[2].Time.Add(48 * time.Hour)
+		s.Bars[2].AvailableAt = s.Bars[2].AvailableAt.Add(48 * time.Hour)
+		return s
+	}
+	expired := []string{"2: accepted open strategy entry", "3: cancelled open strategy entry (expired)"}
+	filled := []string{"2: accepted open strategy entry", "3: filled open strategy entry @1.095"}
+	gapped := [4]int64{109300, 109350, 109200, 109300}
+	tests := []struct {
+		name    string
+		bars    marketdata.Series
+		expires time.Time
+		want    []string
+		at      time.Time
+	}{
+		{"on the trigger bar", stopBars(quiet, quiet, dip), barTime(3), expired, barTime(3)},
+		{"just after the trigger bar opens", stopBars(quiet, quiet, dip), barTime(3).Add(time.Second), filled, barTime(3)},
+		{"during a closure", closure(gapped), barTime(10), expired, barTime(3).Add(48 * time.Hour)},
+		{"after a closure", closure(gapped), barTime(3).Add(49 * time.Hour),
+			[]string{"2: accepted open strategy entry", "3: filled open strategy entry @1.093"}, barTime(3).Add(48 * time.Hour)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			lines, events, err := runStops(t, tt.bars, map[int][]remotestrat.Order{1: {limitEntry("entry", tt.expires)}})
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.want, told(events))
+			require.Len(t, events[2], 1)
+			assert.True(t, events[2][0].Time.Equal(tt.at), "at %s", events[2][0].Time)
+			assert.Equal(t, tt.expires.Format(time.RFC3339), lines[0].str("expires"))
+		})
+	}
+}
+
+func TestRemoteStrategy_InvalidCancelOrExpiryFailsTheRun(t *testing.T) {
+	market := entry(false)
+	market.Expires = barTime(5)
+	closing := remotestrat.Order{Instrument: "EURUSD", Action: "close", Target: "sim-1"}
+	priced := cancelRequest("sim-1", "x")
+	priced.Price = px(109500)
+	tests := []struct {
+		name  string
+		order remotestrat.Order
+		want  string
+	}{
+		{"a cancel without a target", cancelRequest("", "x"), "cancel requires the target order id"},
+		{"a cancel with a price", priced, "cancel takes no price"},
+		{"a target on a close", closing, "only a cancel names a target"},
+		{"an expiry on a market open", market, "only a limit or stop open expires"},
+		{"an expiry that is not UTC", limitEntry("x", barTime(5).In(time.FixedZone("x", 3600))), "is not UTC"},
+		{"an expiry not after the decision bar", limitEntry("x", barTime(1)), "expiry must be after"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, _, err := runStops(t, stopBars(quiet, quiet), map[int][]remotestrat.Order{1: {tt.order}})
+			require.ErrorIs(t, err, errInvalidOrder)
+			assert.ErrorContains(t, err, tt.want)
 		})
 	}
 }

@@ -2792,3 +2792,89 @@ func TestBroker_AnEntryThatWouldExpireOnTheReopeningBarIsCancelledByTheGap(t *te
 	assert.Empty(t, act.positions)
 	assert.Equal(t, day(6), o.Time)
 }
+
+// cancelOf is a's cancel of the order target on instrument, made on day 1.
+func cancelOf(instrument, target string) *order {
+	return &order{Time: day(1), accountID: "a", instrument: instrument, action: cancelEntry, orderType: marketOrder, target: target}
+}
+
+func TestBroker_CancelTarget_WithdrawsAnEntryAndReleasesItsReservationOnce(t *testing.T) {
+	captureLogs(t)
+	br, _ := newFillBroker()
+	ctx := context.Background()
+	none := reservedOf(t, br, "a")
+	o := limitUntil(t, br, 9)
+	require.NotEqual(t, none, reservedOf(t, br, "a"))
+
+	c := cancelOf("EURUSD", o.id)
+	require.NoError(t, br.submit(ctx, c))
+
+	assert.Equal(t, stateCancelled, o.state)
+	assert.Equal(t, stateFilled, c.state, "applied")
+	assert.NotEmpty(t, c.id)
+	assert.Equal(t, none, reservedOf(t, br, "a"))
+	assert.Equal(t, []*order{o}, br.completed, "the cancel itself is not an order that ended")
+
+	again := cancelOf("EURUSD", o.id)
+	require.ErrorIs(t, br.submit(ctx, again), errNoOrder)
+	assert.Equal(t, stateRejected, again.state)
+	assert.Empty(t, again.id)
+	assert.Equal(t, []*order{o}, br.completed)
+	assert.Equal(t, none, reservedOf(t, br, "a"))
+}
+
+// A cancel of anything but a waiting entry of its own account and instrument is
+// refused and changes nothing.
+func TestBroker_CancelTarget_OutOfScopeTargetsChangeNothing(t *testing.T) {
+	captureLogs(t)
+	br, act := newFillBroker()
+	br.addAccount("b", usd(10000))
+	ctx := context.Background()
+
+	held := brokerOpen("a")
+	require.NoError(t, br.submit(ctx, held))
+	require.NoError(t, br.onBar(ctx, fillBar(1, 110000)))
+	require.Equal(t, stateFilled, held.state)
+	require.Len(t, br.orders["EURUSD"], 1, "its protective stop")
+	stop := br.orders["EURUSD"][0]
+	closing := &order{Time: day(1), accountID: "a", instrument: "EURUSD", action: close, orderType: marketOrder}
+	require.NoError(t, br.submit(ctx, closing))
+	other := brokerOpen("b")
+	require.NoError(t, br.submit(ctx, other))
+
+	queue := slices.Clone(br.orders["EURUSD"])
+	completed := slices.Clone(br.completed)
+	position := *act.positions["EURUSD"]
+	balance, reserved := act.balance, reservedOf(t, br, "b")
+
+	for name, c := range map[string]*order{
+		"unknown id":         cancelOf("EURUSD", "t-99"),
+		"filled entry":       cancelOf("EURUSD", held.id),
+		"protective stop":    cancelOf("EURUSD", stop.id),
+		"waiting close":      cancelOf("EURUSD", closing.id),
+		"another account's":  cancelOf("EURUSD", other.id),
+		"another instrument": cancelOf("GBPUSD", other.id),
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.ErrorIs(t, br.submit(ctx, c), errNoOrder)
+
+			assert.Equal(t, stateRejected, c.state)
+			assert.Equal(t, queue, br.orders["EURUSD"])
+			assert.Equal(t, completed, br.completed)
+			assert.Equal(t, position, *act.positions["EURUSD"])
+			assert.Equal(t, balance, act.balance)
+			assert.Equal(t, reserved, reservedOf(t, br, "b"))
+		})
+	}
+}
+
+func TestBroker_CancelTarget_StoppedContextIsAnError(t *testing.T) {
+	captureLogs(t)
+	br, _ := newFillBroker()
+	o := limitUntil(t, br, 9)
+	ctx, stop := context.WithCancel(context.Background())
+	stop()
+
+	require.ErrorIs(t, br.cancelTarget(ctx, cancelOf("EURUSD", o.id)), context.Canceled)
+	assert.Equal(t, stateSubmitted, o.state)
+}

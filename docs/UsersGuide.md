@@ -1084,6 +1084,27 @@ Trader v0.6.0 and earlier do not support `trail` or `amend`: they refuse the req
 and fail the run. Servers that contain this change support both. The `strategy.Order`
 GoDoc is the full contract.
 
+A strategy client can also withdraw an entry that has not filled (#880). A limit or stop
+open may carry `expires`, an absolute UTC time: the first bar of its instrument that opens
+at or after it cancels the entry (`cancelled`, reason `expired`) before it can fill, also
+when that bar follows a closure. Without it the entry waits until filled or cancelled.
+A `cancel` order names the entry by `target`, the `id` of its `accepted` event, with its
+own `ref`:
+
+```json
+{"orders":[{"instrument":"EURUSD","action":"open","direction":"long","type":"limit",
+            "price":"1.09500","stop_loss":"1.09000","expires":"2024-01-05T00:00:00Z","ref":"entry"}]}
+{"orders":[{"instrument":"EURUSD","action":"cancel","target":"sim-1","ref":"pull"}]}
+```
+
+It is processed after the group's bars have executed. If the entry is still waiting, the
+next group has the entry's `cancelled` event, then `accepted` and `filled` (meaning
+applied) for the cancel, both carrying `target`, and the reserved margin and risk are free
+again. Otherwise (it filled, expired or was already cancelled, the id is unknown or of
+another instrument, or it names a protective exit) the cancel is `rejected` with the
+reason, nothing changes and the run goes on. A cancel never closes a position. A server
+without this support refuses `expires` and `target` and fails the run.
+
 ### Run settings
 
 `run.json` has a `settings` object from the moment the run exists: the risk and account

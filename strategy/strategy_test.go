@@ -77,6 +77,13 @@ func TestMessages_WireShape(t *testing.T) {
 			{Instrument: "EURUSD", Action: "open", Direction: "long", Price: num.MustParsePrice("1.10000"), StopLoss: num.MustParsePrice("1.09000"), Trail: num.MustParsePrice("0.00800")}}},
 		`{"orders":[{"instrument":"EURUSD","action":"amend","stop_loss":"1.095"}]}`: ordersMessage{Orders: []Order{
 			{Instrument: "EURUSD", Action: "amend", StopLoss: num.MustParsePrice("1.09500")}}},
+		`{"orders":[{"instrument":"EURUSD","action":"open","direction":"long","type":"limit","price":"1.095","stop_loss":"1.09","expires":"2024-02-01T00:00:00Z","ref":"entry"}]}`: ordersMessage{Orders: []Order{
+			{Instrument: "EURUSD", Action: "open", Direction: "long", Type: "limit", Price: num.MustParsePrice("1.09500"), StopLoss: num.MustParsePrice("1.09000"), Expires: utc(2024, 2), Ref: "entry"}}},
+		`{"orders":[{"instrument":"EURUSD","action":"cancel","target":"sim-1","ref":"pull"}]}`: ordersMessage{Orders: []Order{
+			{Instrument: "EURUSD", Action: "cancel", Target: "sim-1", Ref: "pull"}}},
+		`{"bars":[],"events":[{"time":"2024-01-01T00:00:00Z","kind":"filled","id":"sim-2","ref":"pull","instrument":"EURUSD","action":"cancel","cause":"strategy","target":"sim-1"}]}`: barsMessage{
+			Bars:   []marketdata.Bar{},
+			Events: []Event{{Time: utc(2024, 1), Kind: Filled, ID: "sim-2", Ref: "pull", Instrument: "EURUSD", Action: "cancel", Cause: "strategy", Target: "sim-1"}}},
 	} {
 		got, err := json.Marshal(v)
 		require.NoError(t, err)

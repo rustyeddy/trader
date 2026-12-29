@@ -84,8 +84,11 @@ func (br *broker) submit(ctx context.Context, o *order) error {
 		return fmt.Errorf("submit to broker %s: %w: no account %q", br.id, errUnknownAccount, o.accountID)
 	}
 
-	if o.action == amend {
+	switch o.action {
+	case amend:
 		return br.amend(ctx, act, o)
+	case cancelEntry:
+		return br.cancelTarget(ctx, o)
 	}
 
 	if o.action == open {
@@ -153,6 +156,39 @@ func (br *broker) cancel(ctx context.Context, accountID, orderID string, at time
 	if n == 0 {
 		return rejected("cancel %s on broker %s: %w", orderID, br.id, errNoOrder)
 	}
+	return nil
+}
+
+// cancelTarget carries out the cancel order o: it withdraws, with cancel, the
+// waiting open o.target of o's account on o's instrument. Anything else the
+// target may be (filled, expired, cancelled, unknown, another account's or
+// instrument's, a protective exit or a close) is an expected rejection,
+// errNoOrder, recorded on o, and changes nothing.
+//
+// As for an amend, stateFilled on o means applied: nothing was executed, so o is
+// in neither completed nor the run's order counts. The target is in completed,
+// cancelled.
+func (br *broker) cancelTarget(ctx context.Context, o *order) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	waiting := slices.ContainsFunc(br.orders[o.instrument], func(x *order) bool {
+		return x.id == o.target && x.accountID == o.accountID && x.action == open
+	})
+	if !waiting {
+		return reject(o, o.Time, "%w: %s is not a waiting entry on %s", errNoOrder, o.target, o.instrument)
+	}
+	if err := br.cancel(ctx, o.accountID, o.target, o.Time); err != nil {
+		return err
+	}
+	if o.id == "" {
+		o.id = br.nextID()
+	}
+	o.record(stateSized, o.Time, "")
+	o.record(stateSubmitted, o.Time, "")
+	o.record(stateFilled, o.Time, "cancelled "+o.target)
+	slog.InfoContext(ctx, "order cancelled by request", "broker", br.id, "account", o.accountID,
+		"order", o.id, "instrument", o.instrument, "target", o.target)
 	return nil
 }
 
