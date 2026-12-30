@@ -73,8 +73,14 @@ indicators            public streaming indicators (EMA, SMA, ATR, WilderATR, ADX
 - Tests write only to temporary directories, never to `/srv/data` or
   `/srv/trading`. Give each test package `TestMain` with `storetest.Main` and call
   `storetest.Root(t)` in tests that touch data.
-- Do not run live-network commands for the owner and do not print or commit
-  credentials or downloaded private data.
+- When the owner requests or approves market-data acquisition, agents may run
+  Trader's supported provider download and refresh commands using credentials
+  already configured in the environment. Use an explicit data root. Use a
+  scratch root for verification unless the owner authorizes writes to the
+  shared data root or changes to its enrollments.
+- This permission covers market data only. Do not place live orders, operate
+  broker accounts, or run other live-network commands for the owner. Never
+  print or commit credentials or downloaded private data.
 
 ## Working rules
 
