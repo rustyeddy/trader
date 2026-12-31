@@ -8,7 +8,8 @@ history and Tradovate no prices; raw data is CSV; contracts are named with a
 four-digit year; instruments name their own calendar and hours; gaps follow the
 rules Trader already has; daily bars are built from hourly ones and checked
 against a sample of Databento's; ES and MES come first; historical data for
-backtesting only. The two open questions at the end are not decided.
+backtesting only; daily bars follow CME's trade date on holidays; and a trade date
+that lacks an expected hour gets no daily bar. No question is open.
 
 When accepted it amends ADR-095 (trade bars are US equity daily bars only) and
 ADR-090 section 7 (which calendar judges a series). It changes no existing file.
@@ -144,7 +145,11 @@ sample, before any other rule is considered.
 ** 8. Daily bars are built from hourly bars
 
 - A daily bar covers one CME trade date: from the 18:00 New York open to the close
-  the calendar gives. This is not the FX day, which starts at 17:00: before
+  the calendar gives. On a holiday with a shortened session (such as Presidents
+  Day) CME gives the trades the next business day's trade date, and so does Trader:
+  one daily bar then covers Sunday evening to Tuesday's close. How CME treated each
+  holiday is confirmed from its notices when the calendar is built.
+  This is not the FX day, which starts at 17:00: before
   2015-09-21 that would put the last 15 minutes of a session into the next day.
 - Open is the first hour's open, high and low are the extremes, close is the last
   hour's close and volume is the sum. The close is the last trade, *not* CME's
@@ -153,7 +158,9 @@ sample, before any other rule is considered.
   (=cme-session-close-v1=). That is 17:00 New York today and 18:00 before
   2015-09-21, never earlier than the hours it was made from.
 - A trade date that lacks an expected hour gets no daily bar and is reported as a
-  gap. A partial day is never published as a whole one.
+  gap. A partial day is never published as a whole one. If the sample shows that
+  quiet hours without trades are common, this rule loses good days, and check 1 of
+  section 9 is the evidence for bringing a relaxed rule to the owner.
 - Its input is the published hourly version, whose identity it records, so it can
   be rebuilt and is stale when the hourly series changes.
 
@@ -212,18 +219,7 @@ for rolls with a continuous series and for valuing futures in the engine.
   session.
 - *CME's own symbols (=ESH4=).* They repeat every ten years.
 - *Ignoring hours without trades.* It would excuse real holes too. Measure first.
+- *A short daily bar for a holiday session.* It would not match CME's trade dates or
+  its official daily figures.
 - *A general =Calendar= interface.* Three concrete calendars chosen by name are
   enough.
-
-* Open questions for the owner
-
-1. *Holidays with a shortened session* (such as Presidents Day). CME trades part of
-   the day but gives those trades the next business day's trade date. Following
-   CME, one daily bar then covers Sunday evening to Tuesday's close.
-   Recommendation: follow CME's trade date, so the check of section 9 compares like
-   with like. The alternative is a short daily bar for the holiday. How CME treated
-   each holiday is to be confirmed from its notices when the calendar is built.
-2. *A trade date that lacks an hour* gets no daily bar (section 8). If the sample
-   shows that quiet hours without trades are common, this rule loses good days, and
-   check 1 of section 9 is the evidence for relaxing it. Recommendation: start
-   strict.
