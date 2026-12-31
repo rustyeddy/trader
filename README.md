@@ -111,6 +111,8 @@ The dependency rules and their tests are in
 - `make fmt`, `make fmt-check`, `make tidy-check`, `make vet`, `make lint`
   (pinned `golangci-lint`), `make test`, `make race`, `make cover`
 - `make build`, `make run` (the EMAX backtest), `make clean`
+- `make emax-check`: only the test that pins the EMAX summaries; `make test`
+  includes it
 - `make smoke`: an opt-in live OANDA check, not part of `make check`; it needs
   `TRADER_OANDA_TOKEN` in your shell, writes only to a temporary directory and
   prints only the verdict (details in `bin/smoke.log`)

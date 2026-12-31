@@ -10,7 +10,7 @@ VERSION := $(shell git describe --tags --match 'v[0-9]*.[0-9]*.[0-9]*' --always 
 # new golangci-lint release adds or reconfigures linters.
 LINT_VERSION := v2.13.0
 
-.PHONY: all check tidy-check fmt-check test race cover vet lint smoke build install run clean
+.PHONY: all check tidy-check fmt-check test emax-check race cover vet lint smoke build install run clean
 
 all: check build
 
@@ -36,6 +36,15 @@ fmt-check:
 
 test:
 	go test ./...
+
+# emax-check runs only the test that pins the six EMAX summaries, which `make
+# test` runs too, so that an agency run shows its result by name (.agency.json).
+# It fails when the test fails or is gone.
+EMAX_TEST := TestNewRootCmd_EMAXSummariesMatchTheBaseline
+
+emax-check:
+	@go test ./cmd/trader -count=1 -v -run '^$(EMAX_TEST)$$' | grep '^--- PASS: $(EMAX_TEST) ' || \
+	{ echo "emax-check: the EMAX summaries changed, or $(EMAX_TEST) did not run; see make test"; exit 1; }
 
 race:
 	go test -race ./...
