@@ -38,11 +38,17 @@ func listenStrategy(addr string) (net.Listener, error) {
 // strategyRuns is the handler of the strategy listener: it runs the backtest a
 // client asked for through the application service, with the client as the
 // strategy. Transport only: the service makes the run, loads the bars and journals.
-func strategyRuns(log *slog.Logger, resultsRoot string) strategy.RunHandler {
+func strategyRuns(log *slog.Logger, resultsRoot string, policies service.PolicyConfig) strategy.RunHandler {
 	return func(ctx context.Context, req strategy.RunRequest, s *strategy.Session) (strategy.Result, error) {
-		log.Info("strategy run requested", "client", s.Remote, "source", req.Source, "research_only", req.ResearchOnly, "gaps", req.Gaps, "instruments", req.Instruments, "interval", req.Interval, "from", req.From, "to", req.To)
+		log.Info("strategy run requested", "client", s.Remote, "source", req.Source, "research_only", req.ResearchOnly, "gaps", req.Gaps, "policy", req.Policy, "overrides", req.Overrides != nil, "instruments", req.Instruments, "interval", req.Interval, "from", req.From, "to", req.To)
+		selection := service.PolicySelection{Name: req.Policy}
+		if req.Overrides != nil {
+			overrides := service.PolicySettings(*req.Overrides)
+			selection.Overrides = &overrides
+		}
 		run, err := service.RunBacktest(ctx, log, service.BacktestRequest{
 			Source: req.Source, ResearchOnly: req.ResearchOnly,
+			Policies: policies, Policy: selection,
 			Instruments: req.Instruments, Interval: req.Interval, From: req.From, To: req.To,
 			Remote: s.Client, RemoteAddr: s.Remote, RemoteGaps: req.Gaps,
 			ResultsRoot: resultsRoot,

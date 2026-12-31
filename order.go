@@ -97,14 +97,18 @@ type orderEvent struct {
 // more. No amount here includes spread, commission, financing or slippage.
 type orderRisk struct {
 	// bindingLimit is the sizing limit that allowed the fewest units, before
-	// rounding to the unit step: "instrument", "risk", "margin", "notional",
-	// "order_leverage", "gross_leverage" or "aggregate_risk", the first of equals
-	// in that order; "quantity" for a stopless open, which the strategy sized
+	// rounding to the unit step: "instrument", "equity_fraction", "risk", "margin",
+	// "notional", "order_leverage", "gross_leverage" or "aggregate_risk", the first
+	// of equals in that order; "quantity" for a stopless open, which the strategy sized
 	// (ADR-097). Set on a sized open, on an open refused for being below the
 	// minimum size, "margin" on one refused because no margin was left at all,
 	// "gross_leverage" when no gross room was and "aggregate_risk" when no risk
 	// room was.
 	bindingLimit string
+	// target is the units the sizing rule asked for before any limit
+	// (account.targetUnits). Only a run with a research policy sets it; the
+	// order's units are what was admitted.
+	target num.Quantity
 	// planned is the planned risk of a sized open: its units times the distance
 	// from the price it was sized from to its stop.
 	planned num.Money

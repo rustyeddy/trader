@@ -131,6 +131,11 @@ func (a *app) runServe(cmd *cobra.Command, f serveFlags) error {
 	if err := useRoot(resolveRoot(f.dataRoot, a.getenv(envDataRoot), cfg.Marketdata.Root)); err != nil {
 		return err
 	}
+	// A research policy configuration that could not be resolved fails the start,
+	// not each strategy run.
+	if err := service.CheckPolicies(cfg.Research); err != nil {
+		return fmt.Errorf("config: research: %w", err)
+	}
 	ln, err := net.Listen("tcp", f.listen)
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
@@ -207,7 +212,7 @@ func (a *app) runServe(cmd *cobra.Command, f serveFlags) error {
 		}
 		strategyDone = make(chan error, 1)
 		go func() {
-			strategyDone <- strategy.ServeRuns(runCtx, sln, strategyRuns(logging.WithComponent(slog.Default(), logging.ComponentBacktest), resultsRoot))
+			strategyDone <- strategy.ServeRuns(runCtx, sln, strategyRuns(logging.WithComponent(slog.Default(), logging.ComponentBacktest), resultsRoot, cfg.Research))
 		}()
 	}
 

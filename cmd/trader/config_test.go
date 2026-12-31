@@ -7,6 +7,7 @@ import (
 
 	"github.com/rustyeddy/trader/internal/store"
 	"github.com/rustyeddy/trader/internal/store/storetest"
+	"github.com/rustyeddy/trader/service"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -28,6 +29,38 @@ func TestLoadConfig_ReadsTheResultsRoot(t *testing.T) {
 
 	_, err = loadConfig(writeConfig(t, "results:\n  root: /x\n  token: nope\n"), true)
 	assert.Error(t, err, "a results key that is not known, or looks like a secret, is refused like any other")
+}
+
+// The preset of docs/research-policy.md, read as the owner would write it.
+func TestLoadConfig_ReadsTheResearchPolicies(t *testing.T) {
+	cfg, err := loadConfig(writeConfig(t, `research:
+  account:
+    risk_per_trade: "0.01"
+  policies:
+    cash_equity:
+      version: "1"
+      sizing: equity_fraction
+      equity_fraction: "1"
+      disable: [per_trade_risk, aggregate_risk]
+  authorized:
+    sizing: [equity_fraction]
+    max_equity_fraction: "1"
+    may_disable: [aggregate_risk]
+`), true)
+
+	require.NoError(t, err)
+	require.NoError(t, service.CheckPolicies(cfg.Research))
+	preset := cfg.Research.Policies["cash_equity"]
+	assert.Equal(t, "1", preset.Version)
+	assert.Equal(t, "equity_fraction", preset.Sizing)
+	require.NotNil(t, preset.EquityFraction)
+	assert.Equal(t, "1", preset.EquityFraction.String())
+	assert.Equal(t, []string{"per_trade_risk", "aggregate_risk"}, preset.Disable)
+	require.NotNil(t, cfg.Research.Account.RiskPerTrade)
+	assert.Equal(t, []string{"aggregate_risk"}, cfg.Research.Authorized.MayDisable)
+
+	_, err = loadConfig(writeConfig(t, "research:\n  policies:\n    p:\n      version: \"1\"\n      stop: none\n"), true)
+	assert.Error(t, err, "an unknown policy field invalidates the file")
 }
 
 func TestLoadConfig_AMissingFileIsFineUnlessNamed(t *testing.T) {

@@ -605,6 +605,16 @@ func TestRunBacktest_NothingRunsWithoutSomewhereToRecordIt(t *testing.T) {
 		_, err := RunBacktest(context.Background(), nil, req)
 		assert.ErrorContains(t, err, "results root")
 	})
+	t.Run("a research policy that cannot be resolved is refused before a run exists", func(t *testing.T) {
+		req := backtestReq(t, "EURUSD")
+		req.Policy = PolicySelection{Name: "nope"}
+		run, err := RunBacktest(context.Background(), nil, req)
+		assert.Nil(t, run)
+		require.ErrorIs(t, err, trader.ErrPolicy)
+		entries, rerr := os.ReadDir(req.ResultsRoot)
+		require.NoError(t, rerr)
+		assert.Empty(t, entries, "no run, so no directory")
+	})
 	t.Run("an unsupported source is refused before a run exists", func(t *testing.T) {
 		// stooq is now a source a backtest can trade (#736); these are not
 		// sources Trader can backtest, or not spelled as Trader spells them.

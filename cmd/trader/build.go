@@ -155,6 +155,8 @@ type rangeOptions struct {
 	from, to    time.Time
 	resultsRoot string // results.root of the config file; the flag and the environment are not here
 	source      string // the source of the read (resolveSourceRange); empty for a build
+	// research is the config file's research policies.
+	research service.PolicyConfig
 }
 
 // resolveRange resolves the shared options (flag, environment, file) and points
@@ -184,7 +186,7 @@ func (a *app) resolveRange(cmd *cobra.Command, f buildFlags) (rangeOptions, erro
 	if err != nil {
 		return rangeOptions{}, err
 	}
-	return rangeOptions{symbols: symbols, interval: interval, from: from, to: to, resultsRoot: cfg.Results.Root}, nil
+	return rangeOptions{symbols: symbols, interval: interval, from: from, to: to, resultsRoot: cfg.Results.Root, research: cfg.Research}, nil
 }
 
 // runBuild resolves every option and hands the request to the application

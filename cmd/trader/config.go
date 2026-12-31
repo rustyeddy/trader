@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/rustyeddy/trader/internal/store"
+	"github.com/rustyeddy/trader/service"
 	"gopkg.in/yaml.v3"
 )
 
@@ -58,6 +59,9 @@ func defaultConfigFile() string {
 type fileConfig struct {
 	Marketdata marketdataConfig `yaml:"marketdata"`
 	Results    resultsConfig    `yaml:"results"`
+	// Research is the owner's research policies for backtests (ADR-093). The
+	// engine validates it (trader.ResolvePolicy).
+	Research service.PolicyConfig `yaml:"research"`
 }
 
 // resultsConfig is where the results of runs are kept.

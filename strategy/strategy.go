@@ -14,6 +14,16 @@
 //	{"run":{"instruments":["EURUSD"],"interval":"h1",
 //	        "from":"2024-01-01T00:00:00Z","to":"2024-04-01T00:00:00Z"}}
 //
+// It may also ask for a research policy (ADR-093): "policy", one the owner has
+// named in Trader's configuration, "overrides" (see PolicyOverrides), or both.
+// Trader resolves them over the account's defaults, refuses what it does not know
+// or the owner has not authorized before it makes a run, and records what was in
+// effect in the summary's settings. A server without these fields refuses them.
+//
+//	{"run":{"instruments":["EURUSD"],"interval":"h1",
+//	        "from":"2024-01-01T00:00:00Z","to":"2024-04-01T00:00:00Z",
+//	        "policy":"cash_equity","overrides":{"equity_fraction":"0.5"}}}
+//
 // and Trader answers with the RunID once the run exists, or with why it will not
 // start one:
 //
@@ -269,6 +279,28 @@ type RunRequest struct {
 	// False is left off the wire, so a request that does not ask is the request it
 	// always was; a server that does not define the field refuses one that does.
 	Gaps bool `json:"gaps,omitempty"`
+	// Policy names one of the owner's research policies, and Overrides changes
+	// settings for this run alone, on top of the account's defaults and Policy.
+	// Trader refuses an unknown name, an invalid value or a change the owner has
+	// not authorized before the run exists. Both are left off the wire when unset.
+	Policy    string           `json:"policy,omitempty"`
+	Overrides *PolicyOverrides `json:"overrides,omitempty"`
+}
+
+// PolicyOverrides are the research policy settings a run may ask to change. They
+// are a request: Trader validates and authorizes them and does the sizing. An
+// omitted field inherits; zero is invalid, not "disabled". Sizing is
+// "stop_risk" or "equity_fraction", and Disable names "per_trade_risk" or
+// "aggregate_risk". The fields are trader.PolicySettings'.
+type PolicyOverrides struct {
+	Sizing           string    `json:"sizing,omitempty"`
+	RiskPerTrade     *num.Rate `json:"risk_per_trade,omitempty"`
+	EquityFraction   *num.Rate `json:"equity_fraction,omitempty"`
+	MaxAggregateRisk *num.Rate `json:"max_aggregate_risk,omitempty"`
+	MaxOrderNotional *string   `json:"max_order_notional,omitempty"`
+	MaxOrderLeverage *num.Rate `json:"max_order_leverage,omitempty"`
+	MaxGrossLeverage *num.Rate `json:"max_gross_leverage,omitempty"`
+	Disable          []string  `json:"disable,omitempty"`
 }
 
 // Validate reports a request that cannot describe a run, so Trader can refuse it

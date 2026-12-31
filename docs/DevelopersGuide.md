@@ -281,7 +281,7 @@ account and broker (`replay.go`, `backtest.go`):
   the broker's exits included, is written as it happens. `service.RunBacktest` is the
   application service that joins the two and journals every run: it makes the RunID
   and the run directory (`internal/results`, the one package that opens those files),
-  records `trader.RunSettingsFor` of the source it resolved (read from a broker and
+  records `trader.RunSettingsWith` of the source and research policy it resolved (read from a broker and
   account built as the run builds its own; `trader.RunSettings()` is an FX run's), with
   that source as `settings.source`, and `trader.RunEvidence` of a research-only run
   (ADR-099), in `run.json`, with `trader_version`, which comes from the caller

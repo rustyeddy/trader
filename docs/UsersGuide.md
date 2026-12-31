@@ -1158,8 +1158,10 @@ settings the engine sizes and admits the run's orders under. It stays however th
 ends, so a failed or cancelled run says what it ran under too (one that stopped before
 trading says what it would have traded under). The summary of a completed run, both the
 `summary` a strategy client receives and `result` in `run.json`, repeats it as
-`settings`. They are read-only facts, which no client or flag sets. The starting balance
-and currency are the summary's `initial_balance`.
+`settings`. They are read-only facts: a run may ask for a
+[research policy](research-policy.md), which Trader resolves and authorizes, and
+`settings` records what was in effect (with `settings.policy` for such a run). The starting
+balance and currency are the summary's `initial_balance`.
 
 ```json
 "settings": {
