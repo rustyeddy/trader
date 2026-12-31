@@ -117,7 +117,10 @@ func compositionRules() map[seriesID]compositionRule {
 			},
 		},
 	}
-	for _, symbol := range usFunds {
+	// The stocks (#892) compose by the funds' rule. Its tolerances were approved
+	// for funds (#878) and are reused for NVDA without measurement. A failed level
+	// check refuses the composition.
+	for _, symbol := range slices.Concat(usFunds, usStocks) {
 		m[seriesID{SourceComposite, symbol, "d1"}] = compositionRule{
 			before: "stooq", from: "alpaca", cutover: spyCutover,
 			tolerance: fundLevelTolerance, returnTolerance: fundReturnTolerance, window: 20,

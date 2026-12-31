@@ -574,9 +574,9 @@ func TestCompositions_SPY(t *testing.T) {
 }
 
 // TestCompositions_Funds is the owner's rule for the other funds (#878): one
-// rule, shared, for each of usFunds.
+// rule, shared, for each of usFunds, and reused for each of usStocks (#892).
 func TestCompositions_Funds(t *testing.T) {
-	for _, symbol := range usFunds {
+	for _, symbol := range slices.Concat(usFunds, usStocks) {
 		r, ok := compositions[seriesID{SourceComposite, symbol, "d1"}]
 		require.True(t, ok, symbol)
 		assert.Equal(t, "stooq", r.before, symbol)
@@ -588,7 +588,7 @@ func TestCompositions_Funds(t *testing.T) {
 		assert.True(t, r.recordLater, symbol)
 		assert.Empty(t, r.reviewed, symbol)
 	}
-	assert.Len(t, compositions, len(usFunds)+1)
+	assert.Len(t, compositions, len(usFunds)+len(usStocks)+1)
 }
 
 // publish2022 publishes Stooq from 2022-05-02 and Alpaca from 2022-06-01, both

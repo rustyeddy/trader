@@ -316,7 +316,7 @@ func TestRunBacktest_ACompositeRepublishedBetweenTheLoadsFailsTheRun(t *testing.
 func TestBuildComposite_Refusals(t *testing.T) {
 	storetest.Root(t)
 	_, err := BuildComposite(context.Background(), nil, CompositeBuildRequest{Instrument: "DIA"}, nil)
-	assert.ErrorContains(t, err, `composite has only EFA, GLD, IWM, PSQ, QQQ, SH, SHY, SPY,`)
+	assert.ErrorContains(t, err, `composite has only EFA, GLD, IWM, NVDA, PSQ, QQQ, SH, SHY, SPY,`)
 	_, err = BuildComposite(context.Background(), nil, CompositeBuildRequest{Instrument: "SPY"}, nil)
 	assert.ErrorIs(t, err, ErrComposition, "no published inputs")
 	_, err = RefreshComposite(context.Background(), nil, &fakeDaily{}, CompositeRefreshRequest{Instrument: "DIA"}, nil)
@@ -397,11 +397,12 @@ func publishHistory(t *testing.T, symbol string, from time.Time, skip ...string)
 	require.NoError(t, err)
 }
 
-// TestReadBars_AnInverseETFFromEachSource (#884): SH and PSQ build and read back
-// from Stooq, Alpaca and the composite, each on its own bars, with no SPY or QQQ
-// series on disk, and with the adjustment evidence of each source.
+// TestReadBars_AnInverseETFFromEachSource (#884): SH and PSQ, and the stock NVDA
+// (#892), download, build and read back from Stooq, Alpaca and the composite, each
+// on its own bars, with no SPY or QQQ series on disk, and with the adjustment
+// evidence of each source.
 func TestReadBars_AnInverseETFFromEachSource(t *testing.T) {
-	for _, symbol := range []string{"SH", "PSQ"} {
+	for _, symbol := range []string{"SH", "PSQ", "NVDA"} {
 		t.Run(symbol, func(t *testing.T) {
 			storetest.Root(t)
 			publishHistory(t, symbol, utc(2022, 5, 2, 0))

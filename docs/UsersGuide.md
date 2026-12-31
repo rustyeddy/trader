@@ -19,8 +19,8 @@ go run ./cmd/trader   # or run without building
 | Command | What it does |
 |---|---|
 | `trader` | Backtests the six EMAX scenarios in `testdata/emax` and prints a summary of each. Deterministic: the output is the same every run. |
-| `trader data download` | Downloads OANDA bid/ask candles into the raw store. Needs a token and the network. With `--source stooq`, optionally refreshes the daily history of [US funds](stooq-daily.md) from Stooq as a new snapshot; no token. With `--source alpaca`, downloads a US fund's daily bars from Alpaca's SIP feed into the raw store; needs Alpaca's keys. With `--source composite`, refreshes a composed US fund series in one command (Alpaca download, build, composition); needs Alpaca's keys. |
-| `trader data build` | Builds canonical bars from the raw store, US fund daily bars from a Stooq file or from the Alpaca SIP raw months, or a composed US fund series from the published Stooq and Alpaca series (`--source composite`). Needs no token and makes no network call. |
+| `trader data download` | Downloads OANDA bid/ask candles into the raw store. Needs a token and the network. With `--source stooq`, optionally refreshes the daily history of [US funds and NVDA](stooq-daily.md) from Stooq as a new snapshot; no token. With `--source alpaca`, downloads a US fund's or NVDA's daily bars from Alpaca's SIP feed into the raw store; needs Alpaca's keys. With `--source composite`, refreshes a composed US fund or NVDA series in one command (Alpaca download, build, composition); needs Alpaca's keys. |
+| `trader data build` | Builds canonical bars from the raw store, US fund or NVDA daily bars from a Stooq file or from the Alpaca SIP raw months, or a composed US fund or NVDA series from the published Stooq and Alpaca series (`--source composite`). Needs no token and makes no network call. |
 | `trader data rebuild` | Rebuilds a Stooq, Alpaca or composite series from the archived input it was built from, as a new version, after an upgrade made it stale. Needs no token and makes no network call. |
 | `trader data status` | Shows which canonical months a range can load (loaded, bad, missing, stale) without changing anything, from OANDA, Stooq (`--source stooq`), Alpaca (`--source alpaca`) or the composed series (`--source composite`). Needs no token and makes no network call. |
 | `trader data summary` | Counts the market data the data root holds, one row per source and interval: current, behind, needs attention, raw only, unknown. Needs no instrument, range, token or network. |
@@ -114,7 +114,7 @@ audited currency pairs.
 - Output: one line per month, `<path>: fetched N, added N, kept N, not stored
   (incomplete) N`, then a total.
 
-`--source stooq` refreshes the Stooq daily history of the [supported US funds](stooq-daily.md) instead. This
+`--source stooq` refreshes the Stooq daily history of the [supported US funds](stooq-daily.md) and [NVDA](stooq-daily.md#nvda-892) instead. This
 is an optional historical refresh: Stooq supplies the history, Alpaca is to supply
 current equity data (#789), and while Stooq refuses automated downloads (it answered
 with a browser check on 2026-12-06) the archived bundle is the historical baseline:
@@ -131,10 +131,10 @@ removed and no new missing session), and the series is published as one new vers
 switched in atomically, so a failed refresh leaves the last good series in place and
 exits non-zero. It prints the new and previous snapshots, the bars that changed,
 were added or were removed, and whether the series is now current. Without
-`--instrument` every supported fund is refreshed. See
+`--instrument` every supported symbol is refreshed, NVDA included. See
 [Stooq daily bars](stooq-daily.md#refresh).
 
-`--source alpaca --instrument SPY` downloads SPY's (or another [supported fund's](alpaca-daily.md)) whole daily history from Alpaca's
+`--source alpaca --instrument SPY` downloads SPY's (or another [supported fund's, or NVDA's](alpaca-daily.md)) whole daily history from Alpaca's
 consolidated (SIP) feed, adjusted for splits and dividends, into raw monthly files
 that name the feed and adjustment, beside the IEX files, which it never touches. The
 keys come only from `TRADER_ALPACA_KEY_ID` and `TRADER_ALPACA_SECRET_KEY`. See
@@ -178,10 +178,10 @@ Output: one line per month (`<path>: built|unchanged|replaced, good N, bad N`, o
 `no raw partition` / `failed: ...`), then `total: built N, unchanged N, replaced N,
 missing raw N, failed N; good bars N, bad records N`.
 
-`--source stooq` builds a US fund's daily trade bars from a Stooq file instead, with its own
+`--source stooq` builds a US fund's or NVDA's daily trade bars from a Stooq file instead, with its own
 options and no date range: see [Stooq daily bars](stooq-daily.md).
 
-`--source alpaca --instrument SPY` builds SPY's (or another supported fund's) daily trade bars from the raw SIP months
+`--source alpaca --instrument SPY` builds SPY's (or another supported fund's, or NVDA's) daily trade bars from the raw SIP months
 and publishes the whole series at once, or nothing: see
 [Alpaca SIP daily bars](alpaca-daily.md).
 
@@ -227,7 +227,9 @@ Every bar is available at 04:15 New York the next day, Alpaca's policy.
 #### Composed series of the other funds
 
 SH, PSQ, QQQ, IWM, EFA, TLT, SHY, GLD, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV and XLY
-share one rule (ADR-100 section 12), with the same cutover (2022-07-05) and rebasing:
+share one rule (ADR-100 section 12), with the same cutover (2022-07-05) and rebasing.
+The stock NVDA (#892) composes by the same rule; its tolerances were approved for funds
+and are reused for it without measurement ([NVDA](stooq-daily.md#nvda-892)):
 
 - **Level check, 15 bp.** The ratio of the closes stays within 0.0015 of the factor
   over 20 overlapping sessions each side of the cutover, or nothing is published.
@@ -248,8 +250,9 @@ share one rule (ADR-100 section 12), with the same cutover (2022-07-05) and reba
   reviewed known holes, so a session missing from either is an unexplained gap. Where
   their Stooq history ends, and their history, gaps, overlap and split adjustment, have
   not been measured ([Stooq daily bars](stooq-daily.md#sh-and-psq-884)).
-- **Backtest markets.** SPY, QQQ, SH and PSQ can be backtested; the other funds can be
-  read only.
+- **Backtest markets.** SPY, QQQ, SH, PSQ and NVDA can be backtested; the other funds can
+  be read only. NVDA's data is not yet verified and its 2% entry buffer is unmeasured
+  ([NVDA](stooq-daily.md#nvda-892)).
 
 **SH and PSQ (#884).** Build in this order: the Stooq and Alpaca series, then the
 composite, then enroll it. For each of `SH` and `PSQ` (find the bundle member with
@@ -325,8 +328,8 @@ A read-only check of the canonical bars a range would load, with the same option
 **The default source.** A read that names no `--source` (`status`, `audit`,
 `backtest`, a REST bars request) reads each instrument from its default (#821). A
 US equity's default is the first of `composite`, `alpaca` and `stooq` that Trader
-has the series for: SPY and the other supported US funds (#875, #878) read the composed
-series (Stooq before the cutover, Alpaca after), which finds nothing until the fund's
+has the series for: SPY, the other supported US funds (#875, #878) and NVDA (#892) read the
+composed series (Stooq before the cutover, Alpaca after), which finds nothing until its
 composite is built. Until then name a source: `--source alpaca` (from 2016) or
 `--source stooq` (REST `source=`). There is no fallback between sources. Any other
 instrument, an FX pair, reads `oanda`. An equity's `--interval` defaults to `d1`.
@@ -400,8 +403,8 @@ trader data status --source alpaca --instrument SPY --from 2016-01-01 --to 2026-
 ```
 
 `--source` (default `oanda`) chooses whose canonical bars `status` and `audit` read.
-`--source stooq` reads the US fund daily trade bars built by `trader data build
---source stooq` ([Stooq daily bars](stooq-daily.md)), and `--source alpaca` the fund
+`--source stooq` reads the US fund and NVDA daily trade bars built by `trader data build
+--source stooq` ([Stooq daily bars](stooq-daily.md)), and `--source alpaca` the
 daily trade bars built by `trader data build --source alpaca` ([Alpaca SIP daily
 bars](alpaca-daily.md)), and `--source composite` the series composed from the two
 ([The composed SPY series](#the-composed-spy-series)). For each, `--instrument` is required,
@@ -1030,7 +1033,7 @@ or `--instrument PSQ`, on their own bars. Their 2% entry buffer was measured on 
 only and is applied to them **without measurement**. A lower coverage for them, PSQ
 especially, would mean more entries rejected past the price bound, not worse fills.
 They have no reviewed known holes, so a run across a missing session fails. A run's
-`settings.instruments` lists `PSQ`, `QQQ`, `SH` and `SPY`, whichever it trades. No
+`settings.instruments` lists `NVDA`, `PSQ`, `QQQ`, `SH` and `SPY`, whichever it trades. No
 other fund has a market.
 
 QQQ (#886) has a market as well: run it with `--instrument QQQ`, on its own bars. Its
@@ -1041,6 +1044,12 @@ QQQ-specific buffer. Coverage may be lower than on SPY, so more entries, stoples
 included, may be rejected past the price bound. A run across the known hole 1999-11-16
 records it as a warning. A run of QQQ and PSQ needs both histories over its range; an
 external strategy can name both in one run request.
+
+NVDA (#892) has a market too: run it with `--instrument NVDA`. It is the equity
+`XNAS:NVDA`, with SPY's rules: whole shares, margin rate 1, never sold short,
+research-only. Its 2% entry buffer is **unmeasured for NVDA**, so check a run's
+rejected entries, above all when comparing with a benchmark. Its data is not yet
+verified: see [NVDA](stooq-daily.md#nvda-892).
 
 `--source composite` backtests the composed series ([The composed SPY
 series](#the-composed-spy-series), ADR-100) the same way, on the same

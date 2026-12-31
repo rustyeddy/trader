@@ -524,6 +524,83 @@ func TestServe_AClientTradesQQQAndPSQLongInOneRun(t *testing.T) {
 	require.NoError(t, stop())
 }
 
+// A stop-protected long of NVDA and its stopless benchmark (#892) are two runs on
+// the same source and dated bars: both fill at the same price on the same bar,
+// record the same data and research-only evidence, and the benchmark keeps its
+// own size.
+func TestServe_AClientComparesAProtectedNVDALongWithAStoplessBenchmark(t *testing.T) {
+	root := storetest.Root(t)
+	sessions := []string{"20240301", "20240304", "20240305", "20240306", "20240307",
+		"20240308", "20240311", "20240312", "20240313", "20240314"}
+	var rows strings.Builder
+	for _, date := range sessions {
+		fmt.Fprintf(&rows, "NVDA.US,D,%s,000000,100,101,99,100,1000,0\n", date)
+	}
+	putStooqInput(t, rows.String())
+	_, _, err := runData(t, nil, stooqArgs(t, root, "--instrument", "NVDA", "--input", stooqInput, "--snapshot-as-of", "2026-09-10")...)
+	require.NoError(t, err)
+	results := t.TempDir()
+	_, out, stop := startServerOutput(t, nil, "--config", writeConfig(t, ""), "--data-root", root, "--listen", "127.0.0.1:0", "--results-root", results)
+	addr := strategyAddr(t, out)
+
+	price := num.MustParsePrice
+	units := num.MustParseQuantity("10")
+	run := func(open strategy.Order) (strategy.Event, map[string]any) {
+		var groups int
+		var events []strategy.Event
+		res, err := strategy.Run(context.Background(), addr, strategy.RunRequest{Source: "stooq", ResearchOnly: true,
+			Instruments: []string{"NVDA"}, Interval: "d1", From: utc(2024, 3, 1, 0), To: utc(2024, 3, 15, 0)},
+			func(_ []marketdata.Bar, got []strategy.Event) ([]strategy.Order, error) {
+				groups++
+				events = append(events, got...)
+				if groups == 1 {
+					return []strategy.Order{open}, nil
+				}
+				return nil, nil
+			})
+		require.NoError(t, err)
+		require.Equal(t, strategy.StatusCompleted, res.Status, res.Error)
+		assert.Equal(t, len(sessions), groups)
+
+		var fills []strategy.Event
+		for _, e := range events {
+			assert.NotEqual(t, strategy.Rejected, e.Kind, e.Reason)
+			if e.Kind == strategy.Filled && e.Action == "open" {
+				fills = append(fills, e)
+			}
+		}
+		require.Len(t, fills, 1)
+		rec, _ := runRecord(t, results, res.RunID)
+		return fills[0], rec
+	}
+
+	protected, protectedRec := run(strategy.Order{Instrument: "NVDA", Action: "open", Direction: "long",
+		Price: price("100"), StopLoss: price("90")})
+	stopless, stoplessRec := run(strategy.Order{Instrument: "NVDA", Action: "open", Direction: "long",
+		Price: price("100"), Units: units})
+
+	assert.Equal(t, price("100"), protected.Price)
+	assert.Equal(t, protected.Price, stopless.Price)
+	assert.True(t, protected.Time.Equal(stopless.Time), "the same bar: %s and %s", protected.Time, stopless.Time)
+	assert.Equal(t, units, stopless.Units, "the stopless open is not resized")
+
+	researchOnly := map[string]any{"class": "research-only", "reasons": []any{"adjusted-prices", "no-bid-or-ask", "costs-none"}}
+	fingerprints := make([]any, 0, 2)
+	for _, rec := range []map[string]any{protectedRec, stoplessRec} {
+		assert.Equal(t, "completed", rec["status"])
+		assert.Equal(t, "stooq", rec["source"])
+		assert.Equal(t, researchOnly, rec["evidence"])
+		require.Len(t, rec["data"], 1)
+		data := rec["data"].([]any)[0].(map[string]any)
+		assert.Equal(t, "NVDA", data["instrument"])
+		assert.Equal(t, "unverified", data["adjustment_evidence"])
+		assert.Regexp(t, `^sha256:[0-9a-f]{64}$`, data["snapshot_fingerprint"])
+		fingerprints = append(fingerprints, data["snapshot_fingerprint"])
+	}
+	assert.Equal(t, fingerprints[0], fingerprints[1], "the same data")
+	require.NoError(t, stop())
+}
+
 // Stopping the server mid-run cancels that run, which is journaled as cancelled.
 func TestServe_StoppingTheServerCancelsTheRunInProgressAndJournalsItAsCancelled(t *testing.T) {
 	root := storetest.Root(t)

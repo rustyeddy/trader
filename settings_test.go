@@ -211,15 +211,17 @@ func TestSettings_APreConversionRecordRoundTrips(t *testing.T) {
 	assert.Equal(t, legacy, string(got))
 }
 
-// A Stooq run records the US ETFs' limits and is research-only; an FX run records
-// none of them, and no evidence.
+// A Stooq run records the US ETFs' and NVDA's limits and is research-only; an FX
+// run records none of them, and no evidence.
 func TestRunSettingsForAndEvidence_OfAStooqRun(t *testing.T) {
 	settings, err := RunSettingsFor("stooq")
 	require.NoError(t, err)
 	assert.Empty(t, settings.Source, "the source is the caller's to set")
 	got, err := json.Marshal(settings.Instruments)
 	require.NoError(t, err)
-	assert.JSONEq(t, `[{"instrument": "PSQ", "margin_rate": "1", "min_units": "1", "unit_step": "1",
+	assert.JSONEq(t, `[{"instrument": "NVDA", "margin_rate": "1", "min_units": "1", "unit_step": "1",
+		"entry_buffer_rate": "0.02", "quote_currency": "USD", "conversion": "none"},
+		{"instrument": "PSQ", "margin_rate": "1", "min_units": "1", "unit_step": "1",
 		"entry_buffer_rate": "0.02", "quote_currency": "USD", "conversion": "none"},
 		{"instrument": "QQQ", "margin_rate": "1", "min_units": "1", "unit_step": "1",
 		"entry_buffer_rate": "0.02", "quote_currency": "USD", "conversion": "none"},

@@ -362,6 +362,15 @@ an entry buffer of 2% that was measured on SPY only.
 
 QQQ's composite =d1= series can now be backtested (ADR-099, amendment of #886).
 
+*** Amendment: NVDA (2026-12-31, #892)
+
+The common stock NVDA has a composite =d1= series under the funds' rule of this
+section: cutover 2022-07-05, the 15 bp level check, the 5 bp return tolerance,
+later differences recorded, no reviewed list. Those tolerances were approved for
+funds (#878) and are reused for NVDA without measurement. Composition is refused
+if the level check fails; no tolerance is loosened. Its adjustment evidence is
+=unverified=, and its overlap, gaps and split behavior have not been verified.
+
 * Consequences
 
 - One SPY series runs from 2005-02-25 to the latest final session. Before the

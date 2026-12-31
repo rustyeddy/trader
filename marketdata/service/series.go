@@ -60,6 +60,10 @@ var usFunds = []string{
 	"XLB", "XLE", "XLF", "XLI", "XLK", "XLP", "XLU", "XLV", "XLY",
 }
 
+// usStocks are the US common stocks supported from Stooq and Alpaca and composed
+// from the two (#892).
+var usStocks = []string{"NVDA"}
+
 // profiles lists the supported series (ADR-095). Stooq's daily history is
 // dividend-adjusted, as observed by comparison with unadjusted-for-dividends
 // prices of SPY and QQQ (ADR-073, #728, #740); the other funds of usFunds have
@@ -87,6 +91,11 @@ func seriesProfiles() map[seriesID]seriesProfile {
 		}
 		m[seriesID{SourceComposite, symbol, "d1"}] = composite
 		m[seriesID{"stooq", symbol, "d1"}] = stooq
+		m[seriesID{"alpaca", symbol, "d1"}] = alpacaSIPTotalReturn
+	}
+	for _, symbol := range usStocks {
+		m[seriesID{SourceComposite, symbol, "d1"}] = compositeUnverified
+		m[seriesID{"stooq", symbol, "d1"}] = stooqUnverified
 		m[seriesID{"alpaca", symbol, "d1"}] = alpacaSIPTotalReturn
 	}
 	return m

@@ -512,7 +512,7 @@ func TestBuildSeries_StrictRefusesWhenAMonthOnDiskCannotBeRead(t *testing.T) {
 }
 
 func TestSupportedInstruments(t *testing.T) {
-	funds := []string{"EFA", "GLD", "IWM", "PSQ", "QQQ", "SH", "SHY", "SPY", "TLT", "XLB", "XLE", "XLF", "XLI", "XLK", "XLP", "XLU", "XLV", "XLY"}
+	funds := []string{"EFA", "GLD", "IWM", "NVDA", "PSQ", "QQQ", "SH", "SHY", "SPY", "TLT", "XLB", "XLE", "XLF", "XLI", "XLK", "XLP", "XLU", "XLV", "XLY"}
 	for _, source := range []string{"stooq", "alpaca"} {
 		assert.Equal(t, funds, SupportedInstruments(source, "d1"), source)
 		for _, symbol := range funds {
@@ -954,6 +954,15 @@ func TestKnownHoles_EveryFundHasItsStooqHoleAndTheCompositeCarriesIt(t *testing.
 				assert.False(t, known, "%s %s %s", source, symbol, beside)
 			}
 		}
+	}
+}
+
+// NVDA (#892) has no reviewed known holes: its data has not been reviewed.
+func TestKnownHoles_NVDAHasNone(t *testing.T) {
+	for _, source := range []string{"stooq", SourceComposite} {
+		holes, err := KnownHolesIn(source, "NVDA", "d1", true, day2(1999, time.January, 1), day2(2026, time.January, 1))
+		require.NoError(t, err)
+		assert.Empty(t, holes, source)
 	}
 }
 

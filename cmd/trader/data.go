@@ -96,7 +96,8 @@ marketdata.root in the config file, then the default ` + store.DefaultRoot + `; 
 fall back to that file.
 
 With --source stooq it optionally refreshes Stooq's daily history of US funds (SPY,
-SH, PSQ, QQQ, IWM, EFA, TLT, SHY, GLD and the XL sector funds, ADR-095); Stooq is the historical source, not the current one: one request per symbol, no credential, and the whole history each time,
+SH, PSQ, QQQ, IWM, EFA, TLT, SHY, GLD and the XL sector funds, ADR-095) and of the
+US stock NVDA; Stooq is the historical source, not the current one: one request per symbol, no credential, and the whole history each time,
 since Stooq re-adjusts past prices on every ex-dividend date:
 
   trader data download --source stooq --instrument SPY
@@ -113,7 +114,8 @@ place and fails the command. Without --instrument every supported symbol is refr
 --interval do not apply; --base-url is Stooq's host (default https://stooq.com), and
 the config file's instruments and base_url, which describe OANDA, are not used.
 
-With --source alpaca it downloads one symbol's whole daily history (the same funds)
+With --source alpaca it downloads one symbol's whole daily history (the same funds
+and NVDA)
 from Alpaca's consolidated SIP feed, adjusted for splits and dividends, from 2016
 to the latest bar taken as final by now (04:15 New York the next day, after the
 overnight session and the free feed's delay; ADR-098), into raw monthly files that name the feed and
@@ -127,8 +129,8 @@ read only from ` + envAlpacaKeyID + ` and ` + envAlpacaSecretKey + `. --base-url
 defaults to https://data.alpaca.markets (the config file's is OANDA's and is not
 used); --from, --to and --interval do not apply.
 
-With --source composite it is the one refresh of a composed series (a US fund's
-d1, ADR-100): Stooq's history before a verified cutover, rebased, and Alpaca's SIP
+With --source composite it is the one refresh of a composed series (a US fund's or
+NVDA's d1, ADR-100): Stooq's history before a verified cutover, rebased, and Alpaca's SIP
 bars from it on. It downloads Alpaca as --source alpaca does, builds it as data
 build --source alpaca does, and composes the series again from the current
 published Stooq and Alpaca versions, as data build --source composite does:

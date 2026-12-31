@@ -232,7 +232,7 @@ snapshot, but its snapshot is made by Trader: `mdservice.Compose` loads two publ
 series whole (`Load`), checks them against the reviewed rule in
 `mdservice.compositions` (the cutover, the level and return tolerances, the level window,
 the reviewed discrepancies and whether a later one refuses or is recorded; the funds of
-`usFunds` share one rule), rebases the earlier one (`RebaseCloseRatioV1`) and writes the composed
+`usFunds` and the stocks of `usStocks`, NVDA, share one rule), rebases the earlier one (`RebaseCloseRatioV1`) and writes the composed
 bars as a `composite-v1` snapshot, deterministic for the same inputs. `BuildSeries`
 archives and publishes it like any snapshot, recording the `canonical.Composition`
 (both inputs' snapshots and versions, the cutover, the factor) in every month's meta,

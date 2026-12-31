@@ -452,8 +452,8 @@ func defaultCatalog() (*catalog, error) {
 
 // sourceStooq is the source whose bars the engine trades on stooqCatalog. Which
 // markets a run trades is chosen by the source of its bars
-// (marketdata.Series.Source): the US ETFs are in the catalog only of a Stooq or
-// composite run, so the settings an FX run records do not change (ADR-095). Which
+// (marketdata.Series.Source): the US ETFs and NVDA are in the catalog only of a
+// Stooq or composite run, so the settings an FX run records do not change (ADR-095). Which
 // sources a run may name is the application's to check, not the engine's.
 const sourceStooq = "stooq"
 
@@ -481,15 +481,19 @@ func catalogFor(source string) (*catalog, error) {
 // 95.40%). It is applied to SH, PSQ (#884) and QQQ (#886) without measurement.
 // QQQ and PSQ track the more volatile Nasdaq-100, so their coverage may be
 // lower. That would mean more entries rejected past the price bound (stopless
-// opens included), not worse fills. A rate, not a price, because the dividend
+// opens included), not worse fills. NVDA's market (#892) uses it too, and there it
+// is unmeasured: NVDA is a single, more volatile stock, so more entries may be
+// rejected past the bound. In a benchmark comparison a rejected entry changes the
+// result, so check rejections. A rate, not a price, because the dividend
 // adjustment scales every earlier price: a rate admits the same entries whatever
 // the adjustment factor, and a price distance would not.
 var etfEntryBufferRate = num.MustParseRate("0.02")
 
 // stooqCatalog is the markets of a run on Stooq's daily trade bars (ADR-095,
-// ADR-099), etfCatalog's SPY, QQQ, SH and PSQ, and every run on them is
+// ADR-099), etfCatalog's SPY, QQQ, SH, PSQ and NVDA, and every run on them is
 // research-only: Stooq's daily prices are dividend-adjusted trade prices
-// (ADR-073, ADR-095), and no commission, spread or slippage is charged on them.
+// (ADR-073, ADR-095; unverified for NVDA), and no commission, spread or slippage
+// is charged on them. NVDA's entry buffer is unmeasured (etfEntryBufferRate).
 // The other funds Stooq also serves have no market yet.
 func stooqCatalog() (*catalog, error) {
 	return etfCatalog(ReasonAdjustedPrices, ReasonNoBidOrAsk, ReasonCostsNone)
@@ -503,24 +507,31 @@ func compositeCatalog() (*catalog, error) {
 	return etfCatalog(ReasonAdjustedPrices, ReasonNoBidOrAsk, ReasonCostsNone, ReasonComposedSources)
 }
 
-// etfCatalog is the US ETF markets of a run on daily trade bars (ADR-099), whose
-// runs are research-only for the reasons given: SPY, QQQ (#886) and the inverse
-// ETFs SH and PSQ (#884). QQQ is listed on Nasdaq (XNAS) and the other three on
-// NYSE Arca (ARCX). Each settles in USD with a multiplier of 1. A market's tick
+// etfCatalog is the US share markets of a run on daily trade bars (ADR-099),
+// whose runs are research-only for the reasons given: the ETFs SPY, QQQ (#886)
+// and the inverse SH and PSQ (#884), and the common stock NVDA (#892). QQQ and
+// NVDA are listed on Nasdaq (XNAS) and the other three on NYSE Arca (ARCX). Each
+// settles in USD with a multiplier of 1. A market's tick
 // is 0.00000001, the scale of the canonical prices, so adjusted prices are never
 // rounded; it trades whole shares, at least one; its margin rate is 1, a cash
-// account with no leverage; and its entry buffer is etfEntryBufferRate.
+// account with no leverage; and its entry buffer is etfEntryBufferRate, which is
+// unmeasured for NVDA (measured on SPY only).
 func etfCatalog(researchOnly ...string) (*catalog, error) {
 	spec, err := instr.NewSpec(num.MustParsePrice("0.00000001"), oneUnit, rateOne, usdCurrency)
 	if err != nil {
 		return nil, err
 	}
 	var entries []marketConfig
-	for _, etf := range []struct{ symbol, venue string }{
-		{"SPY", "ARCX"}, {"QQQ", "XNAS"}, {"SH", "ARCX"}, {"PSQ", "ARCX"},
+	for _, share := range []struct {
+		symbol, venue string
+		newInstrument func(venue, symbol string) (instr.Instrument, error)
+	}{
+		{"SPY", "ARCX", instr.NewETF}, {"QQQ", "XNAS", instr.NewETF},
+		{"SH", "ARCX", instr.NewETF}, {"PSQ", "ARCX", instr.NewETF},
+		{"NVDA", "XNAS", instr.NewEquity},
 	} {
-		symbol, venue := etf.symbol, etf.venue
-		ins, err := instr.NewETF(venue, symbol)
+		symbol, venue := share.symbol, share.venue
+		ins, err := share.newInstrument(venue, symbol)
 		if err != nil {
 			return nil, err
 		}
