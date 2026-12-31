@@ -1,0 +1,77 @@
+# cme-equity-index-v1
+#
+# The CME equity-index calendar for ES and MES, covering CME trade dates
+# 2023-12-01 to 2024-12-31 (ADR-103). The first session opens 2023-11-30 18:00
+# and the last closes 2024-12-31 17:00, New York.
+#
+# Regular hours are 18:00 to 17:00 New York, Sunday to Friday (sources
+# cme-15-384 and cme-21-244r).
+#
+# Kinds, on a Monday to Friday:
+#   closed  no daytime session and no trade date.
+#   halt    a halt at 13:00 New York that resumes at 18:00; the date has no trade
+#           date of its own and its session belongs to the next trade date.
+#   early   a close at 13:15 New York.
+#
+# The source column names DTN's published schedule (a market data vendor), used
+# because CME's own Globex hours for these holidays were not found. The cme
+# column names a CME publication that confirms the holiday or a noon Chicago
+# settlement, not the trading hours.
+#
+# Sources checked 2026-12-31.
+#
+# Still to be done: every row and the regular hours must be checked against CME's
+# status messages (#895) before any bar is built with this calendar.
+#
+# A version is never edited once data has been built with it: a correction or
+# another year is a new version.
+#
+# source D1 https://ws1.dtn.com/IQ/Guide/news_0800A967.html
+#   DTN, holiday schedule used for 2023-12-25 and 2024-01-01
+# source D2 https://iqhelp.dtn.com/martin-luther-kind-jr-holiday-hours-2024/
+#   DTN, Martin Luther King Jr. holiday hours 2024
+# source D3 https://iqhelp.dtn.com/presidents-day-holiday-hours-2024/
+#   DTN, Presidents Day holiday hours 2024
+# source D4 https://iqhelp.dtn.com/good-friday-holiday-hours-2024/
+#   DTN, Good Friday holiday hours 2024
+# source D5 https://iqhelp.dtn.com/memorial-day-holiday-service-hours-2024/
+#   DTN, Memorial Day holiday service hours 2024
+# source D6 https://iqhelp.dtn.com/juneteenth-2024-holiday-exchange-schedule/
+#   DTN, Juneteenth 2024 holiday exchange schedule
+# source D7 https://iqhelp.dtn.com/fourth-of-july-service-hours-2024/
+#   DTN, Fourth of July service hours 2024
+# source D8 https://iqhelp.dtn.com/labor-day-holiday-schedule-2024/
+#   DTN, Labor Day holiday schedule 2024
+# source D9 https://iqhelp.dtn.com/thanksgiving-day-holiday-hours-2024/
+#   DTN, Thanksgiving Day holiday hours 2024
+# source D10 https://iqhelp.dtn.com/christmas-new-year-holiday-hours-2024/
+#   DTN, Christmas and New Year holiday hours 2024
+# source C1 https://www.cmegroup.com/notices/market-regulation/2023/12/MSN12-04-2023HolidayProcessingLargeTrader2024.pdf
+#   CME, holiday processing for large trader reporting, 2024
+# source C2 https://www.cmegroup.com/tools-information/holiday-calendar/files/2023-christmas-advisory.pdf
+#   CME, 2023 Christmas advisory
+# source C3 https://www.cmegroup.com/tools-information/holiday-calendar/files/us-independence-day-settlement-times-2024.pdf
+#   CME, US Independence Day settlement times 2024
+# source C4 https://www.cmegroup.com/tools-information/holiday-calendar/files/thanksgiving-holiday-settlement-times-2024.pdf
+#   CME, Thanksgiving holiday settlement times 2024
+# source C5 https://www.cmegroup.com/tools-information/holiday-calendar/files/christmas-holiday-settlement-times-2024.pdf
+#   CME, Christmas holiday settlement times 2024
+# source cme-15-384 https://www.cmegroup.com/market-regulation/files/15-384.pdf
+#   CME submission 15-384, trading hours
+# source cme-21-244r https://www.cmegroup.com/market-regulation/rule-filings/2021/6/21-244R_2.pdf
+#   CME submission 21-244R, end of the 16:15 to 16:30 New York halt
+date,kind,source,cme
+2023-12-25,closed,D1,C2
+2024-01-01,closed,D1,C1
+2024-01-15,halt,D2,C1
+2024-02-19,halt,D3,C1
+2024-03-29,closed,D4,C1
+2024-05-27,halt,D5,C1
+2024-06-19,halt,D6,C1
+2024-07-03,early,D7,C3
+2024-07-04,halt,D7,C1
+2024-09-02,halt,D8,C1
+2024-11-28,halt,D9,C1
+2024-11-29,early,D9,C4
+2024-12-24,early,D10,C5
+2024-12-25,closed,D10,C1

@@ -3,8 +3,8 @@
 
 * Status
 
-Accepted (owner approval 2026-12-31, #896). Only step 1 of the order of work is
-implemented (#898). The owner decided: Databento supplies the
+Accepted (owner approval 2026-12-31, #896). Steps 1 (#898) and 2 (#899) of the
+order of work are implemented. The owner decided: Databento supplies the
 history and Tradovate no prices; raw data is CSV; contracts are named with a
 four-digit year; instruments name their own calendar and hours; gaps follow the
 rules Trader already has; daily bars are built from hourly ones and checked
