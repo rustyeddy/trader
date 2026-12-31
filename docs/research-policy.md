@@ -40,6 +40,14 @@ research:
 
 There is no built-in `cash_equity`: the preset exists once the owner adds it.
 
+A key that is left out inherits. One under `research` that is written with no
+value, `null` or `""` refuses the file, and a strategy client's `policy` or
+override sent that way refuses the run.
+
+A `max_*` ceiling also bounds a value that turns a disabled control back on. An
+override that switches to `equity_fraction` needs `max_equity_fraction` to cover
+the fraction it brings into effect, even one a lower layer set.
+
 ## Sizing rules
 
 | Rule | Target |
@@ -78,9 +86,14 @@ Overrides are `--sizing`, `--risk-per-trade`, `--equity-fraction`,
 ## The record
 
 `run.json` and the summary hold the effective values under `settings`, and
-`settings.policy` holds the sizing rule, the policy's name and version, the
-target's price basis, the disabled controls and which settings the run
-overrode. A disabled control's value is absent. On the journal's `sized` and
-`rejected` lines, `target_units` is what the rule asked for, `units` what was
-admitted, and `binding_limit` or `reason` why. A refusal for want of any margin
-or room has `target_units` too.
+`settings.policy` holds the record's `schema_version`, the sizing rule, the named
+policy's name and version (absent when none was selected), the target's price
+basis, the disabled controls and which settings the run overrode. A disabled
+control's value is absent.
+
+On the journal's `sized` and `rejected` lines, `target_units` is what the rule
+asked for before rounding to the unit step, `units` what was admitted, and
+`binding_limit` or `reason` why. A calculated zero is written as `"0"`. A target
+too large for a quantity has `target_overflow: true` instead. An open refused
+for want of any margin or room has its target too; one refused before sizing
+(a short sale of a share, say) has none.

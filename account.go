@@ -492,8 +492,14 @@ func (act *account) sizeOpen(o *order, m *market, reserved reservation) error {
 		return fmt.Errorf("size open: %w", err)
 	}
 	if act.policy != nil { // first, so that a refusal below records it too
-		if o.risk.target, err = act.targetUnits(o, m, equity, buffer, bound, bounded); err != nil {
+		target, err := act.targetUnits(o, m, equity, buffer, bound, bounded)
+		switch {
+		case errors.Is(err, num.ErrOverflow):
+			o.risk.targetOverflow = true
+		case err != nil:
 			return fmt.Errorf("size open: target units: %w", err)
+		default:
+			o.risk.target = &target
 		}
 	}
 	available, err := act.marginAvailable()
@@ -823,10 +829,10 @@ func (act *account) overBudget(o *order, m *market, units num.Quantity, riskDist
 	return overRisk > 0 && !act.riskUncapped || overMargin > 0 || overNotional > 0 || overLeverage != "" || overAggregate, nil
 }
 
-// targetUnits is what the sizing rule asks for before any limit, rounded down to
-// the unit step: the record of a run with a research policy. It admits nothing;
-// sizeOpen does. It is zero when equity is not positive or the quantity is too
-// large to hold.
+// targetUnits is what the sizing rule asks for before any limit and before
+// rounding to the unit step: the record of a run with a research policy. It
+// admits nothing; sizeOpen does. It is zero when equity is not positive, and
+// num.ErrOverflow when the quantity is too large to hold.
 func (act *account) targetUnits(o *order, m *market, equity num.Money, buffer, bound num.Price, bounded bool) (num.Quantity, error) {
 	if sign, err := moneySign(equity); err != nil || sign <= 0 {
 		return num.Quantity{}, err
@@ -865,14 +871,7 @@ func (act *account) targetUnits(o *order, m *market, equity num.Money, buffer, b
 			return num.Quantity{}, err
 		}
 	}
-	units, err := budget.DivPrice(per)
-	if errors.Is(err, num.ErrOverflow) {
-		return num.Quantity{}, nil
-	}
-	if err != nil {
-		return num.Quantity{}, err
-	}
-	return units.RoundDown(m.unitStep)
+	return budget.DivPrice(per)
 }
 
 // mark values the open position in b's instrument at the bar's close, with the

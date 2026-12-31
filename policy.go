@@ -42,11 +42,18 @@ const (
 // invalid value, or a run override the owner has not authorized (ADR-093).
 var ErrPolicy = errors.New("risk policy refused")
 
+// RunPolicySchemaVersion is the version of the RunPolicy record
+// (RunPolicy.SchemaVersion). It changes when the meaning of the record does, not
+// when the owner changes a named policy.
+const RunPolicySchemaVersion = 1
+
 // PolicySettings is one layer of a research policy: the account's defaults, a
 // named policy or a run's overrides. An omitted (nil or empty) field inherits
 // from the layer below. Zero is an invalid value, never "disabled": a control is
 // turned off by naming it in Disable, and a later layer that gives it a value
-// turns it back on.
+// turns it back on. A Go value cannot tell an omitted field from an empty or
+// null one, so whatever decodes a layer from text must refuse the latter before
+// it gets here (the config file and the strategy protocol do).
 type PolicySettings struct {
 	// Sizing is SizingStopRisk or SizingEquityFraction.
 	Sizing string `json:"sizing,omitempty" yaml:"sizing"`
@@ -82,7 +89,9 @@ type NamedPolicy struct {
 type PolicyAuthorization struct {
 	// Sizing are the rules an override may switch to.
 	Sizing []string `json:"sizing,omitempty" yaml:"sizing"`
-	// The Max fields are the largest values an override may set.
+	// The Max fields are the largest values an override may loosen a setting to.
+	// They also bound a value that turns a disabled control back on, and the
+	// equity fraction an override brings into effect by changing the sizing rule.
 	MaxRiskPerTrade   *num.Rate `json:"max_risk_per_trade,omitempty" yaml:"max_risk_per_trade"`
 	MaxEquityFraction *num.Rate `json:"max_equity_fraction,omitempty" yaml:"max_equity_fraction"`
 	MaxAggregateRisk  *num.Rate `json:"max_aggregate_risk,omitempty" yaml:"max_aggregate_risk"`
@@ -113,6 +122,8 @@ type PolicySelection struct {
 // (Settings.Policy). The effective limits are the Settings' own fields; this adds
 // what they do not say. A disabled control's field is absent from the Settings.
 type RunPolicy struct {
+	// SchemaVersion is RunPolicySchemaVersion, on every record.
+	SchemaVersion int `json:"schema_version"`
 	// Name and Version identify the selected named policy; both are empty when the
 	// run selected none.
 	Name    string `json:"name,omitempty"`
@@ -208,7 +219,7 @@ func ResolvePolicy(cfg PolicyConfig, sel PolicySelection) (*Policy, error) {
 		if err := p.apply(overrides); err != nil {
 			return refuse("run overrides: %w", err)
 		}
-		if err := cfg.Authorized.allow(before, p.sizing, overrides); err != nil {
+		if err := cfg.Authorized.allow(before, p, overrides); err != nil {
 			return refuse("run overrides: %w", err)
 		}
 		p.overridden = overrides.set()
@@ -441,9 +452,9 @@ func (a PolicyAuthorization) validate() error {
 }
 
 // allow refuses an override that loosens base, the settings without it, further
-// than a authorizes. sizing is the rule with the override applied. The overrides
-// are already known to be valid (apply).
-func (a PolicyAuthorization) allow(base Policy, sizing string, o PolicySettings) error {
+// than a authorizes. got is base with the override applied. The overrides are
+// already known to be valid (apply).
+func (a PolicyAuthorization) allow(base, got Policy, o PolicySettings) error {
 	beyond := func(name string, v any) error {
 		return fmt.Errorf("%s %v is not authorized", name, v)
 	}
@@ -461,14 +472,37 @@ func (a PolicyAuthorization) allow(base Policy, sizing string, o PolicySettings)
 			return beyond("disabling", c)
 		}
 	}
-	// Over a disabled control any cap is tighter; but under stop_risk
+	// Turning a disabled control back on is tighter than leaving it off, but the
+	// owner's ceiling still holds. Without a ceiling, under stop_risk
 	// risk_per_trade is also the sizing budget, so it is judged as a value there.
-	if v := o.RiskPerTrade; v != nil && !(base.noPerTrade && sizing == SizingEquityFraction) &&
-		!within(*v, &base.risk, a.MaxRiskPerTrade) {
-		return beyond("risk_per_trade", *v)
+	if v := o.RiskPerTrade; v != nil {
+		ok := within(*v, &base.risk, a.MaxRiskPerTrade)
+		if base.noPerTrade {
+			switch {
+			case a.MaxRiskPerTrade != nil:
+				ok = v.Cmp(*a.MaxRiskPerTrade) <= 0
+			case got.sizing == SizingEquityFraction:
+				ok = true
+			}
+		}
+		if !ok {
+			return beyond("risk_per_trade", *v)
+		}
 	}
-	if v := o.MaxAggregateRisk; v != nil && !base.noAggregate && !within(*v, &base.aggregate, a.MaxAggregateRisk) {
-		return beyond("max_aggregate_risk", *v)
+	if v := o.MaxAggregateRisk; v != nil {
+		ok := within(*v, &base.aggregate, a.MaxAggregateRisk)
+		if base.noAggregate {
+			ok = a.MaxAggregateRisk == nil || v.Cmp(*a.MaxAggregateRisk) <= 0
+		}
+		if !ok {
+			return beyond("max_aggregate_risk", *v)
+		}
+	}
+	// Switching to equity_fraction brings a fraction into effect, which may be
+	// one a lower layer left unused: it is authorized like one the override sets.
+	if got.sizing == SizingEquityFraction && base.sizing != SizingEquityFraction &&
+		!got.fraction.IsZero() && !within(got.fraction, nil, a.MaxEquityFraction) {
+		return beyond("equity_fraction", got.fraction)
 	}
 	if v := o.EquityFraction; v != nil {
 		var have *num.Rate
@@ -527,7 +561,10 @@ func (p *Policy) applyTo(act *account) error {
 		return err
 	}
 	record := RunPolicy{
-		Name: p.name, Version: p.version, Sizing: p.sizing,
+		SchemaVersion:    RunPolicySchemaVersion,
+		Name:             p.name,
+		Version:          p.version,
+		Sizing:           p.sizing,
 		TargetPriceBasis: TargetPriceBasisEntryBound,
 		Overridden:       slices.Clone(p.overridden),
 	}

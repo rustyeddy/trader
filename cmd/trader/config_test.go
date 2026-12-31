@@ -63,6 +63,24 @@ func TestLoadConfig_ReadsTheResearchPolicies(t *testing.T) {
 	assert.Error(t, err, "an unknown policy field invalidates the file")
 }
 
+func TestLoadConfig_RefusesANullOrEmptyResearchValue(t *testing.T) {
+	for _, body := range []string{
+		"research:\n  account:\n    sizing: \"\"\n",
+		"research:\n  account:\n    sizing:\n",
+		"research:\n  account:\n    risk_per_trade: null\n",
+		"research:\n  account:\n",
+		"research:\n  policies:\n    p:\n      version: \"1\"\n      max_order_leverage: ~\n",
+		"research:\n  authorized:\n    max_equity_fraction:\n",
+	} {
+		_, err := loadConfig(writeConfig(t, body), true)
+		assert.ErrorContains(t, err, "null or empty", body)
+	}
+	for _, body := range []string{"research:\n", "research:\n  account: {}\n  authorized:\n    sizing: []\n"} {
+		_, err := loadConfig(writeConfig(t, body), true)
+		assert.NoError(t, err, body)
+	}
+}
+
 func TestLoadConfig_AMissingFileIsFineUnlessNamed(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "nope.yml")
 

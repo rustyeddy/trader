@@ -19,6 +19,7 @@
 // Trader resolves them over the account's defaults, refuses what it does not know
 // or the owner has not authorized before it makes a run, and records what was in
 // effect in the summary's settings. A server without these fields refuses them.
+// A field that is left out inherits; one supplied as null or "" is refused.
 //
 //	{"run":{"instruments":["EURUSD"],"interval":"h1",
 //	        "from":"2024-01-01T00:00:00Z","to":"2024-04-01T00:00:00Z",

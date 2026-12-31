@@ -1151,6 +1151,41 @@ func TestRunBacktest_AnInverseETFOpensAndClosesALong(t *testing.T) {
 	}
 }
 
+// A run's record holds its effective policy, so changing the preset afterwards
+// changes what the next run records and nothing of the earlier one.
+func TestRunBacktest_ChangingAPresetLeavesAnEarlierRunsRecord(t *testing.T) {
+	storetest.Root(t)
+	spyFebMarch(t, 470)
+	preset := func(version, fraction string) trader.PolicyConfig {
+		f := num.MustParseRate(fraction)
+		return trader.PolicyConfig{Policies: map[string]trader.NamedPolicy{"p": {Version: version,
+			PolicySettings: trader.PolicySettings{Sizing: trader.SizingEquityFraction, EquityFraction: &f}}}}
+	}
+	req := spyRequest(t)
+	req.Policies, req.Policy = preset("1", "1"), PolicySelection{Name: "p"}
+	first, err := RunBacktest(context.Background(), nil, req)
+	require.NoError(t, err)
+	before := readRunDir(t, first.Dir).rec
+
+	*req.Policies.Policies["p"].EquityFraction = num.MustParseRate("0.5")
+	req.Policies.Policies["p"] = preset("2", "0.5").Policies["p"]
+	second, err := RunBacktest(context.Background(), nil, req)
+	require.NoError(t, err)
+
+	policyOf := func(settings any) map[string]any {
+		return settings.(map[string]any)["policy"].(map[string]any)
+	}
+	after := readRunDir(t, first.Dir).rec
+	assert.Equal(t, before, after)
+	for _, settings := range []any{after["settings"], after["result"].(map[string]any)["settings"]} {
+		assert.Equal(t, "1", policyOf(settings)["version"])
+		assert.Equal(t, "1", policyOf(settings)["equity_fraction"])
+	}
+	changed := policyOf(readRunDir(t, second.Dir).rec["settings"])
+	assert.Equal(t, "2", changed["version"])
+	assert.Equal(t, "0.5", changed["equity_fraction"])
+}
+
 // spyRequest is a Stooq SPY d1 backtest of March 2024, accepted as research-only.
 func spyRequest(t *testing.T) BacktestRequest {
 	return BacktestRequest{Source: SourceStooq, Instruments: []string{"SPY"}, Interval: "d1",

@@ -105,10 +105,13 @@ type orderRisk struct {
 	// "gross_leverage" when no gross room was and "aggregate_risk" when no risk
 	// room was.
 	bindingLimit string
-	// target is the units the sizing rule asked for before any limit
-	// (account.targetUnits). Only a run with a research policy sets it; the
-	// order's units are what was admitted.
-	target num.Quantity
+	// target is the units the sizing rule asked for before any limit or rounding
+	// to the unit step (account.targetUnits). Only an open sized in a run with a
+	// research policy sets it, to zero when the rule asks for nothing; the
+	// order's units are what was admitted. targetOverflow says the rule asked for
+	// more than a Quantity holds, and target is then nil.
+	target         *num.Quantity
+	targetOverflow bool
 	// planned is the planned risk of a sized open: its units times the distance
 	// from the price it was sized from to its stop.
 	planned num.Money
