@@ -103,7 +103,11 @@ indicators            public streaming indicators (EMA, SMA, ATR, WilderATR, ADX
   `<package>_test.go`.
 - Before every pull request or direct push: `make check`, and the six EMAX backtest summaries
   must be unchanged: `go run ./cmd/trader 2>/dev/null | md5sum` prints
-  `94b6850539868a8b8a0edc9618cce9e6`.
+  `94b6850539868a8b8a0edc9618cce9e6`. A test pins this checksum; `make emax-check`
+  runs it alone.
+- In an `agency develop` run, the evidence is the checks in `.agency.json`. They
+  include `make emax-check`. Lint needs the network, so CI runs it on the pull
+  request. A plan for such a run asks for those checks, not for `make check`.
 - Merge only when the owner says "merge", only after reading the reviews and inline
   comments, and not after a new commit has been pushed since the owner's review.
 - By default Claude Sonnet implements an issue and GPT Sol reviews its pull request,
