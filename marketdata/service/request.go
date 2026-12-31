@@ -155,8 +155,8 @@ func ValidateEnrollment(k SeriesKey, from string) error { return validEnrollment
 // whose earliest canonical bar opens at firstBar does not hold, judged at now:
 // nil when firstBar is zero (no bar yet) or when the calendar expects no bar
 // before it from from. An OANDA series is judged by the FX calendar and its
-// known provider holes (canonical.LatestExpected), a trade-price series by the
-// US equity sessions (canonical.FirstUSEquitySessionIn).
+// known provider holes (canonical.LatestExpected), a trade-price series (one with
+// a profile) by the sessions of its calendar (canonical.FirstTradeSessionIn).
 func UnfetchedHistory(k SeriesKey, from string, firstBar, now time.Time) (*HistoryGap, error) {
 	if firstBar.IsZero() {
 		return nil, nil
@@ -169,7 +169,7 @@ func UnfetchedHistory(k SeriesKey, from string, firstBar, now time.Time) (*Histo
 		return nil, nil
 	}
 	var missing bool
-	if !isTradeSeries(k) {
+	if p, trade := profiles[seriesID{k.Source, k.Instrument, k.Interval}]; !trade {
 		i := canonical.Interval(k.Interval)
 		// The latest bar expected and available by the time the first bar opens:
 		// if it opens on or after from, the series lacks it.
@@ -181,7 +181,7 @@ func UnfetchedHistory(k SeriesKey, from string, firstBar, now time.Time) (*Histo
 		}
 		missing = !prev.Before(start)
 	} else {
-		_, ok, err := canonical.FirstUSEquitySessionIn(canonical.PolicyUSEquityCloseV2, start, firstBar, now)
+		_, ok, err := canonical.FirstTradeSessionIn(p.calendar, canonical.PolicyUSEquityCloseV2, start, firstBar, now)
 		if err != nil {
 			return nil, err
 		}
@@ -191,14 +191,4 @@ func UnfetchedHistory(k SeriesKey, from string, firstBar, now time.Time) (*Histo
 		return nil, nil
 	}
 	return &HistoryGap{From: from, To: firstBar.UTC()}, nil
-}
-
-// isTradeSeries reports whether a series is trade-price data, judged by the US
-// equity calendar: one whose market rules Trader has (a profile) or a composed
-// one. Every other series is quote (FX) data.
-func isTradeSeries(k SeriesKey) bool {
-	id := seriesID{k.Source, k.Instrument, k.Interval}
-	_, profiled := profiles[id]
-	_, composed := compositions[id]
-	return profiled || composed
 }

@@ -226,6 +226,32 @@ func TestTradeFile_RequiresCompleteMetadata(t *testing.T) {
 	}
 }
 
+func TestTradeFile_RefusesAnInvalidCombination(t *testing.T) {
+	for name, change := range map[string]func(*File){
+		"another calendar": func(f *File) { f.Meta.Trade.Calendar = "cme-equity-index-v1" },
+		"contracts":        func(f *File) { f.Meta.Trade.VolumeUnit = "contracts" },
+		"calendar and contracts": func(f *File) {
+			f.Meta.Trade.Calendar, f.Meta.Trade.VolumeUnit = "cme-equity-index-v1", "contracts"
+		},
+		"interval h1": func(f *File) { f.Key.Interval = H1 },
+		"FX policy":   func(f *File) { f.Meta.AvailabilityPolicy = PolicyScheduledCloseV1 },
+	} {
+		f := tradeFile(t)
+		change(&f)
+		assert.ErrorIs(t, f.Validate(), ErrMalformedData, name)
+	}
+
+	good := encode(t, tradeFile(t))
+	for from, to := range map[string]string{
+		`"volume_unit":"shares"`:             `"volume_unit":"contracts"`,
+		`"calendar":"us-equity-calendar-v3"`: `"calendar":"cme-equity-index-v1"`,
+	} {
+		require.Contains(t, good, from)
+		_, err := Decode(strings.NewReader(strings.Replace(good, from, to, 1)))
+		assert.ErrorIs(t, err, ErrMalformedData, to)
+	}
+}
+
 func TestTradeFile_RefusesBarsItCannotHold(t *testing.T) {
 	quote := marketdata.OHLC{Open: px("1"), High: px("1"), Low: px("1"), Close: px("1")}
 	for name, change := range map[string]func(*marketdata.Bar){

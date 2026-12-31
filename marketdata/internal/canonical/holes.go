@@ -125,9 +125,16 @@ func holeBounds(i Interval, start, end time.Time) error {
 
 // KnownHolesIn returns the runs on the list for the series that overlap [from, to),
 // each cut to it, in time order, as KnownHole gaps. Bars counts the bars each
-// holds under the series' calendar: US equity sessions for a trade-price series
-// (trade), the FX calendar's bars otherwise. An unknown series has none.
-func KnownHolesIn(source, instrument string, i Interval, trade bool, from, to time.Time) ([]Gap, error) {
+// holds under the series' calendar: the sessions of the named trade calendar for
+// a trade-price series, or the FX calendar's bars for quote data, whose calendar
+// is "". Another name is ErrUnknownCalendar. An unknown series has none.
+func KnownHolesIn(source, instrument string, i Interval, calendar string, from, to time.Time) ([]Gap, error) {
+	if calendar != "" {
+		// Refuse an unknown name even when no run overlaps the range.
+		if _, _, err := TradeCalendarSpan(calendar); err != nil {
+			return nil, err
+		}
+	}
 	m, err := holes()
 	if err != nil {
 		return nil, fmt.Errorf("canonical: known holes: %w", err)
@@ -141,8 +148,8 @@ func KnownHolesIn(source, instrument string, i Interval, trade bool, from, to ti
 			continue
 		}
 		var n int
-		if trade {
-			n, err = CountUSEquityExpected(PolicyUSEquityCloseV2, start, end, always, nil)
+		if calendar != "" {
+			n, err = CountTradeExpected(calendar, PolicyUSEquityCloseV2, start, end, always, nil)
 		} else {
 			n, err = CountExpected(i, start, end, always, nil)
 		}

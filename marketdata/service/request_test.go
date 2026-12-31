@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/rustyeddy/trader/internal/store/storetest"
+	"github.com/rustyeddy/trader/marketdata/internal/canonical"
 )
 
 var (
@@ -168,6 +169,16 @@ func TestUnfetchedHistory(t *testing.T) {
 	}
 	_, err := UnfetchedHistory(eurusdH1, "2020", time.Now(), now)
 	assert.ErrorIs(t, err, ErrInvalidEnrollment)
+}
+
+func TestUnfetchedHistory_AsksTheProfilesCalendar(t *testing.T) {
+	setProfileCalendar(t, seriesID{"alpaca", "SPY", "d1"}, "cme-equity-index-v1")
+	spy := SeriesKey{Source: "alpaca", Instrument: "SPY", Interval: "d1"}
+
+	_, err := UnfetchedHistory(spy, "2025-12-01", time.Date(2026, 1, 2, 14, 30, 0, 0, time.UTC),
+		time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC))
+
+	assert.ErrorIs(t, err, canonical.ErrUnknownCalendar)
 }
 
 func TestEnroll_ByHandTakesASeriesFromItsClient(t *testing.T) {

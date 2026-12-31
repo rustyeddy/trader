@@ -230,6 +230,10 @@ func Compose(ctx context.Context, instrument, interval string) (Composed, error)
 	if !ok {
 		return Composed{}, fmt.Errorf("%w: %s %s %s", ErrUnsupportedSeries, id.source, id.instrument, id.interval)
 	}
+	calendar, err := tradeCalendar(id.source, id.instrument, id.interval)
+	if err != nil {
+		return Composed{}, err
+	}
 	before, err := loadPublished(ctx, rule.before, instrument, interval)
 	if err != nil {
 		return Composed{}, err
@@ -238,7 +242,7 @@ func Compose(ctx context.Context, instrument, interval string) (Composed, error)
 	if err != nil {
 		return Composed{}, err
 	}
-	session, err := canonical.USEquitySession(rule.cutover.Year(), rule.cutover.Month(), rule.cutover.Day())
+	session, err := canonical.TradeSession(calendar, rule.cutover.Year(), rule.cutover.Month(), rule.cutover.Day())
 	if err != nil {
 		return Composed{}, fmt.Errorf("%w: the cutover %s: %w", ErrComposition, rule.cutover.Format(time.DateOnly), err)
 	}
@@ -273,7 +277,7 @@ func Compose(ctx context.Context, instrument, interval string) (Composed, error)
 			out.FromBars++
 		}
 	}
-	gaps, err := canonical.USEquityGaps(bars)
+	gaps, err := canonical.TradeGapsWith(calendar, bars, nil)
 	if err != nil {
 		return Composed{}, err
 	}

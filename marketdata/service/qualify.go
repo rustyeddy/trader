@@ -106,16 +106,26 @@ var allDue = time.Date(9999, time.January, 1, 0, 0, 0, 0, time.UTC)
 func countHoles(q *marketdata.Qualification, req QualifyRequest, got LoadResult, stale []time.Time) error {
 	uncovered := map[time.Time]bool{}
 	count := func(from, to, asOf time.Time) error {
+		calendar := "" // quote data
 		if got.Data != nil {
-			first, end := canonical.USEquityCalendarSpan()
+			// Looked up only when there is something to count: a selection with
+			// nothing to count needs no calendar.
+			var err error
+			if calendar, err = tradeCalendar(req.Source, req.Instrument, req.Interval); err != nil {
+				return err
+			}
+			first, end, err := canonical.TradeCalendarSpan(calendar)
+			if err != nil {
+				return err
+			}
 			beyond := append(outside(from, minTime(to, first), stale), outside(maxTime(from, end), to, stale)...)
-			if err := markMonths(uncovered, beyond); err != nil {
+			if err := markMonths(uncovered, calendar, beyond); err != nil {
 				return err
 			}
 			from, to = maxTime(from, first), minTime(to, end)
 		}
 		for _, part := range outside(from, to, stale) {
-			unexplained, known, err := missingBars(req, got.Data, part[0], part[1], asOf)
+			unexplained, known, err := missingBars(req, got.Data, calendar, part[0], part[1], asOf)
 			if err != nil {
 				return err
 			}
@@ -167,7 +177,7 @@ func countHoles(q *marketdata.Qualification, req QualifyRequest, got LoadResult,
 // missingBars counts the bars the calendar expects to open in [from, to) and to be
 // available at asOf, in a span that holds none: the unexplained ones, and those on
 // the list of known provider holes.
-func missingBars(req QualifyRequest, data *DataInfo, from, to, asOf time.Time) (unexplained, known int, err error) {
+func missingBars(req QualifyRequest, data *DataInfo, calendar string, from, to, asOf time.Time) (unexplained, known int, err error) {
 	interval := canonical.Interval(req.Interval)
 	hole := func(open time.Time) (bool, error) {
 		in, err := canonical.InKnownHole(req.Source, req.Instrument, interval, open)
@@ -177,20 +187,20 @@ func missingBars(req QualifyRequest, data *DataInfo, from, to, asOf time.Time) (
 		return in, err
 	}
 	if data != nil {
-		unexplained, err = canonical.CountUSEquityExpected(data.AvailabilityPolicy, from, to, asOf, hole)
+		unexplained, err = canonical.CountTradeExpected(calendar, data.AvailabilityPolicy, from, to, asOf, hole)
 	} else {
 		unexplained, err = canonical.CountExpected(interval, from, to, asOf, hole)
 	}
 	return unexplained, known, err
 }
 
-// markMonths adds to months the first instant of each UTC month in which a US
-// equity session could open inside one of the parts.
-func markMonths(months map[time.Time]bool, parts [][2]time.Time) error {
+// markMonths adds to months the first instant of each UTC month in which a
+// session of the calendar could open inside one of the parts.
+func markMonths(months map[time.Time]bool, calendar string, parts [][2]time.Time) error {
 	for _, p := range parts {
 		from := p[0].UTC()
 		for m := time.Date(from.Year(), from.Month(), 1, 0, 0, 0, 0, time.UTC); m.Before(p[1]); m = m.AddDate(0, 1, 0) {
-			open, err := canonical.NextUSEquityOpening(maxTime(from, m))
+			open, err := canonical.NextTradeOpening(calendar, maxTime(from, m))
 			if err != nil {
 				return err
 			}

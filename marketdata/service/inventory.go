@@ -85,8 +85,8 @@ type SeriesInventory struct {
 // checks a series. That is the evidence the build left, not an audit: rows, gaps
 // inside a month and the raw cross-check are trader data audit's.
 // The latest bar expected comes from the calendar of the files' schema: the FX
-// calendar (ClosureAt, with the known provider holes) for quote data, and the US
-// equity calendar for trade data. Bars still forming and bars in a closure are not
+// calendar (ClosureAt, with the known provider holes) for quote data, and the
+// calendar of the series' profile for trade data. Bars still forming and bars in a closure are not
 // expected. Cancellation stops it at once.
 func Inventory(ctx context.Context, now time.Time) ([]SeriesInventory, error) {
 	sources, err := store.Subdirs("")
@@ -309,9 +309,13 @@ func latestExpected(source, instrument string, interval canonical.Interval, m ca
 		})
 		return t, "", err
 	}
-	// A trade file's calendar is CalendarUSEquityV3: the codec reads no other. Its
-	// policy, in force (staleReason), says when a session's bar is available.
-	session, err := canonical.LatestUSEquitySession(m.AvailabilityPolicy, now)
+	// The calendar is the series' profile's, which a file in force records
+	// (staleReason). The file's policy says when a session's bar is available.
+	calendar, err := tradeCalendar(source, instrument, string(interval))
+	if err != nil {
+		return time.Time{}, firstLine(err), nil
+	}
+	session, err := canonical.LatestTradeSession(calendar, m.AvailabilityPolicy, now)
 	if errors.Is(err, canonical.ErrOutsideCalendar) {
 		return time.Time{}, firstLine(err), nil
 	}

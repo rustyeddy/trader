@@ -627,6 +627,42 @@ func TestSeriesFirstExpectedSession_FollowsTheSeriesAvailabilityPolicy(t *testin
 	}
 }
 
+func TestLoad_TradeQuestionsAskTheProfilesCalendar(t *testing.T) {
+	setProfileCalendar(t, seriesID{"stooq", "SPY", "d1"}, "cme-equity-index-v1")
+	from, to := day(time.March, 1), day(time.March, 12)
+
+	_, _, err := SeriesFirstExpectedSession("stooq", "SPY", "d1", from, to, to)
+	assert.ErrorIs(t, err, canonical.ErrUnknownCalendar, "SeriesFirstExpectedSession")
+
+	_, err = UnexplainedBetween("stooq", "SPY", "d1", true, from, to)
+	assert.ErrorIs(t, err, canonical.ErrUnknownCalendar, "UnexplainedBetween")
+
+	_, err = KnownHolesIn("stooq", "SPY", "d1", true, from, to)
+	assert.ErrorIs(t, err, canonical.ErrUnknownCalendar, "KnownHolesIn")
+
+	_, err = MissingTail(MissingTailRequest{Source: "stooq", Instrument: "SPY", Interval: "d1",
+		Data: &DataInfo{AvailabilityPolicy: "us-equity-close-v2"}, From: from, To: to, AsOf: to})
+	assert.ErrorIs(t, err, canonical.ErrUnknownCalendar, "MissingTail")
+}
+
+func TestUnexplainedBetween_TradeDataNeedsAProfile(t *testing.T) {
+	_, err := UnexplainedBetween("stooq", "DIA", "d1", true, day(time.March, 1), day(time.March, 12))
+
+	assert.ErrorIs(t, err, ErrUnsupportedSeries)
+}
+
+func TestStaleReason_ATradeFileMustRecordTheProfilesCalendarAndVolumeUnit(t *testing.T) {
+	meta := func(calendar, unit string) canonical.Meta {
+		return canonical.Meta{AvailabilityPolicy: canonical.PolicyUSEquityCloseV2, BuilderVersion: TradeBuilderVersion,
+			ValidatorVersion: TradeValidatorVersion, Trade: &canonical.TradeMeta{Calendar: calendar, VolumeUnit: unit}}
+	}
+	k := spyKey(time.March)
+
+	assert.Empty(t, staleReason(k, meta(canonical.CalendarUSEquityV3, canonical.VolumeShares)))
+	assert.Equal(t, `calendar "x", in force "us-equity-calendar-v3"`, staleReason(k, meta("x", canonical.VolumeShares)))
+	assert.Equal(t, `volume unit "contracts", in force "shares"`, staleReason(k, meta(canonical.CalendarUSEquityV3, "contracts")))
+}
+
 // The US clocks change on 2024-03-10 and 2024-11-03, so the weekly close is 47
 // hours long over one and 49 over the other: a UTC-day or fixed-hour rule fails.
 func TestLoad_TheRegularSessionFollowsNewYorkTimeAcrossBothClockChanges(t *testing.T) {

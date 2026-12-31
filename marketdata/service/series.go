@@ -47,6 +47,19 @@ type seriesProfile struct {
 	feed string
 	// policy is the availability policy of the series' bars.
 	policy string
+	// calendar names the trade calendar the series' sessions come from, and
+	// volumeUnit what its volume counts.
+	calendar, volumeUnit string
+}
+
+// tradeCalendar is the calendar of a series' profile. A series with no profile
+// is ErrUnsupportedSeries: there is no default calendar.
+func tradeCalendar(source, instrument, interval string) (string, error) {
+	p, ok := profiles[seriesID{source, instrument, interval}]
+	if !ok {
+		return "", fmt.Errorf("%w: %s %s %s", ErrUnsupportedSeries, source, instrument, interval)
+	}
+	return p.calendar, nil
 }
 
 // seriesID names a series BuildSeries supports.
@@ -103,19 +116,24 @@ func seriesProfiles() map[seriesID]seriesProfile {
 
 var (
 	stooqTotalReturn = seriesProfile{currency: "USD", adjustment: canonical.AdjustmentTotalReturn,
-		evidence: canonical.EvidenceObserved, policy: canonical.PolicyUSEquityCloseV2}
+		evidence: canonical.EvidenceObserved, policy: canonical.PolicyUSEquityCloseV2,
+		calendar: canonical.CalendarUSEquityV3, volumeUnit: canonical.VolumeShares}
 	stooqUnverified = seriesProfile{currency: "USD", adjustment: canonical.AdjustmentTotalReturn,
-		evidence: canonical.EvidenceUnverified, policy: canonical.PolicyUSEquityCloseV2}
+		evidence: canonical.EvidenceUnverified, policy: canonical.PolicyUSEquityCloseV2,
+		calendar: canonical.CalendarUSEquityV3, volumeUnit: canonical.VolumeShares}
 	// Alpaca's SIP feed has an overnight session since 2026-12-06, so its bar is
 	// taken as final at 04:15 New York the next day (canonical.PolicyUSEquityOvernightV1).
 	alpacaSIPTotalReturn = seriesProfile{currency: "USD", adjustment: canonical.AdjustmentTotalReturn,
-		evidence: canonical.EvidenceDocumented, feed: "sip", policy: canonical.PolicyUSEquityOvernightV1}
+		evidence: canonical.EvidenceDocumented, feed: "sip", policy: canonical.PolicyUSEquityOvernightV1,
+		calendar: canonical.CalendarUSEquityV3, volumeUnit: canonical.VolumeShares}
 	// A composed series takes the later of its inputs' availability, Alpaca's, for
 	// every bar: late is safe, early is not (ADR-100).
 	compositeTotalReturn = seriesProfile{currency: "USD", adjustment: canonical.AdjustmentTotalReturn,
-		evidence: canonical.EvidenceObserved, policy: canonical.PolicyUSEquityOvernightV1}
+		evidence: canonical.EvidenceObserved, policy: canonical.PolicyUSEquityOvernightV1,
+		calendar: canonical.CalendarUSEquityV3, volumeUnit: canonical.VolumeShares}
 	compositeUnverified = seriesProfile{currency: "USD", adjustment: canonical.AdjustmentTotalReturn,
-		evidence: canonical.EvidenceUnverified, policy: canonical.PolicyUSEquityOvernightV1}
+		evidence: canonical.EvidenceUnverified, policy: canonical.PolicyUSEquityOvernightV1,
+		calendar: canonical.CalendarUSEquityV3, volumeUnit: canonical.VolumeShares}
 )
 
 // SupportsSeries reports whether BuildSeries has the market rules of a series.
@@ -254,12 +272,14 @@ type SeriesBuild struct {
 // canonical-trade-v1 files, all months at once (ADR-095): a series is one
 // snapshot, so there is no building of a single month or range.
 //
-// Each row becomes a bar opening and available as its exchange session does
-// (canonical.USEquitySession), or a bad record kept in its month's file with its
-// reason and raw row: incomplete, non-session (a weekend or listed closure),
-// invalid (unrepresentable, quoted prices where there should be none, or a bar
-// that fails marketdata.Bar.Validate), duplicate or out of order, judged over the
-// whole history. A date outside the calendar fails the build.
+// Each row becomes a bar opening and available as its session does under the
+// calendar of the series' profile (canonical.TradeSession), or a bad record kept
+// in its month's file with its reason and raw row: incomplete, non-session (a
+// weekend or listed closure), invalid (unrepresentable, quoted prices where there
+// should be none, or a bar that fails marketdata.Bar.Validate), duplicate or out
+// of order, judged over the whole history. A date outside the calendar, or a
+// calendar Trader does not know (canonical.ErrUnknownCalendar), fails the build.
+// The files record the profile's calendar and volume unit.
 //
 // Everything is converted and checked before anything is written. Then the bytes
 // are archived with their record (never overwritten), and the months are
@@ -292,7 +312,7 @@ func BuildSeries(ctx context.Context, s Snapshot, builtAt time.Time) (SeriesBuil
 		}
 		asOf = s.AsOf
 	}
-	files, last, err := convertSeries(ctx, id, profile.policy, s.Partitions)
+	files, last, err := convertSeries(ctx, id, profile, s.Partitions)
 	if err != nil {
 		return SeriesBuild{}, err
 	}
@@ -304,9 +324,9 @@ func BuildSeries(ctx context.Context, s Snapshot, builtAt time.Time) (SeriesBuil
 		return SeriesBuild{}, fmt.Errorf("%w: %s is before the last row, dated %s", ErrSnapshotDate, asOf, last.Format(time.DateOnly))
 	}
 	meta := canonical.TradeMeta{
-		PriceBasis: canonical.PriceBasisTrade, Currency: profile.currency, VolumeUnit: canonical.VolumeShares,
+		PriceBasis: canonical.PriceBasisTrade, Currency: profile.currency, VolumeUnit: profile.volumeUnit,
 		Adjustment: profile.adjustment, AdjustmentEvidence: profile.evidence,
-		SnapshotFingerprint: fingerprint, SnapshotAsOf: asOf, Calendar: canonical.CalendarUSEquityV3, Feed: profile.feed,
+		SnapshotFingerprint: fingerprint, SnapshotAsOf: asOf, Calendar: profile.calendar, Feed: profile.feed,
 		Composition: s.Composition,
 	}
 	for i := range files {
@@ -322,7 +342,7 @@ func BuildSeries(ctx context.Context, s Snapshot, builtAt time.Time) (SeriesBuil
 	if err != nil {
 		return SeriesBuild{}, err
 	}
-	previous, changes, err := compareOnDisk(ctx, from, files)
+	previous, changes, err := compareOnDisk(ctx, profile.calendar, from, files)
 	if err != nil {
 		return SeriesBuild{}, err
 	}
@@ -417,7 +437,7 @@ func checkSnapshot(s Snapshot) (seriesID, seriesProfile, error) {
 // convertSeries classifies every row, in raw-file order across the months, and
 // returns one file per partition (without TradeMeta and build time) and the
 // latest date of any row.
-func convertSeries(ctx context.Context, id seriesID, policy string, partitions []marketdata.SourcePartition) ([]canonical.File, time.Time, error) {
+func convertSeries(ctx context.Context, id seriesID, profile seriesProfile, partitions []marketdata.SourcePartition) ([]canonical.File, time.Time, error) {
 	type placed struct {
 		row   marketdata.SourceRow
 		month int // index into files
@@ -428,7 +448,7 @@ func convertSeries(ctx context.Context, id seriesID, policy string, partitions [
 		files[i] = canonical.File{
 			Key: canonical.Key{Source: id.source, Symbol: id.instrument, Interval: canonical.Interval(id.interval), Year: p.Year, Month: p.Month},
 			Meta: canonical.Meta{RawFingerprint: p.Fingerprint, BuilderVersion: TradeBuilderVersion,
-				ValidatorVersion: TradeValidatorVersion, AvailabilityPolicy: policy},
+				ValidatorVersion: TradeValidatorVersion, AvailabilityPolicy: profile.policy},
 		}
 		for _, r := range p.Rows {
 			rows = append(rows, placed{r, i})
@@ -451,7 +471,7 @@ func convertSeries(ctx context.Context, id seriesID, policy string, partitions [
 			return nil, time.Time{}, fmt.Errorf("%w: row %d is dated %s, not a day of %04d-%02d", marketdata.ErrInvalidSource,
 				r.row.Row, date.Format(time.RFC3339), f.Key.Year, int(f.Key.Month))
 		}
-		bar, reason, err := classifyTrade(id.instrument, policy, r.row, date)
+		bar, reason, err := classifyTrade(id.instrument, profile, r.row, date)
 		if err != nil {
 			return nil, time.Time{}, fmt.Errorf("row %d: %w", r.row.Row, err)
 		}
@@ -480,8 +500,8 @@ func convertSeries(ctx context.Context, id seriesID, policy string, partitions [
 // classifyTrade decides one row on its own merits: a finished bar and no reason,
 // or the first reason that applies (incomplete, non-session, invalid). A date the
 // calendar does not cover is an error.
-func classifyTrade(symbol, policy string, r marketdata.SourceRow, date time.Time) (marketdata.Bar, canonical.Reason, error) {
-	session, err := canonical.USEquitySession(date.Year(), date.Month(), date.Day())
+func classifyTrade(symbol string, profile seriesProfile, r marketdata.SourceRow, date time.Time) (marketdata.Bar, canonical.Reason, error) {
+	session, err := canonical.TradeSession(profile.calendar, date.Year(), date.Month(), date.Day())
 	switch {
 	case errors.Is(err, canonical.ErrNonSession):
 		if !r.Complete {
@@ -493,7 +513,7 @@ func classifyTrade(symbol, policy string, r marketdata.SourceRow, date time.Time
 	case !r.Complete:
 		return marketdata.Bar{}, canonical.ReasonIncomplete, nil
 	}
-	available, err := canonical.TradeAvailable(policy, session)
+	available, err := canonical.TradeAvailable(profile.policy, session)
 	if err != nil {
 		return marketdata.Bar{}, "", err
 	}
@@ -509,7 +529,7 @@ func classifyTrade(symbol, policy string, r marketdata.SourceRow, date time.Time
 // new version would silently drop it), and compares the
 // snapshot's bars, and the sessions missing between them, with those on disk.
 // previous is the snapshot of the latest month on disk that could be read.
-func compareOnDisk(ctx context.Context, from canonical.Series, files []canonical.File) (previous string, c Changes, err error) {
+func compareOnDisk(ctx context.Context, calendar string, from canonical.Series, files []canonical.File) (previous string, c Changes, err error) {
 	existing, err := from.Months()
 	if err != nil {
 		return "", Changes{}, err
@@ -540,7 +560,7 @@ func compareOnDisk(ctx context.Context, from canonical.Series, files []canonical
 			old[b.Time.Unix()] = b
 		}
 	}
-	oldGaps, err := canonical.USEquityGaps(sortedBars(old))
+	oldGaps, err := canonical.TradeGapsWith(calendar, sortedBars(old), nil)
 	if err != nil {
 		return "", Changes{}, err
 	}
@@ -559,7 +579,7 @@ func compareOnDisk(ctx context.Context, from canonical.Series, files []canonical
 		}
 	}
 	c.Removed = len(old)
-	gaps, err := canonical.USEquityGaps(bars)
+	gaps, err := canonical.TradeGapsWith(calendar, bars, nil)
 	if err != nil {
 		return "", Changes{}, err
 	}
