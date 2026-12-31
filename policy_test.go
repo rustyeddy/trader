@@ -248,11 +248,11 @@ func TestAccount_ApplyFill_AnEquityFractionOpenNeedsBuyingPowerAtTheFill(t *test
 	a.riskUncapped, a.equityFraction, a.aggregateRiskUnlimited = true, ratePtr("1"), true
 	o := brokerOpen("a")
 	o.instrument = "EURUSD"
-	require.NoError(t, a.size(o, reservation{}))
+	require.NoError(t, a.size(o, reserving(cents(0))))
 	require.False(t, o.units.IsZero())
 	a.balance = usd(100) // equity fell before the fill
 
-	err := a.applyFill(o, o.price, o.Time, reservation{})
+	err := a.applyFill(o, o.price, o.Time, reserving(cents(0)))
 
 	require.ErrorIs(t, err, errInsufficientMargin)
 }
