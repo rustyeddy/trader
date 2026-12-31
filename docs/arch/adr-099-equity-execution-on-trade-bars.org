@@ -105,6 +105,18 @@ stopless opens included, not worse fills.
 This supersedes the statements that QQQ has no market, above in this section and
 in "Where no convention is defensible, the engine refuses".
 
+*** Amendment: a market for NVDA (2026-12-31, #892)
+
+=stooqCatalog= and =compositeCatalog= add =NVDA=, the equity =XNAS:NVDA= (a
+common stock, not an ETF), with the other rules of the table above: long only,
+whole shares on a cash account, research-only. They now hold =SPY=, =QQQ=, =SH=,
+=PSQ= and =NVDA=, and a run's settings list all five.
+
+The 2% entry buffer is *unmeasured* for NVDA; there is no NVDA-specific buffer.
+NVDA is a single, more volatile stock, so more entries, stopless ones included,
+may be rejected past the price bound. Fills are not made worse, but in a
+comparison with a benchmark a rejected entry changes the result.
+
 ** 3. Fills, stops and costs on trade bars
 
 - *Fill price.* Every order trades on =Trade=: there is no side to choose. A

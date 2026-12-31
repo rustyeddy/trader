@@ -85,8 +85,8 @@ func TestBuildStooq_Errors(t *testing.T) {
 		want   string
 		is     error
 	}{
-		"another instrument": {mutate: func(r *StooqBuildRequest) { r.Instrument = "DIA" }, want: "only EFA, GLD, IWM, PSQ, QQQ, SH, SHY, SPY, TLT, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY d1"},
-		"another interval":   {mutate: func(r *StooqBuildRequest) { r.Interval = "h1" }, want: "only EFA, GLD, IWM, PSQ, QQQ, SH, SHY, SPY, TLT, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY d1"},
+		"another instrument": {mutate: func(r *StooqBuildRequest) { r.Instrument = "DIA" }, want: "only EFA, GLD, IWM, NVDA, PSQ, QQQ, SH, SHY, SPY, TLT, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY d1"},
+		"another interval":   {mutate: func(r *StooqBuildRequest) { r.Interval = "h1" }, want: "only EFA, GLD, IWM, NVDA, PSQ, QQQ, SH, SHY, SPY, TLT, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY d1"},
 		"no input":           {mutate: func(r *StooqBuildRequest) { r.Input = "" }, want: "no input"},
 		"missing input":      {mutate: func(r *StooqBuildRequest) { r.Input = "stooq/raw/none" }, is: fs.ErrNotExist},
 		"no date":            {mutate: func(r *StooqBuildRequest) { r.SnapshotAsOf = "" }, is: mdservice.ErrSnapshotDate},
@@ -380,7 +380,7 @@ func TestRefreshStooq_RefusesBeforeAnyRequest(t *testing.T) {
 
 	_, err := refresh(t, f, afterTuesday, "SPY", "DIA")
 
-	assert.ErrorContains(t, err, `stooq supports only EFA, GLD, IWM, PSQ, QQQ, SH, SHY, SPY, TLT, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY d1, not "DIA"`)
+	assert.ErrorContains(t, err, `stooq supports only EFA, GLD, IWM, NVDA, PSQ, QQQ, SH, SHY, SPY, TLT, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY d1, not "DIA"`)
 	assert.Empty(t, f.calls)
 
 	cancelled, cancel := context.WithCancel(context.Background())

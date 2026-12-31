@@ -25,7 +25,7 @@ trader serve --listen 127.0.0.1:9000 --data-root /srv/data
 | `interval` | yes | `h1` or `d1` |
 | `from` | yes | start, **inclusive**, by the bar's *opening* time. RFC 3339 (any offset is converted to UTC) or a `YYYY-MM-DD` UTC date |
 | `to` | yes | end, **exclusive**, by opening time; same formats |
-| `source` | no | where the bars come from: `oanda`, `stooq`, `alpaca` or `composite`; without it, the instrument's default source (see [Default source](#default-source)). The last three have `d1` trade bars of US funds only (see [Trade-price data](#trade-price-data)) |
+| `source` | no | where the bars come from: `oanda`, `stooq`, `alpaca` or `composite`; without it, the instrument's default source (see [Default source](#default-source)). The last three have `d1` trade bars of US funds and NVDA only (see [Trade-price data](#trade-price-data)) |
 | `limit` | no | page size, 1 to 10000, default 1000 |
 | `cursor` | no | `next_cursor` of the previous page; keep every other parameter (except `limit`) the same |
 | `as_of` | no | RFC 3339; keep only the bars that were available at that instant (see Look-ahead) |
@@ -78,7 +78,7 @@ An unknown or repeated parameter is a `400`, so a typo is never silently ignored
 
 ## Trade-price data
 
-`source=stooq` serves US fund daily **trade** bars (ADR-095; [how to build them](stooq-daily.md)).
+`source=stooq` serves daily **trade** bars of US funds and the stock NVDA (ADR-095; [how to build them](stooq-daily.md)).
 Each bar has `trade` and no `bid`, `ask` or `mid`. `time` is 09:30 New York and
 `available_at` the scheduled close, 16:00 or 13:00 on an early close; before 2009-03-01
 it is 15 minutes later (16:15 or 13:15), when these funds stopped trading then. `volume` counts
@@ -96,13 +96,13 @@ shares. The response also carries:
 
 `adjustment_evidence` says how the adjustment is known: `observed` (compared; Stooq and
 `composite` SPY and QQQ, composite QQQ's being its Stooq history's), `documented` (stated
-by the source; Alpaca) or `unverified` (not checked for this series; the other 14 funds'
-Stooq and `composite` series).
+by the source; Alpaca) or `unverified` (not checked for this series; the other funds'
+and NVDA's Stooq and `composite` series).
 
 ### Default source
 
 A request with no `source` reads each instrument from its default (#821): for a US fund
-the first of `composite`, `alpaca` and `stooq` that Trader supports for it, so every
+or NVDA the first of `composite`, `alpaca` and `stooq` that Trader supports for it, so every
 supported fund reads `composite` (#878); a pair reads `oanda`. There is no fallback to
 another source: until a fund's composite is built, a request with no `source` finds
 nothing, so name `alpaca` or `stooq`. A `404 no_data` message names the source read.
@@ -123,7 +123,7 @@ A series is one snapshot. Check that every page has the same
 exchange closures are not gaps; any other missing session is an `unexplained` gap.
 `data` is absent for `oanda`.
 
-`source=alpaca` serves the same funds' daily trade bars from Alpaca's consolidated (SIP) feed
+`source=alpaca` serves the same symbols' daily trade bars from Alpaca's consolidated (SIP) feed
 (ADR-098; [how to download and build them](alpaca-daily.md)). They are like Stooq's, with
 two differences: `available_at` is 04:15 New York on the next day (`"availability_policy":
 "us-equity-overnight-v1"`), after the overnight session that follows the bar's date and the
@@ -131,12 +131,15 @@ free feed's 15-minute delay, and
 `data` names the feed, `"feed": "sip"`. The adjustment is `total-return`, `documented`
 (Alpaca's `adjustment=split,dividend`).
 
-`source=composite` serves a fund's daily series composed from the two (ADR-100): Stooq's
+`source=composite` serves a fund's or NVDA's daily series composed from the two (ADR-100): Stooq's
 bars before the cutover, 2022-07-05, rebased onto Alpaca's prices, and Alpaca's SIP bars
-from it on. SPY's is verified more strictly than the other funds', whose later
-differences between the two are recorded and not refused (ADR-100 section 12). Every bar is available as Alpaca's are (`us-equity-overnight-v1`); the
+from it on. A composite is published only if the two series pass the checks of its
+composition rule. SPY's rule is stricter than the one for the other funds and NVDA, under which
+later differences between the two are recorded and not refused (ADR-100 section 12). NVDA's
+overlap and composition check have not yet been run on real data, so whether its composite can
+be published is unknown ([NVDA](stooq-daily.md#nvda-892)). Every bar is available as Alpaca's are (`us-equity-overnight-v1`); the
 adjustment is `total-return`: `observed` for SPY (established by comparing the two over
-their overlap) and QQQ (as its Stooq history's), `unverified` for the other 14. `data` adds the composition, the identity of the series beyond its own
+their overlap) and QQQ (as its Stooq history's), `unverified` for the other funds and NVDA. `data` adds the composition, the identity of the series beyond its own
 snapshot:
 
 ```json

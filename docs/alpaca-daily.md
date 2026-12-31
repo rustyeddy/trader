@@ -1,8 +1,9 @@
-# Alpaca SIP daily bars: US funds
+# Alpaca SIP daily bars: US funds and NVDA
 
 Trader downloads the daily bars of SPY, SH, PSQ, QQQ, IWM, EFA, TLT, SHY, GLD, XLB,
-XLE, XLF, XLI, XLK, XLP, XLU, XLV and XLY (#875, #884), one `--instrument` at a time;
-the examples use SPY. Each has a `composite` series too (#878), which is its default source (#821): until it
+XLE, XLF, XLI, XLK, XLP, XLU, XLV and XLY (#875, #884), and of the stock NVDA (#892;
+its split adjustment and history are [not yet verified](stooq-daily.md#nvda-892)), one
+`--instrument` at a time; the examples use SPY. Each has a `composite` series too (#878), which is its default source (#821): until it
 is built, name `--source alpaca`.
 
 The bars come from Alpaca's consolidated (SIP) feed, from 2016,

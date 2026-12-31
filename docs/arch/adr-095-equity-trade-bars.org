@@ -408,6 +408,19 @@ prices are their own, never derived from SPY or QQQ. Known limits:
 
 QQQ now has a backtest market (ADR-099, amendment of #886).
 
+*** Amendment: the stock NVDA (2026-12-31, #892)
+
+NVDA, a US common stock, is added with =d1= series from =stooq=, =alpaca= and
+=composite= (ADR-100, amendment of #892) and a backtest market (ADR-099). Known
+limits:
+
+- Its Stooq and composite files record =adjustment_evidence=unverified=; Alpaca's
+  record =documented=.
+- Its split adjustment in either source, gaps, bad records, prices needing more
+  than 8 decimals and the Stooq/Alpaca overlap have not been verified.
+- It has no reviewed known holes, so a strict load across a missing session
+  fails.
+
 ** 5. First-test execution and scope
 
 Dividend-adjusted prices are accepted for a first backtest *to verify the pipeline

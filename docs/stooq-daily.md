@@ -1,9 +1,11 @@
-# Stooq daily bars: US funds
+# Stooq daily bars: US funds and NVDA
 
 Trader builds daily trade-price bars from Stooq's daily history for these US funds:
 SPY, QQQ, IWM, EFA, TLT, SHY, GLD, the sector funds XLB, XLE, XLF, XLI, XLK, XLP,
 XLU, XLV and XLY, and the inverse ETFs SH and PSQ (ADR-095, #735, #740, #875, #884).
-Several have limits: see [The funds added in #875](#the-funds-added-in-875) and
+It also builds them for one US common stock, NVDA, which can be backtested as a
+research-only run and has limits of its own: see [NVDA](#nvda-892).
+Several funds have limits: see [The funds added in #875](#the-funds-added-in-875) and
 [SH and PSQ](#sh-and-psq-884). They can be built, optionally refreshed from Stooq, and
 read, and SPY, QQQ, SH and PSQ can be backtested as a research-only run (#736, #884,
 #886, ADR-099): see `trader backtest --source stooq` in the
@@ -11,7 +13,7 @@ read, and SPY, QQQ, SH and PSQ can be backtested as a research-only run (#736, #
 engine.
 
 Stooq is the **historical** source. Current equity data comes from Alpaca, with Stooq
-supplying the sessions before a verified cutover: the `composite` source (ADR-100, #789, #878;
+supplying the sessions before a scheduled cutover: the `composite` source (ADR-100, #789, #878;
 see the [UsersGuide](UsersGuide.md#the-composed-spy-series)) joins the published Stooq
 series, rebased, with Alpaca's SIP bars (#793) from 2022-07-05. While live Stooq downloads are unavailable (see below),
 the archived bundle `stooq/raw/d_us_txt.zip` is the input of the historical baseline.
@@ -92,6 +94,90 @@ their own rows like any other fund. Their prices are never derived from SPY or Q
   unexplained gap until the hole is reviewed and listed.
 - **Composition is refused** if the level check at the cutover fails.
 
+## NVDA (#892)
+
+NVDA is a US common stock, supported from `stooq`, `alpaca` and `composite`, `d1` only.
+Its support has been tested with synthetic bars only; no real NVDA series has been built
+or checked for it.
+
+**Recorded read-only coverage** ([equity data
+inventory](research/equity-data-inventory.md), #728, inspected 2026-11-24): the
+`d_us_txt.zip` bundle (nasdaq stocks) has 6,950 daily rows for NVDA, 1999-01-22 to
+2026-09-10. This is a raw row count, not a validated build.
+
+**Older Alpaca files.** The inventory also lists Alpaca **IEX** raw files for NVDA from
+2020-07-27. Trader does not read them; the `alpaca` source is SIP with
+`adjustment=split,dividend` ([alpaca-daily.md](alpaca-daily.md)).
+
+- **Instrument and source.** `XNAS:NVDA` equity, USD. `composite` is the default:
+  Stooq before 2022-07-05, rebased, and Alpaca SIP from that date.
+- **Adjustment basis.** Stooq is `unverified` for NVDA (and so is the composite, which
+  carries its history); Alpaca is `documented` as split and dividend adjusted. Price
+  bases are never mixed except by the recorded composition.
+- **Composition.** NVDA composes by the funds' rule. Its tolerances (15 bp level check,
+  5 bp later difference) were approved for funds (#878) and are reused without
+  measurement. A failed level check refuses the composition.
+- **Not yet verified:** split adjustment in both sources (check at least 2021-07-20 and
+  2024-06-10, and the earlier splits), gaps, bad records, prices needing more than 8
+  decimals, the Stooq/Alpaca overlap and the composition check.
+- **No reviewed known holes.** Whether NVDA lacks 2011-02-17 or any other session is
+  unknown. An unlisted missing session makes a strict read or backtest across it fail as
+  an unexplained gap.
+- **Availability.** Stooq bars follow the existing US equity policy, including the
+  15-minute delay before 2009-03-01 ([What the data is](#what-the-data-is)).
+
+**Market rules** of a `stooq` or `composite` backtest:
+
+| Rule | Value |
+|---|---|
+| Tick | 0.00000001 |
+| Unit step and minimum | 1 whole share |
+| Margin rate | 1 (cash, no leverage) |
+| Settlement | USD, multiplier 1 |
+| Entry buffer | 2% |
+| Shorts | refused, as for any share |
+
+The 2% buffer was measured on SPY only and is **unmeasured for NVDA**. NVDA is a single,
+more volatile stock, so more entries (stopless ones included) may be rejected past the
+price bound. Fills are not made worse. In a benchmark comparison, a rejected entry
+changes the result, so check rejections.
+
+### Operator verification
+
+Still to be done. Use a scratch data root:
+
+```sh
+root=$(mktemp -d)
+mkdir -p "$root/stooq/raw"
+ln -s /srv/data/stooq/raw/d_us_txt.zip "$root/stooq/raw/d_us_txt.zip"
+
+# 1. Find the bundle member.
+unzip -Z1 "$root/stooq/raw/d_us_txt.zip" | grep -i '/nvda\.us\.txt$'
+
+# 2. Build and audit Stooq.
+trader data build --data-root "$root" --source stooq --instrument NVDA \
+  --input stooq/raw/d_us_txt.zip --member '<member found above>' \
+  --snapshot-as-of 2026-09-10
+trader data audit --data-root "$root" --source stooq --instrument NVDA \
+  --from 1999-01-22 --to 2026-09-11 --format json
+```
+
+Only after approval for the acquisition, download Alpaca's history (the keys are read
+as in [alpaca-daily.md](alpaca-daily.md#download)), compose and audit; `<to>` is the day
+after the last session to check:
+
+```sh
+trader data download --data-root "$root" --source alpaca --instrument NVDA
+trader data build --data-root "$root" --source alpaca --instrument NVDA
+trader data build --data-root "$root" --source composite --instrument NVDA
+trader data audit --data-root "$root" --source composite --instrument NVDA \
+  --from 1999-01-22 --to <to> --format json
+trader backtest --data-root "$root" --source composite --instrument NVDA \
+  --from 1999-01-22 --to <to> --research-only --results-root "$root/results"
+```
+
+Record the coverage, gaps, discrepancies and backtest run in this section.
+
 ## Refresh
 
 ```sh
@@ -101,7 +187,7 @@ trader data download --data-root "$root" --source stooq --instrument SPY
 This optional historical refresh brings a series up to the latest session Stooq has
 published, as a new snapshot. It is not how Trader keeps equity data current (Alpaca,
 #789), and it needs a Stooq that answers automated requests with CSV, which it did not on
-2026-12-06. Without `--instrument` it refreshes every supported fund.
+2026-12-06. Without `--instrument` it refreshes every supported symbol, NVDA included.
 
 - **One request per symbol**, no credential, no retry:
   `https://stooq.com/q/d/l/?i=d&s=spy.us` (`--base-url` changes the host). The whole
