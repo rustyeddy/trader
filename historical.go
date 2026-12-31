@@ -235,6 +235,11 @@ type RunOptions struct {
 	// traded. It changes nothing else, and does not make a run research-only: the
 	// engine decides that from the run's markets.
 	ResearchOnly bool
+
+	// Policy, when not nil, is the research policy the run's account is sized and
+	// admitted under (ResolvePolicy). Nil is the engine's defaults. The run's
+	// Settings record what was in effect.
+	Policy *Policy
 }
 
 // RunSeries backtests the series, which a reader has already loaded, on one
@@ -298,6 +303,9 @@ func RunSeriesWith(ctx context.Context, opts RunOptions, name string, tradeFrom 
 	if evidence != nil && !opts.ResearchOnly {
 		return nil, fmt.Errorf("run: %w: %s bars are %s (%s)", ErrResearchOnly, source,
 			evidence.Class, strings.Join(evidence.Reasons, ", "))
+	}
+	if err := opts.Policy.applyTo(act); err != nil {
+		return nil, fmt.Errorf("run: %w", err)
 	}
 	settings := settingsOf(br, act) // as the run starts
 	markets := br.markets

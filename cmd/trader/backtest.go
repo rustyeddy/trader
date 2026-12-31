@@ -1,12 +1,15 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/rustyeddy/trader/internal/logging"
 	"github.com/rustyeddy/trader/internal/store"
@@ -20,6 +23,49 @@ type backtestFlags struct {
 	resultsRoot  string
 	researchOnly bool
 	asRecorded   bool
+	policy       policyFlags
+}
+
+// policyFlags are the research policy a run asks for: a named policy, overrides,
+// or both. A flag that was not given inherits.
+type policyFlags struct {
+	name, sizing, riskPerTrade, equityFraction, maxAggregateRisk string
+	maxOrderNotional, maxOrderLeverage, maxGrossLeverage         string
+	disable                                                      []string
+}
+
+func (p *policyFlags) register(fl *pflag.FlagSet) {
+	fl.StringVar(&p.name, "policy", "", "a named research policy of research.policies in the config file")
+	fl.StringVar(&p.sizing, "sizing", "", "override the sizing rule: stop_risk or equity_fraction")
+	fl.StringVar(&p.riskPerTrade, "risk-per-trade", "", "override the planned loss per trade, a fraction of equity (0.01 is 1%)")
+	fl.StringVar(&p.equityFraction, "equity-fraction", "", "override the equity_fraction target, a fraction of equity (1 is 100%)")
+	fl.StringVar(&p.maxAggregateRisk, "max-aggregate-risk", "", "override the aggregate planned loss limit, a fraction of equity")
+	fl.StringVar(&p.maxOrderNotional, "max-order-notional", "", "override the largest notional of one order, in USD")
+	fl.StringVar(&p.maxOrderLeverage, "max-order-leverage", "", "override the per-order leverage cap, a multiple of equity")
+	fl.StringVar(&p.maxGrossLeverage, "max-gross-leverage", "", "override the account-wide leverage cap, a multiple of equity")
+	fl.StringSliceVar(&p.disable, "disable", nil, "turn off per_trade_risk or aggregate_risk")
+}
+
+// selection is the service's request: an override only for each flag given, so
+// an empty or zero value is refused rather than read as absent.
+func (p policyFlags) selection(fl *pflag.FlagSet) (service.PolicySelection, error) {
+	if fl.Changed("policy") && p.name == "" {
+		return service.PolicySelection{}, errors.New("--policy is empty")
+	}
+	given := map[string]string{}
+	for flag, value := range map[string]string{
+		"sizing": p.sizing, "risk-per-trade": p.riskPerTrade, "equity-fraction": p.equityFraction,
+		"max-aggregate-risk": p.maxAggregateRisk, "max-order-notional": p.maxOrderNotional,
+		"max-order-leverage": p.maxOrderLeverage, "max-gross-leverage": p.maxGrossLeverage,
+	} {
+		if fl.Changed(flag) {
+			given[strings.ReplaceAll(flag, "-", "_")] = value
+		}
+	}
+	if fl.Changed("disable") && len(p.disable) == 0 {
+		return service.PolicySelection{}, errors.New("--disable is empty")
+	}
+	return service.ParsePolicySelection(p.name, given, p.disable)
 }
 
 func newBacktestCmd(a *app) *cobra.Command {
@@ -52,6 +98,14 @@ summary and its maximum equity drawdowns), events.jsonl (every order transition)
 and account.jsonl (the account's equity after every frame). The results root is --results-root, then
 ` + envResultsRoot + `, then results.root in the config file, then the default ` + service.DefaultResultsRoot + `.
 A run that fails or is cancelled is journaled too, with its status and why.
+
+A run is sized under the account's defaults, then the policy --policy names, then
+this run's override flags (--sizing, --risk-per-trade, --equity-fraction, the
+--max- limits and --disable), all against research in the config file, which the
+owner writes. An unknown name, an invalid value or an override that loosens a
+setting further than research.authorized allows is refused before the run exists.
+run.json's settings record what was in effect. With no config and none of these
+flags the run is sized as before.
 
 --source stooq backtests Stooq's SPY, SH and PSQ daily trade bars (ADR-095,
 ADR-099): the
@@ -95,6 +149,7 @@ selectable: --source stooq is unchanged.
 	fl.BoolVar(&f.asRecorded, "as-recorded", false, "diagnostic: keep the quote bars of the weekly close (default: the regular session only)")
 	fl.BoolVar(&f.allowBad, "allow-bad", false, "accept months that have bad records (their good bars load)")
 	fl.BoolVar(&f.allowMissing, "allow-missing", false, "accept months with no canonical file (a gap in the series)")
+	f.policy.register(fl)
 	return cmd
 }
 
@@ -105,6 +160,10 @@ func (a *app) runBacktest(cmd *cobra.Command, f backtestFlags) error {
 	if err != nil {
 		return err
 	}
+	selection, err := f.policy.selection(cmd.Flags())
+	if err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 	defer stop()
 
@@ -112,6 +171,8 @@ func (a *app) runBacktest(cmd *cobra.Command, f backtestFlags) error {
 		Source: opts.source, Instruments: opts.symbols, Interval: opts.interval, From: opts.from, To: opts.to,
 		AllowBad: f.allowBad, AllowMissing: f.allowMissing, ResearchOnly: f.researchOnly,
 		AsRecorded:  f.asRecorded,
+		Policies:    opts.research,
+		Policy:      selection,
 		Version:     version(),
 		ResultsRoot: orDefault(resolveRoot(f.resultsRoot, a.getenv(envResultsRoot), opts.resultsRoot), service.DefaultResultsRoot),
 	})

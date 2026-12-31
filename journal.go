@@ -84,6 +84,14 @@ type journalLine struct {
 	OpenOrder    string     `json:"open_order,omitempty"`    // a close's filled line: the id of the open it closed
 	ExcessLoss   *num.Money `json:"excess_loss,omitempty"`   // a close's filled line, only when it lost more than planned
 
+	// TargetUnits is what the sizing rule asked for before any limit or rounding,
+	// on the sized or rejected line of an open in a run with a research policy;
+	// units is what was admitted. A calculated zero is written; it is absent when
+	// no sizing rule was applied, and when TargetOverflow says the rule asked for
+	// more than a quantity holds.
+	TargetUnits    *num.Quantity `json:"target_units,omitempty"`
+	TargetOverflow bool          `json:"target_overflow,omitempty"`
+
 	// Conversion (ADR-096), only for a market valued at its own quotes in another
 	// currency than the account's. RiskRate is the rate the sized line's planned
 	// risk and risk at the bound, or the filled line's risk at fill, were converted
@@ -137,12 +145,14 @@ func (j *journal) record(o *order, e orderEvent) {
 	switch e.state {
 	case stateSized:
 		l.BindingLimit, l.PlannedRisk, l.RiskRate = o.risk.bindingLimit, knownMoney(o.risk.planned), o.risk.rate
+		l.TargetUnits, l.TargetOverflow = o.risk.target, o.risk.targetOverflow
 		if !o.priceBound.IsZero() {
 			buffer := o.entryBuffer // zero is a setting, so it is written
 			l.EntryBuffer, l.PriceBound, l.RiskAtBound = &buffer, o.priceBound, knownMoney(o.risk.atBound)
 		}
 	case stateRejected:
 		l.BindingLimit = o.risk.bindingLimit
+		l.TargetUnits, l.TargetOverflow = o.risk.target, o.risk.targetOverflow
 		if o.outsideBound {
 			l.PriceBound = o.priceBound
 		}

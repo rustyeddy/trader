@@ -16,6 +16,15 @@ type account struct {
 	balance  num.Money
 	riskPct  num.Rate // fraction of the account risked per trade
 
+	// The research policy of the run (Policy.applyTo). riskUncapped turns off the
+	// per-trade planned loss limit. equityFraction, when set, is the sizing rule
+	// SizingEquityFraction and its target; nil is SizingStopRisk, which needs
+	// riskUncapped false. policy is the record of the policy, nil for a run with
+	// none, whose orders record no target.
+	riskUncapped   bool
+	equityFraction *num.Rate
+	policy         *RunPolicy
+
 	// maxOrderNotional is the largest notional one order may have: an account
 	// trading policy, separate from any provider constraint on the instrument.
 	maxOrderNotional num.Money
@@ -36,8 +45,8 @@ type account struct {
 	// new exposure only. Nil is unset, and opens are refused. Set it with
 	// setAggregateRiskLimit.
 	maxAggregateRisk *num.Rate
-	// aggregateRiskUnlimited bypasses that limit, for the engine's own tests of
-	// the other limits; no run sets it.
+	// aggregateRiskUnlimited bypasses that limit: a research policy that disables
+	// ControlAggregateRisk, and the engine's own tests of the other limits.
 	aggregateRiskUnlimited bool
 
 	positions map[string]*position
@@ -419,6 +428,16 @@ func entryBound(o *order, m *market) (buffer, bound num.Price, bounded bool, err
 //	aggregate_risk = (equity * maxAggregateRisk - heldRisk - pendingRisk) / (stopDistance + entryBuffer)
 //	marginAvailable = equity - usedMargin - reserved.margin
 //
+// A research policy (ADR-093) can change which of these is the target and which
+// apply. Under SizingStopRisk, the default, the target is the risk limit. Under
+// SizingEquityFraction it is one more limit,
+//
+//	equity_fraction = (equity * equityFraction) / (price + entryBuffer)
+//
+// and the others, the risk limit included, still apply to it. A disabled
+// per-trade or aggregate risk control removes its limit only; the planned risk
+// is still recorded.
+//
 // In a pair whose base is the account currency (ADR-096) the notional of a unit is
 // 1, so price and price + entryBuffer are 1 in the margin, notional and leverage
 // limits, and the risk and aggregate risk budgets are converted into the quote
@@ -471,6 +490,17 @@ func (act *account) sizeOpen(o *order, m *market, reserved reservation) error {
 	equity, err := act.equity()
 	if err != nil {
 		return fmt.Errorf("size open: %w", err)
+	}
+	if act.policy != nil { // first, so that a refusal below records it too
+		target, err := act.targetUnits(o, m, equity, buffer, bound, bounded)
+		switch {
+		case errors.Is(err, num.ErrOverflow):
+			o.risk.targetOverflow = true
+		case err != nil:
+			return fmt.Errorf("size open: target units: %w", err)
+		default:
+			o.risk.target = &target
+		}
 	}
 	available, err := act.marginAvailable()
 	if err != nil {
@@ -560,11 +590,18 @@ func (act *account) sizeOpen(o *order, m *market, reserved reservation) error {
 	if !m.rules.maxUnits.IsZero() {
 		limits = append(limits, sizeLimit{"instrument", m.rules.maxUnits})
 	}
+	var fractionBudget num.Money // unset without the equity_fraction rule
+	if act.equityFraction != nil {
+		if fractionBudget, err = equity.MulRate(*act.equityFraction); err != nil {
+			return fmt.Errorf("size open: %w", err)
+		}
+	}
 	for _, l := range []struct {
 		name   string
 		budget func() (num.Money, error)
 		per    num.Price
 	}{
+		{"equity_fraction", func() (num.Money, error) { return fractionBudget, nil }, capPrice},
 		{"risk", func() (num.Money, error) { return quoteBudget, nil }, riskDist},
 		{"margin", func() (num.Money, error) { return margin.DivRate(m.rules.marginRate) }, unitPrice},
 		{"notional", func() (num.Money, error) { return act.maxOrderNotional, nil }, unitPrice},
@@ -573,7 +610,9 @@ func (act *account) sizeOpen(o *order, m *market, reserved reservation) error {
 		{"aggregate_risk", func() (num.Money, error) { return toQuote(risky.room, riskRate, m.quote) }, riskDist},
 	} {
 		if !room.capped && (l.name == "order_leverage" || l.name == "gross_leverage") ||
-			!risky.limited && l.name == "aggregate_risk" {
+			!risky.limited && l.name == "aggregate_risk" ||
+			act.riskUncapped && l.name == "risk" ||
+			act.equityFraction == nil && l.name == "equity_fraction" {
 			continue
 		}
 		budget, err := l.budget()
@@ -607,6 +646,17 @@ func (act *account) sizeOpen(o *order, m *market, reserved reservation) error {
 		over, err := act.overBudget(o, m, units, riskDist, riskRate, riskBudget, margin, room, risky, capPrice)
 		if err != nil {
 			return fmt.Errorf("size open: %w", err)
+		}
+		if !over && fractionBudget.IsValid() {
+			allocated, err := capPrice.MulQuantity(units, act.currency)
+			if err != nil {
+				return fmt.Errorf("size open: %w", err)
+			}
+			c, err := allocated.Cmp(fractionBudget)
+			if err != nil {
+				return fmt.Errorf("size open: %w", err)
+			}
+			over = c > 0
 		}
 		if !over {
 			break
@@ -776,7 +826,52 @@ func (act *account) overBudget(o *order, m *market, units num.Quantity, riskDist
 	if err != nil {
 		return false, err
 	}
-	return overRisk > 0 || overMargin > 0 || overNotional > 0 || overLeverage != "" || overAggregate, nil
+	return overRisk > 0 && !act.riskUncapped || overMargin > 0 || overNotional > 0 || overLeverage != "" || overAggregate, nil
+}
+
+// targetUnits is what the sizing rule asks for before any limit and before
+// rounding to the unit step: the record of a run with a research policy. It
+// admits nothing; sizeOpen does. It is zero when equity is not positive, and
+// num.ErrOverflow when the quantity is too large to hold.
+func (act *account) targetUnits(o *order, m *market, equity num.Money, buffer, bound num.Price, bounded bool) (num.Quantity, error) {
+	if sign, err := moneySign(equity); err != nil || sign <= 0 {
+		return num.Quantity{}, err
+	}
+	var budget num.Money
+	var per num.Price
+	if act.equityFraction != nil {
+		var err error
+		if budget, err = equity.MulRate(*act.equityFraction); err != nil {
+			return num.Quantity{}, err
+		}
+		if per, err = o.price.Add(buffer); err != nil {
+			return num.Quantity{}, err
+		}
+		per = m.unitNotional(per, act.currency)
+	} else {
+		dist, _, err := priceDiff(o.price, o.stopLoss)
+		if err != nil {
+			return num.Quantity{}, err
+		}
+		if per, err = dist.Add(buffer); err != nil {
+			return num.Quantity{}, err
+		}
+		lowestBid := o.price
+		if bounded {
+			lowestBid = bound
+		}
+		rate, err := m.lossRate(act.currency, o.direction, o.stopLoss, lowestBid, num.Price{})
+		if err != nil {
+			return num.Quantity{}, err
+		}
+		if budget, err = equity.MulRate(act.riskPct); err != nil {
+			return num.Quantity{}, err
+		}
+		if budget, err = toQuote(budget, rate, m.quote); err != nil {
+			return num.Quantity{}, err
+		}
+	}
+	return budget.DivPrice(per)
 }
 
 // mark values the open position in b's instrument at the bar's close, with the

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/rustyeddy/trader/internal/store"
+	"github.com/rustyeddy/trader/service"
 	"gopkg.in/yaml.v3"
 )
 
@@ -58,6 +59,9 @@ func defaultConfigFile() string {
 type fileConfig struct {
 	Marketdata marketdataConfig `yaml:"marketdata"`
 	Results    resultsConfig    `yaml:"results"`
+	// Research is the owner's research policies for backtests (ADR-093). The
+	// engine validates it (trader.ResolvePolicy).
+	Research service.PolicyConfig `yaml:"research"`
 }
 
 // resultsConfig is where the results of runs are kept.
@@ -101,7 +105,50 @@ func loadConfig(path string, required bool) (fileConfig, error) {
 	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
 		return fileConfig{}, fmt.Errorf("config %s: %w", path, valueFree(err))
 	}
+	if err := refuseEmptyResearch(data); err != nil {
+		return fileConfig{}, fmt.Errorf("config %s: %w", path, err)
+	}
 	return cfg, nil
+}
+
+// refuseEmptyResearch reports a null or empty value inside "research". Decoded,
+// it could not be told from a key left out, and the run would silently take what
+// is below it. The error names the key, never a value.
+func refuseEmptyResearch(data []byte) error {
+	var doc struct {
+		Research yaml.Node `yaml:"research"`
+	}
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return valueFree(err)
+	}
+	if doc.Research.Kind == yaml.ScalarNode && doc.Research.ShortTag() == "!!null" {
+		return nil // "research:" with nothing under it configures nothing
+	}
+	return walkEmpty(&doc.Research, "research")
+}
+
+func walkEmpty(n *yaml.Node, key string) error {
+	switch n.Kind {
+	case yaml.AliasNode:
+		return walkEmpty(n.Alias, key)
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if err := walkEmpty(n.Content[i+1], key+"."+n.Content[i].Value); err != nil {
+				return err
+			}
+		}
+	case yaml.SequenceNode:
+		for _, c := range n.Content {
+			if err := walkEmpty(c, key); err != nil {
+				return err
+			}
+		}
+	case yaml.ScalarNode:
+		if n.ShortTag() == "!!null" || n.Value == "" {
+			return fmt.Errorf("%s is null or empty at line %d: leave the key out to inherit", key, n.Line)
+		}
+	}
+	return nil
 }
 
 // yamlLine matches the "line N: " prefix the YAML library puts on a problem.

@@ -51,6 +51,13 @@ type BacktestRequest struct {
 	// that opens in the weekly close cannot warm up, signal or fill.
 	AsRecorded bool
 
+	// Policies is the owner's research policy configuration, and Policy what this
+	// run selects from it (trader.ResolvePolicy). Both zero is the engine's
+	// defaults. A selection that cannot be resolved is refused before a run exists,
+	// with trader.ErrPolicy.
+	Policies trader.PolicyConfig
+	Policy   trader.PolicySelection
+
 	// Remote, when not nil, is a strategy client connected to Trader that asked for
 	// this run and trades it instead of the built-in EMAX (see
 	// trader.RunOptions.Remote); RemoteAddr is its address, recorded in run.json. It
@@ -384,11 +391,15 @@ func RunBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest) (*B
 		return nil, fmt.Errorf("backtest: %w: a %s run is %s (%s); accept it as such to run it",
 			trader.ErrResearchOnly, source, evidence.Class, strings.Join(evidence.Reasons, ", "))
 	}
+	policy, err := trader.ResolvePolicy(req.Policies, req.Policy) // once, for the whole run
+	if err != nil {
+		return nil, fmt.Errorf("backtest: %w", err)
+	}
 	runID, err := runIDs.RunID()
 	if err != nil {
 		return nil, fmt.Errorf("backtest: run id: %w", err)
 	}
-	settings, err := trader.RunSettingsFor(source)
+	settings, err := trader.RunSettingsWith(source, policy)
 	if err != nil {
 		return nil, fmt.Errorf("backtest: settings: %w", err)
 	}
@@ -421,7 +432,7 @@ func RunBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest) (*B
 		err = req.OnStart(runID.String())
 	}
 	if err == nil {
-		done.Result, done.Data, done.Warnings, err = runBacktest(ctx, log, req, source, run.Journal(), run.AccountJournal(), &done.Session)
+		done.Result, done.Data, done.Warnings, err = runBacktest(ctx, log, req, source, policy, run.Journal(), run.AccountJournal(), &done.Session)
 		run.SetSession(done.Session)
 		if len(done.Data) > 0 {
 			run.SetData(done.Data)
@@ -515,7 +526,7 @@ var betweenLoads func()
 // each also logged as a warning) whenever they loaded, also when the
 // replay then fails. It sets session to what the selection left out, as far as the
 // bars loaded.
-func runBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest, source string, journal, account io.Writer, session *RunSession) (*trader.Result, []RunData, []RunWarning, error) {
+func runBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest, source string, policy *trader.Policy, journal, account io.Writer, session *RunSession) (*trader.Result, []RunData, []RunWarning, error) {
 	what := fmt.Sprintf("%s %s %s [%s, %s)", source, strings.Join(req.Instruments, ","), req.Interval,
 		req.From.UTC().Format(time.RFC3339), req.To.UTC().Format(time.RFC3339))
 
@@ -598,7 +609,7 @@ func runBacktest(ctx context.Context, log *slog.Logger, req BacktestRequest, sou
 	warnings = append(gapWarns, shiftWarns...)
 	logWarnings(warnings)
 	res, err := trader.RunSeriesWith(ctx, trader.RunOptions{Journal: journal, Account: account, Remote: req.Remote, RemoteGaps: req.RemoteGaps,
-		ResearchOnly: req.ResearchOnly}, what, req.From, series...)
+		ResearchOnly: req.ResearchOnly, Policy: policy}, what, req.From, series...)
 	if err != nil {
 		return nil, data, warnings, fmt.Errorf("backtest %s: %w", what, err)
 	}

@@ -42,8 +42,8 @@ const (
 	// AggregateRiskPolicyLimit limits what the account's positions risk to their
 	// stops and its pending opens reserve, together, to a fraction of equity (#748).
 	AggregateRiskPolicyLimit = "limit"
-	// AggregateRiskPolicyUnlimited is a run that bypasses the limit. No run option
-	// does that; only code inside the engine, such as its tests, can.
+	// AggregateRiskPolicyUnlimited is a run that bypasses the limit: its research
+	// policy disables ControlAggregateRisk.
 	AggregateRiskPolicyUnlimited = "unlimited"
 )
 
@@ -70,15 +70,20 @@ const FillPricePolicyTradingSide = "trading_side"
 
 // Settings are the risk and account settings a run is sized and admitted under,
 // read from the account, broker and markets the engine uses, and the source of
-// the bars it traded. They are facts about the run: no client sets them.
+// the bars it traded. They are facts about the run: a client may ask for a
+// research policy (ResolvePolicy), but writes none of them.
 type Settings struct {
 	// Source is the provider the run's bars came from (marketdata.Series.Source,
 	// for example "oanda"): one per run. It is empty in the record of a run made
 	// before it was recorded.
 	Source string `json:"source,omitempty"`
 	// RiskPerTrade is the fraction of equity ("0.01" is 1%) an open is sized to lose
-	// at its stop. It is planned risk, not a cap on the loss.
-	RiskPerTrade num.Rate `json:"risk_per_trade"`
+	// at its stop. It is planned risk, not a cap on the loss. Absent when the run's
+	// policy disables ControlPerTradeRisk.
+	RiskPerTrade num.Rate `json:"risk_per_trade,omitzero"`
+	// Policy is the research policy the run was sized under, absent for a run with
+	// none: SizingStopRisk with no control disabled.
+	Policy *RunPolicy `json:"policy,omitempty"`
 	// MaxOrderNotional is the largest notional one opening order may have.
 	MaxOrderNotional num.Money `json:"max_order_notional"`
 	// LeveragePolicy says whether the leverage caps apply. It is empty in the
@@ -172,8 +177,17 @@ func RunSettings() (Settings, error) {
 // and any other run the FX markets. Like RunSettings it leaves Source empty for
 // the caller to set.
 func RunSettingsFor(source string) (Settings, error) {
+	return RunSettingsWith(source, nil)
+}
+
+// RunSettingsWith is RunSettingsFor for a run under a research policy
+// (RunOptions.Policy).
+func RunSettingsWith(source string, policy *Policy) (Settings, error) {
 	br, act, err := newRunBroker(source)
 	if err != nil {
+		return Settings{}, err
+	}
+	if err := policy.applyTo(act); err != nil {
 		return Settings{}, err
 	}
 	return settingsOf(br, act), nil
@@ -192,6 +206,18 @@ func settingsOf(br *broker, act *account) Settings {
 		ConversionPolicy:    ConversionPolicySide,
 		StoplessPolicy:      StoplessPolicyMarginOnly,
 		Instruments:         []InstrumentLimits{},
+	}
+	if act.riskUncapped {
+		s.RiskPerTrade = num.Rate{}
+	}
+	if p := act.policy; p != nil {
+		copied := *p // a caller cannot change the account through the settings
+		copied.Disabled, copied.Overridden = slices.Clone(p.Disabled), slices.Clone(p.Overridden)
+		if f := p.EquityFraction; f != nil {
+			fraction := *f
+			copied.EquityFraction = &fraction
+		}
+		s.Policy = &copied
 	}
 	if act.leverageUncapped {
 		s.LeveragePolicy = LeveragePolicyUncapped

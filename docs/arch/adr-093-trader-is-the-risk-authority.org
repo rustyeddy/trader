@@ -13,6 +13,9 @@ the strategy's quantity and no stop, and is admitted on margin rather than on
 Trader's risk limits. Its originator then chooses the quantity, which this ADR
 otherwise reserves to Trader.
 
+Amended by #890 for simulated research only: a run may select an owner-named risk
+policy and ask for run-scoped overrides (see "Research runs may select a policy").
+
 * Context
 
 Trader's requirements (=trader-framework-requirements.org=, "Risk Manager") put
@@ -135,6 +138,41 @@ implementation arrives:
 Concurrent admission against one account **must** be serialized (#538), so two
 orders cannot both use the same capacity. This is a required implementation
 condition, not a claim that #538 is already complete.
+
+** Research runs may select a policy (#890)
+
+This is an exception to "not through any API operation" above, for simulated
+backtests only. It does not extend to paper (practice/demo) accounts or to live
+trading. The owner stays the policy authority and Trader the enforcement
+authority: a run asks, and Trader resolves, authorizes, sizes and records. A
+client supplies no sizing code and no quantity for a protected open.
+
+*Precedence*: the account's defaults, then the named policy the run selects, then
+the run's overrides. An omitted setting inherits. A request with neither, on an
+account with no configured defaults, behaves as before.
+
+*Validation*, before a run exists: unknown policy names and fields, invalid and
+zero values, and unauthorized overrides are refused. Nothing is clamped and
+nothing falls back to a default.
+
+*Authorization*: the account defaults and named policies are the owner's own
+settings and are authorized as written. An override may tighten what it lays over.
+It may loosen it, switch the sizing rule or disable a control only as far as the
+owner's =authorized= settings allow.
+
+*Sizing and limits are separate*. =stop_risk= targets a planned-loss budget at the
+worst permitted entry price and needs that budget; =equity_fraction= targets a
+fraction of equity as notional. Per-trade and aggregate planned loss, notional and
+leverage limits apply to either target. Only the per-trade and aggregate planned
+loss controls may be disabled, explicitly. Notional and leverage limits may be
+changed but not disabled. Margin and buying power, position and instrument rules,
+price bounds and fill-time checks cannot be changed by a policy, and a protected
+open keeps its stop.
+
+*Record*: the effective values, sizing rule, policy name and version and disabled
+controls are written into the run's settings and result, so replaying a run does
+not depend on the configuration as it is later. Details:
+=docs/research-policy.md=.
 
 ** Decisions are recorded and readable, not steerable
 
