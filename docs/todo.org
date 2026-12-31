@@ -54,8 +54,8 @@ Historical data for backtesting only; ES and MES first. ADR-103 (Accepted) has t
 - [X] Owner accepted ADR-103, 2026-12-31.
 - [X] Calendar and volume unit per series, and the wider trade schema, with no change to existing data.
 - [X] CME equity-index calendar for the first years.
-- [ ] Download with a cost check, and the ES/MES sample ([[https://github.com/rustyeddy/trader/issues/895][#895]]).
-- [ ] Calendar checked against CME's status messages, before any bar is built with it (#895).
+- [ ] Download code with a cost check ([[https://github.com/rustyeddy/trader/issues/895][#895]]).
+- [ ] First real ES/MES data bought, and the calendar checked against CME's status messages, before any bar is built with it ([[https://github.com/rustyeddy/trader/issues/909][#909]]).
 - [ ] Hourly bars for ES and MES.
 - [ ] Daily bars built from hourly ones, checked against one year of Databento's daily bars.
 - [ ] Afterwards: tighten the data inventory and the backups, with the paid Databento files included (backup process: [[https://github.com/rustyeddy/strategies/issues/53][strategies #53]]).
