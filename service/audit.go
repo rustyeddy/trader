@@ -320,6 +320,12 @@ func auditTail(req AuditRequest, source string, r SeriesResult) (*MissingTail, e
 			return nil, nil
 		}
 	}
+	// Trade data of a series with no profile (a wrongly labelled file) has no
+	// calendar. With missing data allowed the tail decides nothing, so it is left
+	// out; a strict audit still fails closed below.
+	if req.AllowMissing && r.Data != nil && !mdservice.SupportsSeries(source, r.Instrument, req.Interval) {
+		return nil, nil
+	}
 	return missingTail(mdservice.MissingTailRequest{Source: source, Instrument: r.Instrument, Interval: req.Interval,
 		Data: r.Data, From: req.From, To: req.To, LastBar: r.LastBar, AsOf: clock.Clock()}, r.Months)
 }

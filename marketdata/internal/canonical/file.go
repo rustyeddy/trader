@@ -177,9 +177,10 @@ func (f File) Schema() string {
 // canonical-v2 also needs bars with no trade series, aligned to the interval, with
 // availability times as the policy gives when it is PolicyScheduledCloseV1.
 //
-// canonical-trade-v1 also needs daily bars with the trade series only, complete
-// TradeMeta, the policy PolicyUSEquityCloseV2, and each bar's opening and
-// availability times as that policy and the file's calendar give them.
+// canonical-trade-v1 also needs bars with the trade series only, complete
+// TradeMeta, an interval, availability policy, calendar and volume unit that are
+// valid together (today US equity daily bars only), and each bar's opening and
+// availability times as that policy and calendar give them.
 func (f File) Validate() error {
 	if err := f.Key.Validate(); err != nil {
 		return err

@@ -261,8 +261,8 @@ func (e *IncompleteError) Is(target error) bool { return target == ErrIncomplete
 // All the files read must be of one series (ErrMixedSeries): one schema, and for
 // trade data one snapshot with one description, which is returned as Data.
 //
-// A trade-price series (canonical-trade-v1) must have every session its calendar
-// lists between its first and last bar (canonical.USEquityGaps): weekends and
+// A trade-price series (canonical-trade-v1) must have every session the calendar
+// of its profile lists between its first and last bar (canonical.TradeGapsWith): weekends and
 // listed closures are not gaps and are not reported, and a missing session is
 // Unexplained.
 //
@@ -403,11 +403,23 @@ func seriesGaps(req LoadRequest, r LoadResult, trade bool) ([]marketdata.Gap, er
 	if r.FirstBar.IsZero() {
 		return nil, nil
 	}
-	head, err := KnownHolesIn(req.Source, req.Instrument, req.Interval, trade, req.From.UTC(), r.FirstBar)
+	// Trade data of a series with no profile (a wrongly labelled file) has no
+	// calendar. It needs one only to count a listed hole's bars: with none listed
+	// there, nothing is left out; with one, KnownHolesIn is ErrUnsupportedSeries.
+	holesIn := func(from, to time.Time) ([]Gap, error) {
+		if trade && !SupportsSeries(req.Source, req.Instrument, req.Interval) {
+			listed, err := canonical.OverlapsKnownHole(req.Source, req.Instrument, canonical.Interval(req.Interval), from, to)
+			if err != nil || !listed {
+				return nil, err
+			}
+		}
+		return KnownHolesIn(req.Source, req.Instrument, req.Interval, trade, from, to)
+	}
+	head, err := holesIn(req.From.UTC(), r.FirstBar)
 	if err != nil {
 		return nil, err
 	}
-	tail, err := KnownHolesIn(req.Source, req.Instrument, req.Interval, trade, r.LastBar.Add(time.Nanosecond), req.To.UTC())
+	tail, err := holesIn(r.LastBar.Add(time.Nanosecond), req.To.UTC())
 	if err != nil {
 		return nil, err
 	}
@@ -461,7 +473,7 @@ func inRegularSession(c canonical.Closure) bool { return c != canonical.Weekend 
 // those this function has always had. For a series of another policy, such as
 // Alpaca's, use SeriesFirstExpectedSession.
 func FirstExpectedSession(from, to, now time.Time) (time.Time, bool, error) {
-	return firstExpectedSession(canonical.PolicyUSEquityCloseV2, from, to, now)
+	return firstExpectedSession(canonical.CalendarUSEquityV3, canonical.PolicyUSEquityCloseV2, from, to, now)
 }
 
 // SeriesFirstExpectedSession is FirstExpectedSession for one trade-price series:
@@ -473,11 +485,11 @@ func SeriesFirstExpectedSession(source, instrument, interval string, from, to, n
 	if !ok {
 		return time.Time{}, false, fmt.Errorf("%w: %s %s %s", ErrUnsupportedSeries, source, instrument, interval)
 	}
-	return firstExpectedSession(p.policy, from, to, now)
+	return firstExpectedSession(p.calendar, p.policy, from, to, now)
 }
 
-func firstExpectedSession(policy string, from, to, now time.Time) (time.Time, bool, error) {
-	s, ok, err := canonical.FirstUSEquitySessionIn(policy, from.UTC(), to.UTC(), now)
+func firstExpectedSession(calendar, policy string, from, to, now time.Time) (time.Time, bool, error) {
+	s, ok, err := canonical.FirstTradeSessionIn(calendar, policy, from.UTC(), to.UTC(), now)
 	return s.Open, ok, err
 }
 
@@ -516,19 +528,34 @@ func MissingTail(req MissingTailRequest) (int, error) {
 		return canonical.InKnownHole(req.Source, req.Instrument, interval, open)
 	}
 	if req.Data != nil {
-		return canonical.CountUSEquityExpected(req.Data.AvailabilityPolicy, from, req.To.UTC(), req.AsOf, known)
+		calendar, err := tradeCalendar(req.Source, req.Instrument, req.Interval)
+		if err != nil {
+			return 0, err
+		}
+		return canonical.CountTradeExpected(calendar, req.Data.AvailabilityPolicy, from, req.To.UTC(), req.AsOf, known)
 	}
 	return canonical.CountExpected(interval, from, req.To.UTC(), req.AsOf, known)
 }
 
 // KnownHolesIn returns the runs on the reviewed list of known provider holes of
 // the series that overlap [from, to), each cut to it, in time order, with the bars
-// each holds under the series' calendar: US equity sessions when trade (a
+// each holds under the series' calendar: that of its profile when trade (a
 // trade-price series, LoadResult.Data not nil), the FX calendar otherwise. It
 // reads no bar: a caller asks for a range with no bars in it, such as the part of
 // a load's range before its first bar or after its last, which Load does not judge.
 func KnownHolesIn(source, instrument, interval string, trade bool, from, to time.Time) ([]Gap, error) {
-	gs, err := canonical.KnownHolesIn(source, instrument, canonical.Interval(interval), trade, from, to)
+	calendar := "" // quote data: the FX calendar
+	if trade {
+		var err error
+		if calendar, err = tradeCalendar(source, instrument, interval); err != nil {
+			return nil, err
+		}
+		// canonical.KnownHolesIn reads "" as quote data, so it is refused here.
+		if calendar == "" {
+			return nil, fmt.Errorf("%w: %q", canonical.ErrUnknownCalendar, calendar)
+		}
+	}
+	gs, err := canonical.KnownHolesIn(source, instrument, canonical.Interval(interval), calendar, from, to)
 	if err != nil {
 		return nil, err
 	}
@@ -540,8 +567,8 @@ func KnownHolesIn(source, instrument, interval string, trade bool, from, to time
 }
 
 // interiorGaps returns the gaps between bars, which are in ascending order, under
-// the calendar of their schema: the US equity calendar for trade data
-// (canonical.USEquityGapsWith), the FX calendar for quote data
+// the calendar of their schema: that of the series' profile for trade data
+// (canonical.TradeGapsWith), the FX calendar for quote data
 // (canonical.GapsWith), each with the series' known provider holes. A gap whose
 // Closure is canonical.Open is one neither explains.
 func interiorGaps(source, instrument string, interval canonical.Interval, trade bool, bars []marketdata.Bar) ([]canonical.Gap, error) {
@@ -549,7 +576,16 @@ func interiorGaps(source, instrument string, interval canonical.Interval, trade 
 		return canonical.InKnownHole(source, instrument, interval, open)
 	}
 	if trade {
-		return canonical.USEquityGapsWith(bars, known)
+		calendar, err := tradeCalendar(source, instrument, string(interval))
+		if err != nil {
+			// Fewer than two bars have nothing between them, so no calendar is
+			// needed: a wrongly labelled file of one bar still loads.
+			if len(bars) < 2 {
+				return nil, nil
+			}
+			return nil, err
+		}
+		return canonical.TradeGapsWith(calendar, bars, known)
 	}
 	return canonical.GapsWith(interval, bars, known)
 }
@@ -568,8 +604,8 @@ func classified(g canonical.Gap) Gap {
 
 // UnexplainedBetween returns the unexplained gaps between two bars of one series, the
 // one that opens at prev and the one that opens at next, judged as Load judges two
-// bars of one load: by the US equity calendar when trade (LoadResult.Data not nil), by
-// the FX calendar otherwise. It is for a caller that loaded the two sides separately,
+// bars of one load: by the calendar of the series' profile when trade
+// (LoadResult.Data not nil), by the FX calendar otherwise. It is for a caller that loaded the two sides separately,
 // such as a run's warm-up and range.
 //
 // prev and next must be opens of observed bars (LoadResult.ObservedEnds) of the same
@@ -698,13 +734,16 @@ func loadMonth(ctx context.Context, req LoadRequest, series canonical.Series, ms
 }
 
 // staleReason says why a file's build is not the one in force for its schema, or
-// "" when it is.
+// "" when it is. A trade file of a profiled series must also record the profile's
+// calendar and volume unit.
 func staleReason(k canonical.Key, m canonical.Meta) string {
 	policy, builder, validator := canonical.PolicyScheduledCloseV1, BuilderVersion, ValidatorVersion
+	var profile seriesProfile
+	profiled := false
 	if m.Trade != nil {
 		policy, builder, validator = canonical.PolicyUSEquityCloseV2, TradeBuilderVersion, TradeValidatorVersion
-		if p, ok := profiles[seriesID{k.Source, k.Symbol, string(k.Interval)}]; ok {
-			policy = p.policy
+		if profile, profiled = profiles[seriesID{k.Source, k.Symbol, string(k.Interval)}]; profiled {
+			policy = profile.policy
 		}
 	}
 	switch {
@@ -714,6 +753,10 @@ func staleReason(k canonical.Key, m canonical.Meta) string {
 		return fmt.Sprintf("builder %q, in force %q", m.BuilderVersion, builder)
 	case m.ValidatorVersion != validator:
 		return fmt.Sprintf("validator %q, in force %q", m.ValidatorVersion, validator)
+	case profiled && m.Trade.Calendar != profile.calendar:
+		return fmt.Sprintf("calendar %q, in force %q", m.Trade.Calendar, profile.calendar)
+	case profiled && m.Trade.VolumeUnit != profile.volumeUnit:
+		return fmt.Sprintf("volume unit %q, in force %q", m.Trade.VolumeUnit, profile.volumeUnit)
 	}
 	return ""
 }

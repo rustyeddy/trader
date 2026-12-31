@@ -52,7 +52,7 @@
 * TODO CME futures history from Databento ([[https://github.com/rustyeddy/trader/issues/896][#896]])
 Historical data for backtesting only; ES and MES first. ADR-103 (Accepted) has the design and the order of work.
 - [X] Owner accepted ADR-103, 2026-12-31.
-- [ ] Calendar and volume unit per series, and the wider trade schema, with no change to existing data.
+- [X] Calendar and volume unit per series, and the wider trade schema, with no change to existing data.
 - [ ] CME equity-index calendar for the first years.
 - [ ] Download with a cost check, and the ES/MES sample ([[https://github.com/rustyeddy/trader/issues/895][#895]]).
 - [ ] Hourly bars for ES and MES.

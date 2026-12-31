@@ -2,6 +2,7 @@ package canonical
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -52,7 +53,8 @@ type TradeMeta struct {
 	PriceBasis string
 	// Currency is the quote currency of the prices, such as "USD".
 	Currency string
-	// VolumeUnit is VolumeShares.
+	// VolumeUnit is what the volume counts, such as VolumeShares. It must be
+	// valid for the file's interval, availability policy and Calendar.
 	VolumeUnit string
 	// Adjustment and AdjustmentEvidence say how past prices were rewritten and
 	// how that is known.
@@ -154,29 +156,37 @@ func validFingerprint(s string) bool {
 	return ok && len(h) == 64 && strings.Trim(h, "0123456789abcdef") == ""
 }
 
+// tradeCombination is one set of values a canonical-trade-v1 file may declare
+// together.
+type tradeCombination struct {
+	interval   Interval
+	policy     string
+	calendar   string
+	volumeUnit string
+}
+
+// tradeCombinations are the valid combinations: US equity daily bars.
+var tradeCombinations = []tradeCombination{
+	{D1, PolicyUSEquityCloseV2, CalendarUSEquityV3, VolumeShares},
+	{D1, PolicyUSEquityOvernightV1, CalendarUSEquityV3, VolumeShares},
+}
+
 // checkTradeMeta holds the file-level rules of canonical-trade-v1.
 func (f File) checkTradeMeta() error {
 	m := f.Meta.Trade
 	bad := func(format string, args ...any) error {
 		return fmt.Errorf("%w: %s: %s", ErrMalformedData, SchemaTrade, fmt.Sprintf(format, args...))
 	}
-	if f.Key.Interval != D1 {
-		return bad("only d1 is supported, not %q", string(f.Key.Interval))
-	}
-	if p := f.Meta.AvailabilityPolicy; p != PolicyUSEquityCloseV2 && p != PolicyUSEquityOvernightV1 {
-		return bad("availability policy %q, want %s or %s", p, PolicyUSEquityCloseV2, PolicyUSEquityOvernightV1)
-	}
-	if m.Calendar != CalendarUSEquityV3 {
-		return bad("calendar %q, want %s", m.Calendar, CalendarUSEquityV3)
+	got := tradeCombination{f.Key.Interval, f.Meta.AvailabilityPolicy, m.Calendar, m.VolumeUnit}
+	if !slices.Contains(tradeCombinations, got) {
+		return bad("interval %q, availability policy %q, calendar %q and volume unit %q are not a valid combination",
+			string(got.interval), got.policy, got.calendar, got.volumeUnit)
 	}
 	if m.PriceBasis != PriceBasisTrade {
 		return bad("price basis %q, want %s", m.PriceBasis, PriceBasisTrade)
 	}
 	if _, err := num.ParseCurrency(m.Currency); err != nil {
 		return bad("currency %q: %v", m.Currency, err)
-	}
-	if m.VolumeUnit != VolumeShares {
-		return bad("volume unit %q, want %s", m.VolumeUnit, VolumeShares)
 	}
 	switch m.Adjustment {
 	case AdjustmentTotalReturn, AdjustmentSplit, AdjustmentUnadjusted, AdjustmentUnknown:
@@ -210,7 +220,7 @@ func (f File) checkTradeBar(b marketdata.Bar) error {
 	if !b.Bid.IsZero() || !b.Ask.IsZero() || !b.Mid.IsZero() {
 		return fmt.Errorf("%w: bar %s has a bid, ask or mid series, which %s does not store", ErrMalformedData, at, SchemaTrade)
 	}
-	s, err := USEquitySessionAt(b.Time)
+	s, err := TradeSessionAt(f.Meta.Trade.Calendar, b.Time)
 	if err != nil {
 		return fmt.Errorf("%w: bar %s: %w", ErrMalformedData, at, err)
 	}

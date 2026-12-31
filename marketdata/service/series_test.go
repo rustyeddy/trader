@@ -155,6 +155,26 @@ func TestBuildSeries_WritesSessionTimesProvenanceAndTheArchive(t *testing.T) {
 	assert.True(t, march.Bars[0].Mid.IsZero() && march.Bars[0].Bid.IsZero() && march.Bars[0].Ask.IsZero())
 }
 
+func TestBuildSeries_AnUnknownCalendarPublishesNothing(t *testing.T) {
+	storetest.Root(t)
+	setProfileCalendar(t, seriesID{"stooq", "SPY", "d1"}, "cme-equity-index-v1")
+
+	_, err := BuildSeries(context.Background(), days("one", day(time.March, 8)), builtAt)
+
+	require.ErrorIs(t, err, canonical.ErrUnknownCalendar)
+	exists, err := store.Exists("stooq")
+	require.NoError(t, err)
+	assert.False(t, exists, "neither archived nor published")
+}
+
+func TestSeriesProfiles_EveryOneNamesTheUSEquityCalendarAndShares(t *testing.T) {
+	require.NotEmpty(t, profiles)
+	for id, p := range profiles {
+		assert.Equal(t, canonical.CalendarUSEquityV3, p.calendar, "%v", id)
+		assert.Equal(t, canonical.VolumeShares, p.volumeUnit, "%v", id)
+	}
+}
+
 func TestBuildSeries_ClassifiesEveryRejectionOverTheWholeHistory(t *testing.T) {
 	storetest.Root(t)
 	rows := []marketdata.SourceRow{
