@@ -1,0 +1,229 @@
+#+TITLE: ADR-103: CME futures bars from Databento
+#+STARTUP: overview indent
+
+* Status
+
+Proposed (#896). The owner decided on 2026-12-31: Databento supplies the
+history and Tradovate no prices; raw data is CSV; contracts are named with a
+four-digit year; instruments name their own calendar and hours; gaps follow the
+rules Trader already has; daily bars are built from hourly ones and checked
+against a sample of Databento's; ES and MES come first; historical data for
+backtesting only. The two open questions at the end are not decided.
+
+When accepted it amends ADR-095 (trade bars are US equity daily bars only) and
+ADR-090 section 7 (which calendar judges a series). It changes no existing file.
+
+* Context
+
+Trader has a pipeline for traded prices, used by Stooq and Alpaca: a provider
+parses raw files into =marketdata.SourcePartition=, =BuildSeries= archives the
+input and publishes =canonical-trade-v1= files as a version (ADR-098), and every
+reader gets a =marketdata.Bar= with its =Trade= series. Futures fit it, except
+that the code takes "trade data" to mean "a US equity daily bar":
+
+- The schema accepts only =d1=, volume in =shares=, the two US equity
+  availability policies and =us-equity-calendar-v3=.
+- Loading, gap checks, qualification, freshness and dataset requests choose the
+  US equity calendar because a series is trade data.
+- Supported series are listed symbol by symbol. A futures market adds a contract
+  every quarter.
+
+What was checked for this ADR:
+
+- Databento's CME data (=GLBX.MDP3=) starts on 2010-06-06. A bar is stamped with
+  its start. *An interval with no trade has no record.* =ohlcv-1d= groups by UTC
+  date, and Databento advises building session days from finer bars
+  ([[https://databento.com/docs/schemas/ohlcv][OHLCV documentation]]).
+- ES trades from 18:00 to 17:00 New York (17:00 to 16:00 Chicago), Sunday to
+  Friday. Until 2015-09-18 it closed 15 minutes later, at 17:15 New York
+  ([[https://www.cmegroup.com/market-regulation/files/15-384.pdf][CME submission 15-384]]). A halt from 16:15 to 16:30 New York ended with the
+  trade date 2021-06-28 ([[https://www.cmegroup.com/market-regulation/rule-filings/2021/6/21-244R_2.pdf][submission 21-244R]]). It lies inside one hour, so an
+  hourly bar is still expected there. Hours before 2015 changed too and must be
+  sourced before that history is built.
+- An ES contract stops trading at 09:30 New York on the third Friday of its month.
+
+* Decision
+
+** 1. One series per contract
+
+A contract month is one instrument and one series, as =instrument.KindFuture=
+already has it. Its symbol in Trader is the root, the month code and the
+four-digit year: =ESH2024=. CME's =ESH4= names both March 2014 and March 2024; it
+is recorded in the raw file and used nowhere else. Only =provider/databento=
+translates between them.
+
+Prices are as traded (=adjustment=unadjusted=, =documented=). A build never joins
+two contracts. An expired contract does not change, so "a series is one snapshot"
+(ADR-095) holds. A live contract is downloaded again whole.
+
+A series runs from the first day of the month of the previous quarterly expiry to
+the contract's last trade: =ESH2024= from 2023-12-01 to 2024-03-15. That covers
+the time it is the most traded contract, with an overlap at each end for a later
+roll rule.
+
+** 2. Folders
+
+Everything of the source is under =databento/=, in the layout every source has:
+
+#+begin_example
+databento/raw/ESH2024/2024/03/ESH2024-2024-03-h1.csv           as downloaded
+databento/snapshots/ESH2024/<sha256>.raw, .json                the build's exact input
+databento/versions/ESH2024/h1/current.json                     the published version
+databento/versions/ESH2024/h1/<id>/2024/03/ESH2024-2024-03-h1.csv   canonical bars
+databento/versions/ESH2024/d1/...                              daily bars, derived
+#+end_example
+
+Canonical trade series are published under =versions/= (ADR-098), not
+=canonical/=, which only series without versions use. Raw files are never changed
+by a build, and canonical files can always be rebuilt from them.
+
+Raw rows keep Databento's values unchanged. The first line records the schema,
+dataset, Databento schema, Trader symbol, raw symbol, month and retrieval time.
+All months of a contract come from one download, as for Alpaca.
+
+** 3. Download
+
+=provider/databento= is a concrete HTTP client that parses and maps only.
+
+- It asks for the price first (=metadata.get_cost=) and refuses a download above
+  the maximum the caller gives. There is no default maximum.
+- A repeated streaming request is billed again. A contract already held whole is
+  not downloaded again unless asked.
+- The contract's =definition= record is kept with the raw data. Its tick size,
+  multiplier and expiry must agree with Trader's table (section 4), or the
+  download fails.
+- The key comes from =TRADER_DATABENTO_API_KEY=, read only by =cmd/trader=
+  (ADR-078).
+
+** 4. A series names its calendar
+
+The profile of a series (=marketdata/service=) gains its calendar and its volume
+unit. Every place that now takes the US equity calendar for trade data asks the
+profile instead. The calendars stay concrete functions chosen by name: there is
+no =Calendar= interface and no registry. Series with the same hours share a
+calendar.
+
+| Series           | Calendar                | Volume unit |
+|------------------+-------------------------+-------------|
+| US stocks, funds | =us-equity-calendar-v3= | =shares=    |
+| ES, MES          | =cme-equity-index-v1=   | =contracts= |
+
+=cme-equity-index-v1= is a reviewed, embedded table under ADR-095's rules: each
+closure, early close and change of hours cites a CME publication; a date outside
+it fails the build; a version is never edited after data is built with it. It
+starts with the years that are built and grows by new versions.
+
+Futures profiles come from a small table of roots (exchange, currency, tick,
+multiplier, expiry months, first contract), not a line for each contract. ES has
+a tick of 0.25 and a multiplier of 50; MES 0.25 and 5.
+
+** 5. The schema
+
+=canonical-trade-v1= also accepts =h1=, =volume_unit=contracts= and the calendar
+above. Which combinations are valid is checked, so an equity file still cannot
+claim futures rules. The columns are the same and existing files stay byte for
+byte as they are. An older binary refuses the new files.
+
+** 6. Hourly bars
+
+An hourly bar opens on the hour and is available when the hour ends:
+=scheduled-close-v1=, as for OANDA. A shortened hour is an ordinary bar.
+
+** 7. Gaps: the rules Trader has
+
+- The market is closed: no bar is expected and none exists. A row there is a bad
+  record (=non-session=).
+- The market is open and there is no bar: an unexplained gap. A strict load fails
+  and nothing is filled.
+- A hole reviewed and confirmed is added to the known-holes list.
+
+An hour without trades is missing from Databento's data too, and is reported as
+unexplained until it is reviewed. How often that happens is measured on the first
+sample, before any other rule is considered.
+
+** 8. Daily bars are built from hourly bars
+
+- A daily bar covers one CME trade date: from the 18:00 New York open to the close
+  the calendar gives. This is not the FX day, which starts at 17:00: before
+  2015-09-21 that would put the last 15 minutes of a session into the next day.
+- Open is the first hour's open, high and low are the extremes, close is the last
+  hour's close and volume is the sum. The close is the last trade, *not* CME's
+  settlement price.
+- It is available when the session's last expected hourly bar is
+  (=cme-session-close-v1=). That is 17:00 New York today and 18:00 before
+  2015-09-21, never earlier than the hours it was made from.
+- A trade date that lacks an expected hour gets no daily bar and is reported as a
+  gap. A partial day is never published as a whole one.
+- Its input is the published hourly version, whose identity it records, so it can
+  be rebuilt and is stale when the hourly series changes.
+
+** 9. Checking the daily bars
+
+One year of =ohlcv-1d= (2024, the ES contracts of that year) is downloaded as
+evidence, under a raw file name of its own (=...-d1-utc.csv=,
+=layout.VariantPath=). It is never built into a series.
+
+Those bars are UTC days and ours are CME sessions, so comparing them directly
+would show differences that are not errors. There are two checks:
+
+1. *The aggregation.* The same code groups our hourly bars by UTC date. Open, high,
+   low, close and volume must equal =ohlcv-1d= exactly on every day. This also
+   shows whether an absent hour hides trades: if the day's volume agrees, it had
+   none.
+2. *The session boundary.* Our session high and low are compared with CME's
+   official ones (Databento's =statistics=) for the same trade dates. Differences
+   are listed and explained, not tuned away.
+
+The result is recorded on the issue that builds the daily bars.
+
+* Order of work
+
+One issue each, in this order:
+
+1. The calendar and volume unit in the profile, and the wider schema. No existing
+   series, file or backtest result changes.
+2. =cme-equity-index-v1= for the first years.
+3. The download (#895), with the ES/MES sample.
+4. Hourly bars for ES and MES.
+5. Daily bars and the check of section 9.
+
+After it: more history and markets, the backups of the new data, and separate ADRs
+for rolls with a continuous series and for valuing futures in the engine.
+
+* Consequences
+
+- Futures reach studies and readers through the same files, commands and
+  =marketdata.Bar= as other data.
+- Trader still refuses to *trade* a future in a backtest: the engine values only
+  currency pairs and shares with a multiplier of 1 (ADR-088). This ADR makes the
+  data readable, no more.
+- A single contract gives about 70 daily bars. A long daily indicator needs the
+  continuous series.
+- Early years need the hours and holidays of those years sourced first.
+- Raw Databento files cost money to replace, so they must be in the backup.
+
+* Alternatives considered
+
+- *A separate futures store or bar type.* It would repeat publication, gap and
+  provenance rules that exist, and ADR-095 has one bar.
+- *Databento's continuous symbols.* They change contract without marking the price
+  step, and no such contract can be traded.
+- *Databento's =ohlcv-1d= as our daily bars.* A UTC day splits CME's evening
+  session.
+- *CME's own symbols (=ESH4=).* They repeat every ten years.
+- *Ignoring hours without trades.* It would excuse real holes too. Measure first.
+- *A general =Calendar= interface.* Three concrete calendars chosen by name are
+  enough.
+
+* Open questions for the owner
+
+1. *Holidays with a shortened session* (such as Presidents Day). CME trades part of
+   the day but gives those trades the next business day's trade date. Following
+   CME, one daily bar then covers Sunday evening to Tuesday's close.
+   Recommendation: follow CME's trade date, so the check of section 9 compares like
+   with like. The alternative is a short daily bar for the holiday. How CME treated
+   each holiday is to be confirmed from its notices when the calendar is built.
+2. *A trade date that lacks an hour* gets no daily bar (section 8). If the sample
+   shows that quiet hours without trades are common, this rule loses good days, and
+   check 1 of section 9 is the evidence for relaxing it. Recommendation: start
+   strict.
