@@ -3,7 +3,7 @@
 
 * Status
 
-Proposed (#896). The owner decided on 2026-12-31: Databento supplies the
+Accepted (owner approval 2026-12-31, #896). Not implemented yet. The owner decided: Databento supplies the
 history and Tradovate no prices; raw data is CSV; contracts are named with a
 four-digit year; instruments name their own calendar and hours; gaps follow the
 rules Trader already has; daily bars are built from hourly ones and checked
@@ -11,7 +11,7 @@ against a sample of Databento's; ES and MES come first; historical data for
 backtesting only; daily bars follow CME's trade date on holidays; and a trade date
 that lacks an expected hour gets no daily bar. No question is open.
 
-When accepted it amends ADR-095 (trade bars are US equity daily bars only) and
+It amends ADR-095 (trade bars are US equity daily bars only) and
 ADR-090 section 7 (which calendar judges a series). It changes no existing file.
 
 * Context
