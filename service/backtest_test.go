@@ -1223,7 +1223,7 @@ func TestRunBacktest_AStooqSPYRunIsResearchOnlyAndRecordsItsData(t *testing.T) {
 		"calendar": "us-equity-calendar-v3", "snapshot_fingerprint": fingerprint, "snapshot_as_of": "2026-09-10",
 		"bars": float64(20), "first_bar": "2024-03-01T14:30:00Z", "last_bar": "2024-03-28T13:30:00Z", "warmup_bars": float64(0)}}, run.rec["data"])
 	instruments := run.rec["settings"].(map[string]any)["instruments"].([]any)
-	require.Len(t, instruments, 4)
+	require.Len(t, instruments, 5)
 	assert.True(t, slices.ContainsFunc(instruments, func(i any) bool { return i.(map[string]any)["instrument"] == "SPY" }),
 		"SPY's settings are recorded")
 
