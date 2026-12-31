@@ -212,8 +212,8 @@ One issue each, in this order:
 1. The calendar and volume unit in the profile, and the wider schema. No existing
    series, file or backtest result changes.
 2. =cme-equity-index-v1= for the first years.
-3. The download (#895), with the ES/MES sample and the check of the calendar
-   against CME's status messages (section 4).
+3. The download: its code (#895), then the first real ES/MES data and the check of
+   the calendar against CME's status messages (section 4, #909).
 4. Hourly bars for ES and MES.
 5. Daily bars and the check of section 9.
 
