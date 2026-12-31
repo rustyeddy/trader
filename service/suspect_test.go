@@ -12,6 +12,7 @@ import (
 	"github.com/rustyeddy/trader/internal/store"
 	"github.com/rustyeddy/trader/internal/store/storetest"
 	"github.com/rustyeddy/trader/marketdata"
+	mdservice "github.com/rustyeddy/trader/marketdata/service"
 	"github.com/rustyeddy/trader/num"
 	"github.com/rustyeddy/trader/provider/oanda"
 	"github.com/stretchr/testify/assert"
@@ -208,11 +209,10 @@ func buildNeighbour(t *testing.T, month time.Time, days ...int) {
 	require.NoError(t, BuildCanonical(context.Background(), nil, req, nil))
 }
 
-// A trade partition stored under an OANDA instrument is a wrongly labelled file. The
-// audit loads it, and that instrument alone is not judged, whichever day its bar
-// falls on (a Friday bar is cut as the weekly close before any bar-level check sees
-// its trade price) and whether or not any row lies in the requested range: the
-// loaded data has trade prices, so it has no quote count to judge.
+// A trade partition stored under an OANDA instrument is a wrongly labelled file. It
+// is refused as an unsupported series whatever its bars (a Friday bar, or no row in
+// the requested range at all), so that instrument is not judged, and the other one
+// in the same audit is judged normally.
 func TestAudit_ATradePartitionUnderAnOANDAInstrumentIsNotJudgedWhateverItsBars(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -234,18 +234,55 @@ func TestAudit_ATradePartitionUnderAnOANDAInstrumentIsNotJudgedWhateverItsBars(t
 
 			got, aerr := Audit(context.Background(), nil, req)
 
-			require.NotErrorIs(t, aerr, context.Canceled)
+			require.ErrorIs(t, aerr, ErrAuditFailed)
 			require.Len(t, got.Instruments, 2)
 			eur, gbp := got.Instruments[0], got.Instruments[1]
+			assert.False(t, eur.OK)
 			assert.Nil(t, eur.Suspect, "a series with trade prices is never counted as judged")
-			assert.Equal(t, "the loaded data has trade prices", eur.SuspectNotJudged)
-			assert.Empty(t, eur.LoadError, "not a load failure, and never a verdict")
+			assert.Equal(t, "the series was not loaded", eur.SuspectNotJudged)
+			assert.Contains(t, eur.LoadError, mdservice.ErrUnsupportedSeries.Error())
+			assert.Empty(t, gbp.LoadError)
+			assert.True(t, gbp.OK)
 			require.NotNil(t, gbp.Suspect, "the other instrument is judged")
 			assert.Equal(t, 3, gbp.Suspect.Checked)
 			assert.Empty(t, gbp.SuspectNotJudged)
 			assert.Equal(t, 1, got.Summary.Suspect.Judged)
 			assert.Equal(t, 1, got.Summary.Suspect.NotJudged)
 			assert.Equal(t, 3, got.Summary.Suspect.Checked)
+		})
+	}
+}
+
+// There is no default calendar: trade data of a series with no profile is an error
+// in a load and in an audit, with one bar or several, whether or not missing data
+// is allowed.
+func TestAudit_TradeDataOfAnUnprofiledSeriesIsUnsupported(t *testing.T) {
+	cases := []struct {
+		name string
+		rows []string
+	}{
+		{"one bar", []string{stooqRow("20240328", "10")}},
+		{"two bars", []string{stooqRow("20240327", "10"), stooqRow("20240328", "10")}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			storetest.Root(t)
+			relabelTrade(t, utc(2024, 3, 1, 0), tc.rows...)
+			from, to := utc(2024, 3, 1, 0), utc(2024, 3, 29, 0)
+
+			for _, allowMissing := range []bool{false, true} {
+				_, lerr := mdservice.Load(context.Background(), mdservice.LoadRequest{Source: "oanda", Instrument: "EURUSD", Interval: "d1",
+					From: from, To: to, AllowMissing: allowMissing})
+				assert.ErrorIs(t, lerr, mdservice.ErrUnsupportedSeries, "AllowMissing %t", allowMissing)
+
+				got, aerr := Audit(context.Background(), nil, AuditRequest{Instruments: []string{"EURUSD"}, Interval: "d1",
+					From: from, To: to, AllowMissing: allowMissing})
+
+				require.ErrorIs(t, aerr, ErrAuditFailed, "AllowMissing %t", allowMissing)
+				require.Len(t, got.Instruments, 1)
+				assert.False(t, got.Instruments[0].OK, "AllowMissing %t", allowMissing)
+				assert.Contains(t, got.Instruments[0].LoadError, mdservice.ErrUnsupportedSeries.Error(), "AllowMissing %t", allowMissing)
+			}
 		})
 	}
 }

@@ -25,7 +25,6 @@ func utc(y int, m time.Month, d, h int) time.Time { return time.Date(y, m, d, h,
 
 var builtAt = utc(2026, 11, 15, 12)
 
-// quote is a well-formed bid and ask for one candle.
 // setProfileCalendar gives a series' profile another calendar for one test.
 func setProfileCalendar(t *testing.T, id seriesID, calendar string) {
 	t.Helper()
@@ -37,6 +36,7 @@ func setProfileCalendar(t *testing.T, id seriesID, calendar string) {
 	profiles[id] = p
 }
 
+// quote is a well-formed bid and ask for one candle.
 func quote() (bid, ask marketdata.OHLC) {
 	bid = marketdata.OHLC{Open: px("1.10000"), High: px("1.10100"), Low: px("1.09900"), Close: px("1.10050")}
 	ask = marketdata.OHLC{Open: px("1.10010"), High: px("1.10110"), Low: px("1.09910"), Close: px("1.10060")}

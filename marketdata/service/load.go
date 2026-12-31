@@ -403,23 +403,11 @@ func seriesGaps(req LoadRequest, r LoadResult, trade bool) ([]marketdata.Gap, er
 	if r.FirstBar.IsZero() {
 		return nil, nil
 	}
-	// Trade data of a series with no profile (a wrongly labelled file) has no
-	// calendar. It needs one only to count a listed hole's bars: with none listed
-	// there, nothing is left out; with one, KnownHolesIn is ErrUnsupportedSeries.
-	holesIn := func(from, to time.Time) ([]Gap, error) {
-		if trade && !SupportsSeries(req.Source, req.Instrument, req.Interval) {
-			listed, err := canonical.OverlapsKnownHole(req.Source, req.Instrument, canonical.Interval(req.Interval), from, to)
-			if err != nil || !listed {
-				return nil, err
-			}
-		}
-		return KnownHolesIn(req.Source, req.Instrument, req.Interval, trade, from, to)
-	}
-	head, err := holesIn(req.From.UTC(), r.FirstBar)
+	head, err := KnownHolesIn(req.Source, req.Instrument, req.Interval, trade, req.From.UTC(), r.FirstBar)
 	if err != nil {
 		return nil, err
 	}
-	tail, err := holesIn(r.LastBar.Add(time.Nanosecond), req.To.UTC())
+	tail, err := KnownHolesIn(req.Source, req.Instrument, req.Interval, trade, r.LastBar.Add(time.Nanosecond), req.To.UTC())
 	if err != nil {
 		return nil, err
 	}
@@ -578,11 +566,6 @@ func interiorGaps(source, instrument string, interval canonical.Interval, trade 
 	if trade {
 		calendar, err := tradeCalendar(source, instrument, string(interval))
 		if err != nil {
-			// Fewer than two bars have nothing between them, so no calendar is
-			// needed: a wrongly labelled file of one bar still loads.
-			if len(bars) < 2 {
-				return nil, nil
-			}
 			return nil, err
 		}
 		return canonical.TradeGapsWith(calendar, bars, known)
