@@ -6,6 +6,7 @@ import (
 	_ "embed" // cmeEquityIndexCalendarCSV
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -51,14 +52,17 @@ type CMEContract struct {
 }
 
 // lastTrade returns when trading in c ends, or ErrMalformedData when c is not a
-// contract month.
+// contract month. A contract year further than one past the covered trade dates
+// is held at that year: its last trade is after every covered time either way,
+// and a very large year would overflow time.Time into the past.
 func (c CMEContract) lastTrade(ny *time.Location) (time.Time, error) {
 	if c.Year < 1 || c.Month < time.January || c.Month > time.December {
 		return time.Time{}, fmt.Errorf("%w: contract year %d month %d", ErrMalformedData, c.Year, int(c.Month))
 	}
-	first := time.Date(c.Year, c.Month, 1, 0, 0, 0, 0, time.UTC)
+	year := min(c.Year, cmeLastDate.Year()+1)
+	first := time.Date(year, c.Month, 1, 0, 0, 0, 0, time.UTC)
 	friday := 1 + (int(time.Friday)-int(first.Weekday())+7)%7
-	return time.Date(c.Year, c.Month, friday+14, 9, 30, 0, 0, ny), nil
+	return time.Date(year, c.Month, friday+14, 9, 30, 0, 0, ny), nil
 }
 
 // CMESession is the session of one CME trade date, in UTC.
@@ -95,9 +99,10 @@ func parseCMECalendar(data []byte) (map[string]dayKind, error) {
 			return fmt.Errorf("CME calendar line %d: %s", n, fmt.Sprintf(format, args...))
 		}
 		line := strings.TrimSpace(sc.Text())
-		if rest, ok := strings.CutPrefix(line, "# source "); ok {
+		// A bare "# source" is a malformed declaration, not a comment.
+		if rest, ok := strings.CutPrefix(line, "# source"); ok && (rest == "" || rest[0] == ' ' || rest[0] == '\t') {
 			f := strings.Fields(rest)
-			if len(f) != 2 || sources[f[0]] {
+			if len(f) != 2 || sources[f[0]] || !isWebURL(f[1]) {
 				return nil, bad("a source needs a new key and a URL")
 			}
 			sources[f[0]] = true
@@ -146,6 +151,12 @@ func parseCMECalendar(data []byte) (map[string]dayKind, error) {
 		return nil, errors.New("CME calendar: no header")
 	}
 	return out, nil
+}
+
+// isWebURL reports whether s is an absolute http or https URL with a host.
+func isWebURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
 
 // cmeLoad returns what the functions of the calendar need: the pinned zone, the

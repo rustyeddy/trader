@@ -2,6 +2,7 @@ package canonical
 
 import (
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -102,6 +103,10 @@ func TestParseCMECalendar_RejectsMalformedTables(t *testing.T) {
 		"five fields":           sources + header + "2024-01-01,closed,D,C,x\n",
 		"duplicate source":      sources + "# source D https://example.com/e\n" + header,
 		"source without URL":    "# source D\n" + header,
+		"bare source":           sources + "# source\n" + header,
+		"bare source, spaces":   sources + "# source   \n" + header,
+		"source with a bad URL": "# source D not-a-url\n" + header + "2024-01-01,closed,D,\n",
+		"source URL, no host":   "# source D https:\n" + header,
 		"source with a title":   "# source D https://example.com/d title\n" + header,
 		"bad date":              sources + header + "2024-02-30,closed,D,C\n",
 		"weekend":               sources + header + "2024-01-06,closed,D,C\n",
@@ -237,6 +242,15 @@ func TestCMEEquityIndex_Expiry(t *testing.T) {
 
 	_, err = CMEEquityIndexSession(march2024, 2024, time.March, 18)
 	assert.ErrorIs(t, err, ErrNonSession)
+}
+
+func TestCMEEquityIndex_FarContractYear(t *testing.T) {
+	far := CMEContract{Year: math.MaxInt, Month: time.March}
+	assertCMEExpected(t, far, cmeHour(t, time.March, 5, 10), true)
+	assertCMEExpected(t, far, cmeHour(t, time.December, 31, 16), true)
+
+	_, err := CMEEquityIndexSession(far, 2024, time.December, 31)
+	assert.NoError(t, err)
 }
 
 func TestCMEEquityIndex_Errors(t *testing.T) {
