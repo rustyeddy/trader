@@ -57,10 +57,11 @@ Prices are as traded (=adjustment=unadjusted=, =documented=). A build never join
 two contracts. An expired contract does not change, so "a series is one snapshot"
 (ADR-095) holds. A live contract is downloaded again whole.
 
-A series runs from the first day of the month of the previous quarterly expiry to
-the contract's last trade: =ESH2024= from 2023-12-01 to 2024-03-15. That covers
-the time it is the most traded contract, with an overlap at each end for a later
-roll rule.
+*What is downloaded for a contract* runs from the first day of the month of the
+previous quarterly expiry to its last trade: =ESH2024= from 2023-12-01 to
+2024-03-15. That covers the time it is the most traded contract, with an overlap at
+each end for a later roll rule. Successive contracts together cover the whole
+history. This limits what is bought, not how long it is kept (section 2).
 
 ** 2. Folders
 
@@ -77,6 +78,11 @@ databento/versions/ESH2024/d1/...                              daily bars, deriv
 Canonical trade series are published under =versions/= (ADR-098), not
 =canonical/=, which only series without versions use. Raw files are never changed
 by a build, and canonical files can always be rebuilt from them.
+
+*Everything downloaded and derived is kept* (owner decision, 2026-12-31): raw
+files, snapshots and every published version, of expired contracts too. Nothing
+prunes them. A new download of a contract replaces its raw files only when the
+bytes it replaces are already archived as a snapshot, so no paid data is lost.
 
 Raw rows keep Databento's values unchanged. The first line records the schema,
 dataset, Databento schema, Trader symbol, raw symbol, month and retrieval time.
