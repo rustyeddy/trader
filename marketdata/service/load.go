@@ -404,18 +404,24 @@ func seriesGaps(req LoadRequest, r LoadResult, trade bool) ([]marketdata.Gap, er
 		return nil, nil
 	}
 	// Trade data of a series with no profile (a wrongly labelled file) has no
-	// calendar to count a hole's bars with, so none is looked for.
-	var head, tail []Gap
-	if !trade || SupportsSeries(req.Source, req.Instrument, req.Interval) {
-		var err error
-		head, err = KnownHolesIn(req.Source, req.Instrument, req.Interval, trade, req.From.UTC(), r.FirstBar)
-		if err != nil {
-			return nil, err
+	// calendar. It needs one only to count a listed hole's bars: with none listed
+	// there, nothing is left out; with one, KnownHolesIn is ErrUnsupportedSeries.
+	holesIn := func(from, to time.Time) ([]Gap, error) {
+		if trade && !SupportsSeries(req.Source, req.Instrument, req.Interval) {
+			listed, err := canonical.OverlapsKnownHole(req.Source, req.Instrument, canonical.Interval(req.Interval), from, to)
+			if err != nil || !listed {
+				return nil, err
+			}
 		}
-		tail, err = KnownHolesIn(req.Source, req.Instrument, req.Interval, trade, r.LastBar.Add(time.Nanosecond), req.To.UTC())
-		if err != nil {
-			return nil, err
-		}
+		return KnownHolesIn(req.Source, req.Instrument, req.Interval, trade, from, to)
+	}
+	head, err := holesIn(req.From.UTC(), r.FirstBar)
+	if err != nil {
+		return nil, err
+	}
+	tail, err := holesIn(r.LastBar.Add(time.Nanosecond), req.To.UTC())
+	if err != nil {
+		return nil, err
 	}
 	out := slices.Concat(head, tail)
 	for _, g := range r.Gaps {
@@ -543,6 +549,10 @@ func KnownHolesIn(source, instrument, interval string, trade bool, from, to time
 		var err error
 		if calendar, err = tradeCalendar(source, instrument, interval); err != nil {
 			return nil, err
+		}
+		// canonical.KnownHolesIn reads "" as quote data, so it is refused here.
+		if calendar == "" {
+			return nil, fmt.Errorf("%w: %q", canonical.ErrUnknownCalendar, calendar)
 		}
 	}
 	gs, err := canonical.KnownHolesIn(source, instrument, canonical.Interval(interval), calendar, from, to)

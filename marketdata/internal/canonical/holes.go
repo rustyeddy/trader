@@ -163,6 +163,21 @@ func KnownHolesIn(source, instrument string, i Interval, calendar string, from, 
 	return gaps, nil
 }
 
+// OverlapsKnownHole reports whether a run on the list for the series overlaps
+// [from, to). It counts no bars, so it needs no calendar.
+func OverlapsKnownHole(source, instrument string, i Interval, from, to time.Time) (bool, error) {
+	m, err := holes()
+	if err != nil {
+		return false, fmt.Errorf("canonical: known holes: %w", err)
+	}
+	for _, r := range m[holeKey{source: source, instrument: instrument, interval: i}] {
+		if maxTime(r.start, from.UTC()).Before(minTime(r.end, to.UTC())) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func maxTime(a, b time.Time) time.Time {
 	if a.After(b) {
 		return a

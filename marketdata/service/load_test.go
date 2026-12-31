@@ -651,6 +651,28 @@ func TestUnexplainedBetween_TradeDataNeedsAProfile(t *testing.T) {
 	assert.ErrorIs(t, err, ErrUnsupportedSeries)
 }
 
+// "" means quote data to canonical.KnownHolesIn, so a trade profile without a
+// calendar must not reach it.
+func TestKnownHolesIn_ATradeProfileWithNoCalendarIsUnknown(t *testing.T) {
+	setProfileCalendar(t, seriesID{"stooq", "SPY", "d1"}, "")
+
+	_, err := KnownHolesIn("stooq", "SPY", "d1", true, day(time.March, 1), day(time.March, 12))
+
+	assert.ErrorIs(t, err, canonical.ErrUnknownCalendar)
+}
+
+// An unprofiled series has no calendar to count a listed hole with: the hole is
+// an error, not left out.
+func TestSeriesGaps_AListedHoleOfUnprofiledTradeDataIsAnError(t *testing.T) {
+	req := LoadRequest{Source: "oanda", Instrument: "USDJPY", Interval: "h1",
+		From: utc(2022, 8, 28, 0), To: utc(2022, 8, 30, 0)}
+	bar := utc(2022, 8, 29, 12)
+
+	_, err := seriesGaps(req, LoadResult{FirstBar: bar, LastBar: bar}, true)
+
+	assert.ErrorIs(t, err, ErrUnsupportedSeries)
+}
+
 func TestStaleReason_ATradeFileMustRecordTheProfilesCalendarAndVolumeUnit(t *testing.T) {
 	meta := func(calendar, unit string) canonical.Meta {
 		return canonical.Meta{AvailabilityPolicy: canonical.PolicyUSEquityCloseV2, BuilderVersion: TradeBuilderVersion,

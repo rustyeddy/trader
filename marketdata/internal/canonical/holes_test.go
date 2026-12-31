@@ -220,6 +220,24 @@ func TestKnownHolesHeader_NamesWhatBelongsInTheList(t *testing.T) {
 	assert.Contains(t, head, "downloaded again")
 }
 
+// A run [start, end) overlaps a range [from, to) only when they share an instant.
+func TestOverlapsKnownHole_TheEndsAreExclusive(t *testing.T) {
+	start, end := minute(2022, 8, 28, 21, 0), minute(2022, 8, 28, 23, 0)
+	for _, tc := range []struct {
+		from, to time.Time
+		want     bool
+	}{
+		{start, end, true},
+		{end.Add(-time.Minute), end.Add(time.Hour), true},
+		{start.Add(-time.Hour), start, false},
+		{end, end.Add(time.Hour), false},
+	} {
+		got, err := OverlapsKnownHole("oanda", "USDJPY", H1, tc.from, tc.to)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, got, "[%s, %s)", tc.from, tc.to)
+	}
+}
+
 // KnownHolesIn lists the runs that overlap the range, cut to it, with their bars
 // on the series' calendar; a range that misses every run has none.
 func TestKnownHolesIn_CutsTheRunsToTheRangeAndCountsTheirBars(t *testing.T) {
