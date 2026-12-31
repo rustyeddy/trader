@@ -248,8 +248,8 @@ share one rule (ADR-100 section 12), with the same cutover (2022-07-05) and reba
   reviewed known holes, so a session missing from either is an unexplained gap. Where
   their Stooq history ends, and their history, gaps, overlap and split adjustment, have
   not been measured ([Stooq daily bars](stooq-daily.md#sh-and-psq-884)).
-- **Backtest markets.** SPY, SH and PSQ can be backtested; the other funds can be read
-  only.
+- **Backtest markets.** SPY, QQQ, SH and PSQ can be backtested; the other funds can be
+  read only.
 
 **SH and PSQ (#884).** Build in this order: the Stooq and Alpaca series, then the
 composite, then enroll it. For each of `SH` and `PSQ` (find the bundle member with
@@ -1030,8 +1030,17 @@ or `--instrument PSQ`, on their own bars. Their 2% entry buffer was measured on 
 only and is applied to them **without measurement**. A lower coverage for them, PSQ
 especially, would mean more entries rejected past the price bound, not worse fills.
 They have no reviewed known holes, so a run across a missing session fails. A run's
-`settings.instruments` lists `PSQ`, `SH` and `SPY`, whichever it trades. No other fund
-has a market.
+`settings.instruments` lists `PSQ`, `QQQ`, `SH` and `SPY`, whichever it trades. No
+other fund has a market.
+
+QQQ (#886) has a market as well: run it with `--instrument QQQ`, on its own bars. Its
+venue is Nasdaq (`XNAS`), it settles in USD with a tick of 0.00000001, trades whole
+shares (at least 1) at a margin rate of 1, is never sold short and is research-only.
+Its 2% entry buffer is SPY's value, **not measured on QQQ**, and there is no
+QQQ-specific buffer. Coverage may be lower than on SPY, so more entries, stopless ones
+included, may be rejected past the price bound. A run across the known hole 1999-11-16
+records it as a warning. A run of QQQ and PSQ needs both histories over its range; an
+external strategy can name both in one run request.
 
 `--source composite` backtests the composed series ([The composed SPY
 series](#the-composed-spy-series), ADR-100) the same way, on the same

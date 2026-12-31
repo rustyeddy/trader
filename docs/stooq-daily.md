@@ -5,8 +5,8 @@ SPY, QQQ, IWM, EFA, TLT, SHY, GLD, the sector funds XLB, XLE, XLF, XLI, XLK, XLP
 XLU, XLV and XLY, and the inverse ETFs SH and PSQ (ADR-095, #735, #740, #875, #884).
 Several have limits: see [The funds added in #875](#the-funds-added-in-875) and
 [SH and PSQ](#sh-and-psq-884). They can be built, optionally refreshed from Stooq, and
-read, and SPY, SH and PSQ can be backtested as a research-only run (#736, #884,
-ADR-099): see `trader backtest --source stooq` in the
+read, and SPY, QQQ, SH and PSQ can be backtested as a research-only run (#736, #884,
+#886, ADR-099): see `trader backtest --source stooq` in the
 [User's Guide](UsersGuide.md#trader-backtest). The other funds have no market in the
 engine.
 

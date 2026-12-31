@@ -221,7 +221,9 @@ func TestRunSettingsForAndEvidence_OfAStooqRun(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `[{"instrument": "PSQ", "margin_rate": "1", "min_units": "1", "unit_step": "1",
 		"entry_buffer_rate": "0.02", "quote_currency": "USD", "conversion": "none"},
-		{"instrument": "SH", "margin_rate": "1", "min_units": "1", "unit_step": "1",
+		{"instrument": "QQQ", "margin_rate": "1", "min_units": "1", "unit_step": "1",
+		"entry_buffer_rate": "0.02", "quote_currency": "USD", "conversion": "none"},
+		{"instrument": "SH","margin_rate": "1", "min_units": "1", "unit_step": "1",
 		"entry_buffer_rate": "0.02", "quote_currency": "USD", "conversion": "none"},
 		{"instrument": "SPY", "margin_rate": "1", "min_units": "1", "unit_step": "1",
 		"entry_buffer_rate": "0.02", "quote_currency": "USD", "conversion": "none"}]`, string(got))

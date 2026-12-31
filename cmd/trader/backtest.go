@@ -107,7 +107,7 @@ setting further than research.authorized allows is refused before the run exists
 run.json's settings record what was in effect. With no config and none of these
 flags the run is sized as before.
 
---source stooq backtests Stooq's SPY, SH and PSQ daily trade bars (ADR-095,
+--source stooq backtests Stooq's SPY, QQQ, SH and PSQ daily trade bars (ADR-095,
 ADR-099): the
 prices are trade prices with no bid or ask, dividend-adjusted by Stooq (for SH
 and PSQ that adjustment is unverified), and no commission,
@@ -116,11 +116,11 @@ executable performance. Such a run is refused unless --research-only accepts it,
 and run.json then records "evidence": {"class": "research-only", ...} and the
 snapshot, adjustment and calendar of the bars ("data"). With --source stooq,
 --instrument is required, --interval defaults to d1, and the config file's
-instrument list and interval are not used. SPY, SH and PSQ have markets: each
-trades whole shares on a cash account (margin rate 1) and is never sold short.
+instrument list and interval are not used. SPY, QQQ, SH and PSQ have markets:
+each trades whole shares on a cash account (margin rate 1) and is never sold short.
 The other funds can be read but not backtested.
 
---source composite backtests the composed daily series of SPY, SH or PSQ
+--source composite backtests the composed daily series of SPY, QQQ, SH or PSQ
 (ADR-100): Stooq's history before the verified cutover, rebased, and Alpaca's SIP
 bars from it on. It trades as --source stooq does, is research-only for the same
 reasons and one

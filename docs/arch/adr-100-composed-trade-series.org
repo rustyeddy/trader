@@ -358,6 +358,10 @@ not yet been measured, and they have no reviewed known holes. Unlike the other
 funds of this section, they can be backtested (ADR-099, amendment of #884), with
 an entry buffer of 2% that was measured on SPY only.
 
+*** Amendment: a QQQ market (2026-12-30, #886)
+
+QQQ's composite =d1= series can now be backtested (ADR-099, amendment of #886).
+
 * Consequences
 
 - One SPY series runs from 2005-02-25 to the latest final session. Before the

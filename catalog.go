@@ -478,18 +478,19 @@ func catalogFor(source string) (*catalog, error) {
 // sizing price (ADR-099). The 2% was measured on SPY only: it is the smallest
 // whole percent that covers 99% of the next-session opens of the Stooq SPY
 // series, 2005-02-25 to 2026-09-10, on the side a long buys (99.06%; 1%:
-// 95.40%). It is applied to SH and PSQ without measurement (#884). A lower
-// coverage for them, PSQ especially, would mean more entries rejected past the
-// price bound, not worse fills. A rate, not a price, because the dividend
+// 95.40%). It is applied to SH, PSQ (#884) and QQQ (#886) without measurement.
+// QQQ and PSQ track the more volatile Nasdaq-100, so their coverage may be
+// lower. That would mean more entries rejected past the price bound (stopless
+// opens included), not worse fills. A rate, not a price, because the dividend
 // adjustment scales every earlier price: a rate admits the same entries whatever
 // the adjustment factor, and a price distance would not.
 var etfEntryBufferRate = num.MustParseRate("0.02")
 
 // stooqCatalog is the markets of a run on Stooq's daily trade bars (ADR-095,
-// ADR-099), etfCatalog's SPY, SH and PSQ, and every run on them is
+// ADR-099), etfCatalog's SPY, QQQ, SH and PSQ, and every run on them is
 // research-only: Stooq's daily prices are dividend-adjusted trade prices
 // (ADR-073, ADR-095), and no commission, spread or slippage is charged on them.
-// QQQ and the other funds Stooq also serves have no market yet.
+// The other funds Stooq also serves have no market yet.
 func stooqCatalog() (*catalog, error) {
 	return etfCatalog(ReasonAdjustedPrices, ReasonNoBidOrAsk, ReasonCostsNone)
 }
@@ -503,25 +504,28 @@ func compositeCatalog() (*catalog, error) {
 }
 
 // etfCatalog is the US ETF markets of a run on daily trade bars (ADR-099), whose
-// runs are research-only for the reasons given: SPY and the inverse ETFs SH and
-// PSQ (#884), each an ETF listed on NYSE Arca, settling in USD with a multiplier
-// of 1. A market's tick is 0.00000001, the scale of the canonical prices, so
-// adjusted prices are never rounded; it trades whole shares, at least one; its
-// margin rate is 1, a cash account with no leverage; and its entry buffer is
-// etfEntryBufferRate.
+// runs are research-only for the reasons given: SPY, QQQ (#886) and the inverse
+// ETFs SH and PSQ (#884). QQQ is listed on Nasdaq (XNAS) and the other three on
+// NYSE Arca (ARCX). Each settles in USD with a multiplier of 1. A market's tick
+// is 0.00000001, the scale of the canonical prices, so adjusted prices are never
+// rounded; it trades whole shares, at least one; its margin rate is 1, a cash
+// account with no leverage; and its entry buffer is etfEntryBufferRate.
 func etfCatalog(researchOnly ...string) (*catalog, error) {
 	spec, err := instr.NewSpec(num.MustParsePrice("0.00000001"), oneUnit, rateOne, usdCurrency)
 	if err != nil {
 		return nil, err
 	}
 	var entries []marketConfig
-	for _, symbol := range []string{"SPY", "SH", "PSQ"} {
-		ins, err := instr.NewETF("ARCX", symbol)
+	for _, etf := range []struct{ symbol, venue string }{
+		{"SPY", "ARCX"}, {"QQQ", "XNAS"}, {"SH", "ARCX"}, {"PSQ", "ARCX"},
+	} {
+		symbol, venue := etf.symbol, etf.venue
+		ins, err := instr.NewETF(venue, symbol)
 		if err != nil {
 			return nil, err
 		}
 		listing, err := instr.NewListing(instr.ListingParams{
-			Instrument: ins, Provider: "SIM", Venue: "ARCX", Symbol: symbol, Spec: spec, Tradable: true,
+			Instrument: ins, Provider: "SIM", Venue: venue, Symbol: symbol, Spec: spec, Tradable: true,
 		})
 		if err != nil {
 			return nil, err

@@ -87,6 +87,24 @@ mean more entries rejected past the price bound, not worse fills.
 SH and PSQ compose by the rule shared by the other funds (ADR-100 section 12).
 Their limits are in ADR-095's amendment of #884.
 
+*** Amendment: a market for QQQ (2026-12-30, #886)
+
+=stooqCatalog= and =compositeCatalog= add =QQQ=, the ETF =XNAS:QQQ=, with the
+other rules of the table above. They now hold =SPY=, =QQQ=, =SH= and =PSQ=, and
+a run's settings list all four.
+
+The venue: Stooq's bundle files QQQ under =nasdaq etfs=, and
+=docs/stooq-daily.md= notes that it traded on the American Stock Exchange until
+December 2004. The market's identity uses the current Nasdaq listing.
+
+The 2% entry buffer is *unmeasured* for QQQ; there is no QQQ-specific buffer.
+QQQ and PSQ track the more volatile Nasdaq-100, so their coverage may be lower
+than SPY's. That would mean more entries rejected past the price bound,
+stopless opens included, not worse fills.
+
+This supersedes the statements that QQQ has no market, above in this section and
+in "Where no convention is defensible, the engine refuses".
+
 ** 3. Fills, stops and costs on trade bars
 
 - *Fill price.* Every order trades on =Trade=: there is no side to choose. A
