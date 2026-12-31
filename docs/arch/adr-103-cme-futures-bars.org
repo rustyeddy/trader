@@ -12,6 +12,10 @@ against a sample of Databento's; ES and MES come first; historical data for
 backtesting only; daily bars follow CME's trade date on holidays; and a trade date
 that lacks an expected hour gets no daily bar. No question is open.
 
+Changed 2026-12-31 (owner approval, #899): sections 4 and 8 let a calendar row cite
+a vendor's published schedule where CME's own could not be found, provided the row
+is checked against CME's status messages before any bar is built with it.
+
 It amends ADR-095 (trade bars are US equity daily bars only) and
 ADR-090 section 7 (which calendar judges a series). It changes no existing file.
 
@@ -117,9 +121,18 @@ calendar.
 | ES, MES          | =cme-equity-index-v1=   | =contracts= |
 
 =cme-equity-index-v1= is a reviewed, embedded table under ADR-095's rules: each
-closure, early close and change of hours cites a CME publication; a date outside
-it fails the build; a version is never edited after data is built with it. It
-starts with the years that are built and grows by new versions.
+closure, early close and change of hours cites a CME publication, or a vendor's
+published schedule where CME's was not found; a date outside it fails the build; a
+version is never edited after data is built with it. It starts with the years that
+are built and grows by new versions.
+
+A row that rests on a vendor names it as its source, and cites CME as well for
+whatever CME did publish (the holiday, its clearing notice, a settlement time).
+Before any bar is built with a version, every row of it and the regular hours must
+agree with CME's own market status messages for those dates (Databento's =status=).
+A difference goes to the owner. The first version, 2023-12-01 to 2024-12-31, rests
+on DTN's schedules: CME's hours for those holidays were not found (#899). The span
+of a version is counted in CME trade dates.
 
 Futures profiles come from a small table of roots (exchange, currency, tick,
 multiplier, expiry months, first contract), not a line for each contract. ES has
@@ -155,7 +168,9 @@ sample, before any other rule is considered.
   the calendar gives. On a holiday with a shortened session (such as Presidents
   Day) CME gives the trades the next business day's trade date, and so does Trader:
   one daily bar then covers Sunday evening to Tuesday's close. How CME treated each
-  holiday is confirmed from its notices when the calendar is built.
+  holiday comes from the sources of section 4. Status messages carry no trade
+  date in Databento's form, so the check of the session boundary (section 9) is
+  what confirms it.
   This is not the FX day, which starts at 17:00: before
   2015-09-21 that would put the last 15 minutes of a session into the next day.
 - Open is the first hour's open, high and low are the extremes, close is the last
@@ -197,7 +212,8 @@ One issue each, in this order:
 1. The calendar and volume unit in the profile, and the wider schema. No existing
    series, file or backtest result changes.
 2. =cme-equity-index-v1= for the first years.
-3. The download (#895), with the ES/MES sample.
+3. The download (#895), with the ES/MES sample and the check of the calendar
+   against CME's status messages (section 4).
 4. Hourly bars for ES and MES.
 5. Daily bars and the check of section 9.
 
