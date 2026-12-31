@@ -1032,9 +1032,9 @@ SH and PSQ (#884) have markets too, with SPY's rules: run them with `--instrumen
 or `--instrument PSQ`, on their own bars. Their 2% entry buffer was measured on SPY
 only and is applied to them **without measurement**. A lower coverage for them, PSQ
 especially, would mean more entries rejected past the price bound, not worse fills.
-They have no reviewed known holes, so a run across a missing session fails. A run's
-`settings.instruments` lists `NVDA`, `PSQ`, `QQQ`, `SH` and `SPY`, whichever it trades. No
-other fund has a market.
+They have no reviewed known holes, so a run across a missing session fails. Every Stooq or
+composite run records all five markets in `settings.instruments` (`NVDA`, `PSQ`, `QQQ`, `SH`
+and `SPY`), even a run that trades `SPY` alone. No other fund has a market.
 
 QQQ (#886) has a market as well: run it with `--instrument QQQ`, on its own bars. Its
 venue is Nasdaq (`XNAS`), it settles in USD with a tick of 0.00000001, trades whole

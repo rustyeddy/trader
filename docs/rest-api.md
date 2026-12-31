@@ -133,8 +133,11 @@ free feed's 15-minute delay, and
 
 `source=composite` serves a fund's or NVDA's daily series composed from the two (ADR-100): Stooq's
 bars before the cutover, 2022-07-05, rebased onto Alpaca's prices, and Alpaca's SIP bars
-from it on. SPY's is verified more strictly than the other funds' and NVDA's, whose later
-differences between the two are recorded and not refused (ADR-100 section 12). Every bar is available as Alpaca's are (`us-equity-overnight-v1`); the
+from it on. A composite is published only if the two series pass the checks of its
+composition rule. SPY's rule is stricter than the one for the other funds and NVDA, under which
+later differences between the two are recorded and not refused (ADR-100 section 12). NVDA's
+overlap and composition check have not yet been run on real data, so whether its composite can
+be published is unknown ([NVDA](stooq-daily.md#nvda-892)). Every bar is available as Alpaca's are (`us-equity-overnight-v1`); the
 adjustment is `total-return`: `observed` for SPY (established by comparing the two over
 their overlap) and QQQ (as its Stooq history's), `unverified` for the other funds and NVDA. `data` adds the composition, the identity of the series beyond its own
 snapshot:

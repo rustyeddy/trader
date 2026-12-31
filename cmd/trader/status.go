@@ -86,7 +86,8 @@ calendar: weekends are not gaps, year-end holidays are known closures and runs o
 the reviewed list of provider holes are known holes. --source stooq reads Stooq's
 daily trade bars of a US fund or NVDA, and --source alpaca Alpaca's daily trade
 bars of one from its consolidated (SIP) feed (ADR-098), and --source composite the series
-composed from the two at a verified cutover (ADR-100); all are judged on the US
+composed from the two at a scheduled cutover, published only if they pass its
+overlap and composition checks (ADR-100); all are judged on the US
 equity session calendar: weekends and exchange holidays are not gaps, and a
 missing session is unexplained. A stooq, alpaca or composite series also reports
 what the data is on its data: line: trade prices, the currency, the adjustment

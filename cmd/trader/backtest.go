@@ -123,9 +123,11 @@ NVDA, so check a run's rejected entries. The other funds can be read but not
 backtested.
 
 --source composite backtests the composed daily series of SPY, QQQ, SH, PSQ or
-NVDA (ADR-100): Stooq's history before the verified cutover, rebased, and Alpaca's SIP
-bars from it on. It trades as --source stooq does, is research-only for the same
-reasons and one
+NVDA (ADR-100): Stooq's history before the scheduled cutover, 2022-07-05, rebased,
+and Alpaca's SIP bars from it on. A composite is published only if the two series
+pass the overlap and composition checks at that cutover (trader data build --help);
+NVDA's have not yet been run on real data. It trades as --source stooq does, is
+research-only for the same reasons and one
 more (composed-sources), and needs --research-only; its data object also names
 the composition (both inputs' snapshots and versions, the cutover and the
 factor). Every bar is available at 04:15 New York the next day, Alpaca's policy:

@@ -463,7 +463,10 @@ const sourceComposite = "composite"
 
 // catalogFor is the catalog of a run on bars from source: stooqCatalog for
 // Stooq, compositeCatalog for the composed series, and defaultCatalog, the FX
-// markets, for any other source.
+// markets, for any other source. The first two hold the same share markets, the
+// US ETFs and the stock NVDA (#892), so NVDA is backtested only on those two
+// sources. NVDA's 2% entry buffer is unmeasured: it was measured on SPY only
+// (etfEntryBufferRate).
 func catalogFor(source string) (*catalog, error) {
 	switch source {
 	case sourceStooq:
