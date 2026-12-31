@@ -756,15 +756,16 @@ func TestNewCatalog_ChecksTheEntryBufferRate(t *testing.T) {
 	}
 }
 
-// A Stooq run's markets: the US ETFs (ADR-095, ADR-099, #884).
+// A Stooq run's markets: the US ETFs (ADR-095, ADR-099, #884, #886).
 func TestStooqCatalog_HoldsTheUSETFs(t *testing.T) {
 	c := must1(stooqCatalog())
 
-	assert.Equal(t, []string{"PSQ", "SH", "SPY"}, c.keys())
+	assert.Equal(t, []string{"PSQ", "QQQ", "SH", "SPY"}, c.keys())
+	venues := map[string]string{"PSQ": "ARCX", "QQQ": "XNAS", "SH": "ARCX", "SPY": "ARCX"}
 	for _, symbol := range c.keys() {
 		m := c.byKey[symbol]
-		assert.Equal(t, instr.ETFID("ARCX", symbol), m.instrument.ID(), symbol)
-		assert.Equal(t, "ARCX", m.listing.Venue(), symbol)
+		assert.Equal(t, instr.ETFID(venues[symbol], symbol), m.instrument.ID(), symbol)
+		assert.Equal(t, venues[symbol], m.listing.Venue(), symbol)
 		assert.Equal(t, symbol, m.listing.Symbol())
 		assert.Equal(t, num.MustParsePrice("0.00000001"), m.tick, "%s: adjusted prices are never rounded", symbol)
 		assert.Equal(t, oneUnit, m.unitStep, "%s: whole shares", symbol)
@@ -794,8 +795,8 @@ func TestCompositeCatalog_HoldsTheStooqMarketWithOneMoreReason(t *testing.T) {
 // A Stooq or composite run trades the US ETFs; any other source the FX markets,
 // as before.
 func TestCatalogFor_ChoosesTheMarketsByTheSource(t *testing.T) {
-	assert.Equal(t, []string{"PSQ", "SH", "SPY"}, must1(catalogFor("stooq")).keys())
-	assert.Equal(t, []string{"PSQ", "SH", "SPY"}, must1(catalogFor("composite")).keys())
+	assert.Equal(t, []string{"PSQ", "QQQ", "SH", "SPY"}, must1(catalogFor("stooq")).keys())
+	assert.Equal(t, []string{"PSQ", "QQQ", "SH", "SPY"}, must1(catalogFor("composite")).keys())
 	for _, source := range []string{"", "oanda", "test"} {
 		assert.Equal(t, testMarkets().keys(), must1(catalogFor(source)).keys(), source)
 	}

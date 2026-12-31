@@ -5,12 +5,14 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -434,6 +436,91 @@ func TestServe_AClientSelectsTheComposedSeriesAndItsSummaryNamesTheDataset(t *te
 	stooqData := summary["data"].([]any)[0].(map[string]any)
 	assert.NotContains(t, stooqData, "composition")
 	assert.NotEqual(t, spy["snapshot_fingerprint"], stooqData["snapshot_fingerprint"])
+	require.NoError(t, stop())
+}
+
+// A client trades QQQ and PSQ long in one Stooq run (#886): each protected, then
+// QQQ stopless with its own size. Each fills at its own prices, and a short of
+// QQQ is refused.
+func TestServe_AClientTradesQQQAndPSQLongInOneRun(t *testing.T) {
+	root := storetest.Root(t)
+	sessions := []string{"20240301", "20240304", "20240305", "20240306", "20240307",
+		"20240308", "20240311", "20240312", "20240313", "20240314"}
+	for symbol, prices := range map[string]string{"QQQ": "400,401,399,400", "PSQ": "10,10.1,9.9,10"} {
+		var rows strings.Builder
+		for _, date := range sessions {
+			fmt.Fprintf(&rows, "%s.US,D,%s,000000,%s,1000,0\n", symbol, date, prices)
+		}
+		putStooqInput(t, rows.String())
+		_, _, err := runData(t, nil, stooqArgs(t, root, "--instrument", symbol, "--input", stooqInput, "--snapshot-as-of", "2026-09-10")...)
+		require.NoError(t, err, symbol)
+	}
+	results := t.TempDir()
+	_, out, stop := startServerOutput(t, nil, "--config", writeConfig(t, ""), "--data-root", root, "--listen", "127.0.0.1:0", "--results-root", results)
+	addr := strategyAddr(t, out)
+
+	price := num.MustParsePrice
+	long := func(symbol, at, stopLoss string) strategy.Order {
+		return strategy.Order{Instrument: symbol, Action: "open", Direction: "long", Price: price(at), StopLoss: price(stopLoss)}
+	}
+	closing := func(symbol string) strategy.Order { return strategy.Order{Instrument: symbol, Action: "close"} }
+	script := map[int][]strategy.Order{
+		1: {long("QQQ", "400", "380"), long("PSQ", "10", "9")},
+		3: {closing("QQQ"), closing("PSQ")},
+		5: {{Instrument: "QQQ", Action: "open", Direction: "long", Price: price("400"), Units: num.MustParseQuantity("10")}},
+		7: {closing("QQQ")},
+		8: {{Instrument: "QQQ", Action: "open", Direction: "short", Price: price("400"), StopLoss: price("420")}},
+	}
+	var groups int
+	var events []strategy.Event
+	res, err := strategy.Run(context.Background(), addr, strategy.RunRequest{Source: "stooq", ResearchOnly: true,
+		Instruments: []string{"QQQ", "PSQ"}, Interval: "d1", From: utc(2024, 3, 1, 0), To: utc(2024, 3, 15, 0)},
+		func(_ []marketdata.Bar, got []strategy.Event) ([]strategy.Order, error) {
+			groups++
+			events = append(events, got...)
+			return script[groups], nil
+		})
+
+	require.NoError(t, err)
+	require.Equal(t, strategy.StatusCompleted, res.Status, res.Error)
+	assert.Equal(t, len(sessions), groups)
+
+	fills := map[string][]strategy.Event{}
+	var refused []strategy.Event
+	for _, e := range events {
+		switch e.Kind {
+		case strategy.Filled:
+			assert.NotEqual(t, "short", e.Direction, "no share is sold short")
+			fills[e.Instrument+" "+e.Action] = append(fills[e.Instrument+" "+e.Action], e)
+		case strategy.Rejected:
+			refused = append(refused, e)
+		}
+	}
+	require.Len(t, fills["QQQ open"], 2)
+	require.Len(t, fills["QQQ close"], 2)
+	require.Len(t, fills["PSQ open"], 1)
+	require.Len(t, fills["PSQ close"], 1)
+	for key, filled := range fills {
+		at := price("400")
+		if strings.HasPrefix(key, "PSQ") {
+			at = price("10")
+		}
+		for _, e := range filled {
+			assert.Equal(t, at, e.Price, key)
+		}
+	}
+	assert.Equal(t, num.MustParseQuantity("10"), fills["QQQ open"][1].Units, "the stopless open is not resized")
+	require.Len(t, refused, 1)
+	assert.Equal(t, "short sale of a share: QQQ", refused[0].Reason)
+
+	rec, _ := runRecord(t, results, res.RunID)
+	assert.Equal(t, "stooq", rec["source"])
+	assert.Equal(t, map[string]any{"class": "research-only", "reasons": []any{"adjusted-prices", "no-bid-or-ask", "costs-none"}}, rec["evidence"])
+	var traded []any
+	for _, d := range rec["data"].([]any) {
+		traded = append(traded, d.(map[string]any)["instrument"])
+	}
+	assert.ElementsMatch(t, []any{"QQQ", "PSQ"}, traded)
 	require.NoError(t, stop())
 }
 

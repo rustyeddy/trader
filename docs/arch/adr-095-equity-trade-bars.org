@@ -404,6 +404,10 @@ prices are their own, never derived from SPY or QQQ. Known limits:
   do in Stooq's history, a strict load across it fails until the hole is
   reviewed and listed.
 
+*** Amendment: a QQQ backtest market (2026-12-30, #886)
+
+QQQ now has a backtest market (ADR-099, amendment of #886).
+
 ** 5. First-test execution and scope
 
 Dividend-adjusted prices are accepted for a first backtest *to verify the pipeline

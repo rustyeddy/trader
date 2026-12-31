@@ -951,7 +951,7 @@ func TestRunSeriesWith_SPYTradeBarsScenario(t *testing.T) {
 	assert.Equal(t, num.MustParseMoney("192", usdCurrency), s.MaxDrawdown.Amount)
 	assert.Equal(t, num.MustParseRate("1.9047619"), s.MaxDrawdown.Pct)
 	assert.Equal(t, num.MustParseRate("-1.12"), s.NetReturnPct)
-	require.Len(t, s.Settings.Instruments, 3)
+	require.Len(t, s.Settings.Instruments, 4)
 	i := slices.IndexFunc(s.Settings.Instruments, func(l InstrumentLimits) bool { return l.Instrument == "SPY" })
 	require.GreaterOrEqual(t, i, 0)
 	spy := s.Settings.Instruments[i]

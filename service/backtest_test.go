@@ -1092,10 +1092,10 @@ func etfMarch(t *testing.T, symbol, skip string) string {
 	return built.Fingerprint
 }
 
-// The inverse ETFs (#884) are backtested on their own bars: a long opens and
-// closes, and a short is refused.
-func TestRunBacktest_AnInverseETFOpensAndClosesALong(t *testing.T) {
-	for _, symbol := range []string{"SH", "PSQ"} {
+// The inverse ETFs (#884) and QQQ (#886) are backtested on their own bars: a
+// long opens and closes, and a short is refused.
+func TestRunBacktest_AnETFOpensAndClosesALongOnItsOwnBars(t *testing.T) {
+	for _, symbol := range []string{"SH", "PSQ", "QQQ"} {
 		t.Run(symbol, func(t *testing.T) {
 			storetest.Root(t)
 			fingerprint := etfMarch(t, symbol, "")
@@ -1113,7 +1113,11 @@ func TestRunBacktest_AnInverseETFOpensAndClosesALong(t *testing.T) {
 			used := data[0].(map[string]any)
 			assert.Equal(t, symbol, used["instrument"])
 			assert.Equal(t, fingerprint, used["snapshot_fingerprint"])
-			assert.Equal(t, "unverified", used["adjustment_evidence"])
+			evidence := "unverified"
+			if symbol == "QQQ" {
+				evidence = "observed"
+			}
+			assert.Equal(t, evidence, used["adjustment_evidence"])
 
 			// A fill line names its instrument, action and direction; a close has
 			// no direction of its own, so it is tied to its open by open_order.
@@ -1219,7 +1223,7 @@ func TestRunBacktest_AStooqSPYRunIsResearchOnlyAndRecordsItsData(t *testing.T) {
 		"calendar": "us-equity-calendar-v3", "snapshot_fingerprint": fingerprint, "snapshot_as_of": "2026-09-10",
 		"bars": float64(20), "first_bar": "2024-03-01T14:30:00Z", "last_bar": "2024-03-28T13:30:00Z", "warmup_bars": float64(0)}}, run.rec["data"])
 	instruments := run.rec["settings"].(map[string]any)["instruments"].([]any)
-	require.Len(t, instruments, 3)
+	require.Len(t, instruments, 4)
 	assert.True(t, slices.ContainsFunc(instruments, func(i any) bool { return i.(map[string]any)["instrument"] == "SPY" }),
 		"SPY's settings are recorded")
 
