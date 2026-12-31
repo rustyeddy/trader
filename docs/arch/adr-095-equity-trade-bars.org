@@ -15,7 +15,9 @@ deferred a persisted trade series to "a separate ADR and schema decision") and
 ADR-088 (which values currency pairs only). ADR-073's finding that Stooq daily
 history is dividend-adjusted is carried over. ADR-047 to ADR-049 describe archived
 code and are inputs, not constraints. (ADR-094 was withdrawn; its number is not
-reused.)
+reused.) ADR-103 (Accepted, not implemented yet) amends it: =canonical-trade-v1=
+may also hold CME futures bars, =h1= as well as =d1=, under their own calendar and
+volume unit. The rules for US equities are unchanged.
 
 * Context
 
