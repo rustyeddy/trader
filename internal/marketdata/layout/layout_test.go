@@ -192,6 +192,21 @@ func TestSnapshot_PathsAndRefusals(t *testing.T) {
 	}
 }
 
+func TestResponse_PathsAndRefusals(t *testing.T) {
+	hash := strings.Repeat("0a", 32)
+
+	data, record, err := layout.Response("databento", "ESH2024", hash)
+
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join("databento", "responses", "ESH2024", hash+".csv"), data)
+	assert.Equal(t, filepath.Join("databento", "responses", "ESH2024", hash+".json"), record)
+	for _, bad := range [][3]string{{"", "ESH2024", hash}, {"databento", "..", hash}, {"databento", "a/b", hash},
+		{"databento", "ESH2024", "abc"}, {"databento", "ESH2024", strings.Repeat("0A", 32)}} {
+		_, _, err := layout.Response(bad[0], bad[1], bad[2])
+		assert.ErrorIs(t, err, layout.ErrInvalidComponent, "%q", bad)
+	}
+}
+
 func TestVariantPath_SitsBesideThePartitionAndIsNotOne(t *testing.T) {
 	p := layout.Partition{Source: "alpaca", Stage: layout.Raw, Instrument: "SPY", Year: 2024, Month: time.March, Interval: "d1"}
 

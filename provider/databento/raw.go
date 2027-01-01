@@ -1,0 +1,393 @@
+package databento
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/rustyeddy/trader/internal/marketdata/layout"
+	"github.com/rustyeddy/trader/internal/store"
+	"github.com/rustyeddy/trader/marketdata"
+)
+
+// interval is the raw files': the partitions the hourly bars are kept in.
+const interval = "h1"
+
+var (
+	// ErrCorrupt reports a stored response or record that is not what was saved.
+	ErrCorrupt = errors.New("databento: corrupt stored response")
+	// ErrRawConflict reports raw bar months on disk that a download does not have:
+	// they would stay behind from another download.
+	ErrRawConflict = errors.New("databento: the download does not cover the raw months on disk")
+)
+
+// Record describes one billed response kept as received. It holds no key.
+type Record struct {
+	Dataset   string    `json:"dataset"`
+	Schema    string    `json:"databento_schema"`
+	Symbol    string    `json:"symbol"`
+	RawSymbol string    `json:"raw_symbol"`
+	StypeIn   string    `json:"stype_in"`
+	Start     time.Time `json:"start"`
+	End       time.Time `json:"end"`
+	// Quote is the quoted cost in US dollars, as Databento wrote it.
+	Quote    string   `json:"quote_usd"`
+	Status   int      `json:"http_status"`
+	Warnings []string `json:"warnings"`
+	// SHA256 is the response's, which names its file.
+	SHA256    string    `json:"response_sha256"`
+	Retrieved time.Time `json:"retrieved"`
+}
+
+func checksum(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// SaveResponse keeps one billed response exactly as received, and a record beside
+// it. Call it before parsing. A cancelled ctx does not stop it: once Fetch has
+// returned, the data is paid for.
+func SaveResponse(ctx context.Context, req Request, quote string, retrieved time.Time, resp Response) (Record, error) {
+	ctx = context.WithoutCancel(ctx)
+	r := Record{
+		Dataset: Dataset, Schema: req.Schema, Symbol: req.Contract.Symbol(), RawSymbol: RawSymbol(req.Contract), StypeIn: stypeIn,
+		Start: req.Start.UTC(), End: req.End.UTC(), Quote: quote, Status: resp.Status, Warnings: resp.Warnings,
+		SHA256: checksum(resp.Body), Retrieved: retrieved.UTC(),
+	}
+	path, _, err := layout.Response(Source, r.Symbol, r.SHA256)
+	if err != nil {
+		return Record{}, fmt.Errorf("databento: %w", err)
+	}
+	if err := keep(ctx, path, resp.Body); err != nil {
+		return Record{}, fmt.Errorf("databento: save the response: %w", err)
+	}
+	encoded, err := json.Marshal(r)
+	if err != nil {
+		return Record{}, fmt.Errorf("databento: %w", err)
+	}
+	encoded = append(encoded, '\n')
+	// The record is named by its own bytes: two empty responses share a data file
+	// and not a record.
+	_, path, err = layout.Response(Source, r.Symbol, checksum(encoded))
+	if err != nil {
+		return Record{}, fmt.Errorf("databento: %w", err)
+	}
+	if err := keep(ctx, path, encoded); err != nil {
+		return Record{}, fmt.Errorf("databento: save the record: %w", err)
+	}
+	return r, nil
+}
+
+// keep writes a file that is never replaced. One already there with the same
+// bytes is fine.
+func keep(ctx context.Context, path string, data []byte) error {
+	err := store.Create(ctx, path, data)
+	if !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	old, rerr := store.Read(path)
+	if rerr != nil {
+		return rerr
+	}
+	if !bytes.Equal(old, data) {
+		return fmt.Errorf("%w: %s holds other bytes", ErrCorrupt, path)
+	}
+	return nil
+}
+
+// Stored is a saved response: its record and its bytes.
+type Stored struct {
+	Record Record
+	Body   []byte
+}
+
+// records reads every record of a contract's schema, latest retrieved first.
+func records(c marketdata.FuturesContract, schema string) ([]Record, error) {
+	symbol := c.Symbol()
+	// The record path of any hash names the directory.
+	_, probe, err := layout.Response(Source, symbol, strings.Repeat("0", sha256.Size*2))
+	if err != nil {
+		return nil, fmt.Errorf("databento: %w", err)
+	}
+	files, err := store.List(filepath.Dir(probe))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("databento: %w", err)
+	}
+	var out []Record
+	for _, f := range files {
+		if store.IsTemp(f) || filepath.Ext(f) != ".json" {
+			continue
+		}
+		encoded, err := store.Read(f)
+		if err != nil {
+			return nil, fmt.Errorf("databento: %w", err)
+		}
+		if _, want, err := layout.Response(Source, symbol, checksum(encoded)); err != nil || want != f {
+			return nil, fmt.Errorf("%w: record %s does not match its name", ErrCorrupt, f)
+		}
+		var r Record
+		if err := json.Unmarshal(encoded, &r); err != nil {
+			return nil, fmt.Errorf("%w: record %s: %v", ErrCorrupt, f, err)
+		}
+		if r.Dataset != Dataset || r.Symbol != symbol || r.RawSymbol != RawSymbol(c) || !r.End.After(r.Start) {
+			return nil, fmt.Errorf("%w: record %s is not of %s", ErrCorrupt, f, symbol)
+		}
+		if r.Schema == schema {
+			out = append(out, r)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b Record) int { return b.Retrieved.Compare(a.Retrieved) })
+	return out, nil
+}
+
+// body reads a record's response and checks it. A missing file is held false.
+func body(r Record) (data []byte, held bool, err error) {
+	path, _, err := layout.Response(Source, r.Symbol, r.SHA256)
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: %v", ErrCorrupt, err)
+	}
+	data, err = store.Read(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("databento: %w", err)
+	}
+	if checksum(data) != r.SHA256 {
+		return nil, false, fmt.Errorf("%w: %s does not match its checksum", ErrCorrupt, path)
+	}
+	return data, true, nil
+}
+
+// FindResponse returns the latest retrieved stored response of c's schema that
+// covers [start, end), and false when none is held. A corrupt record or response
+// is an error.
+func FindResponse(c marketdata.FuturesContract, schema string, start, end time.Time) (Stored, bool, error) {
+	all, err := records(c, schema)
+	if err != nil {
+		return Stored{}, false, err
+	}
+	for _, r := range all {
+		if r.Start.After(start) || r.End.Before(end) {
+			continue
+		}
+		data, held, err := body(r)
+		if err != nil {
+			return Stored{}, false, err
+		}
+		if held {
+			return Stored{Record: r, Body: data}, true, nil
+		}
+	}
+	return Stored{}, false, nil
+}
+
+// FindOverlap returns the record of a stored response of c's schema that shares
+// any time with [start, end), and false when there is none.
+func FindOverlap(c marketdata.FuturesContract, schema string, start, end time.Time) (Record, bool, error) {
+	all, err := records(c, schema)
+	if err != nil {
+		return Record{}, false, err
+	}
+	for _, r := range all {
+		if !r.Start.Before(end) || !start.Before(r.End) {
+			continue
+		}
+		_, held, err := body(r)
+		if err != nil {
+			return Record{}, false, err
+		}
+		if held {
+			return r, true, nil
+		}
+	}
+	return Record{}, false, nil
+}
+
+// RawAction is what WriteRaw did to one file.
+type RawAction string
+
+// The actions.
+const (
+	// RawAdded: there was no file.
+	RawAdded RawAction = "added"
+	// RawChanged: the file differed; what it held is archived as a snapshot.
+	RawChanged RawAction = "changed"
+	// RawSame: the file already held these bytes and was left alone.
+	RawSame RawAction = "same"
+)
+
+// RawFile is what WriteRaw did for one file.
+type RawFile struct {
+	// Path is relative to the data root.
+	Path   string
+	Rows   int
+	Action RawAction
+}
+
+// rawFile is one file a download is to leave behind.
+type rawFile struct {
+	path      string
+	data, old []byte
+	rows      int
+	onDisk    bool
+	year      int
+	month     time.Month
+	lines     []string
+}
+
+// WriteRaw writes the raw files of one stored response: a month of bars per file,
+// or one file of definitions or status messages in the contract month. The rows
+// are Databento's, unchanged. The response is parsed and checked first, so one
+// that cannot be used writes nothing. Bytes that are replaced are first archived
+// as a snapshot (all bar months joined, or the one file), and if that fails
+// nothing is replaced. A bar month on disk that the response lacks is refused
+// (ErrRawConflict).
+func WriteRaw(ctx context.Context, r Record, response []byte) ([]RawFile, error) {
+	c, err := marketdata.ParseFuturesContract(r.Symbol)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrCorrupt, err)
+	}
+	parsed, err := parse(c, r.Schema, r.Start, r.End, response)
+	if err != nil {
+		return nil, err
+	}
+
+	var files []*rawFile
+	partition := layout.Partition{Source: Source, Stage: layout.Raw, Instrument: r.Symbol, Year: c.Year, Month: c.Month, Interval: interval}
+	if r.Schema == SchemaBars {
+		for _, row := range parsed.rows {
+			year, month := row.time.Year(), row.time.Month()
+			if n := len(files); n == 0 || files[n-1].year != year || files[n-1].month != month {
+				partition.Year, partition.Month = year, month
+				path, err := partition.Path()
+				if err != nil {
+					return nil, fmt.Errorf("databento: %w", err)
+				}
+				files = append(files, &rawFile{path: path, year: year, month: month})
+			}
+			files[len(files)-1].lines = append(files[len(files)-1].lines, row.text)
+		}
+	} else {
+		variant := SchemaDefinition
+		if r.Schema == SchemaStatus {
+			variant = fmt.Sprintf("%s-%s-%s", SchemaStatus, r.Start.Format("20060102"), r.End.Format("20060102"))
+		}
+		path, err := partition.VariantPath(variant)
+		if err != nil {
+			return nil, fmt.Errorf("databento: %w", err)
+		}
+		f := &rawFile{path: path, year: c.Year, month: c.Month}
+		for _, row := range parsed.rows {
+			f.lines = append(f.lines, row.text)
+		}
+		files = []*rawFile{f}
+	}
+
+	for _, f := range files {
+		var b strings.Builder
+		fmt.Fprintf(&b, "# schema=%s source=%s dataset=%s databento_schema=%s symbol=%s raw_symbol=%s month=%04d-%02d retrieved=%s\n",
+			Schema, Source, r.Dataset, r.Schema, r.Symbol, r.RawSymbol, f.year, int(f.month), r.Retrieved.UTC().Format(time.RFC3339))
+		b.WriteString(parsed.columns + "\n")
+		for _, line := range f.lines {
+			b.WriteString(line + "\n")
+		}
+		f.data, f.rows = []byte(b.String()), len(f.lines)
+		old, err := store.Read(f.path)
+		switch {
+		case err == nil:
+			f.old, f.onDisk = old, true
+		case !errors.Is(err, fs.ErrNotExist):
+			return nil, fmt.Errorf("databento: %w", err)
+		}
+	}
+	replaces := slices.ContainsFunc(files, func(f *rawFile) bool { return f.onDisk && !bytes.Equal(f.old, f.data) })
+
+	var old []byte
+	if r.Schema == SchemaBars {
+		onDisk, err := barMonths(r.Symbol)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range onDisk {
+			if !slices.ContainsFunc(files, func(f *rawFile) bool { return f.path == p }) {
+				return nil, fmt.Errorf("%w: %s", ErrRawConflict, p)
+			}
+		}
+		for _, p := range onDisk {
+			month, err := store.Read(p)
+			if err != nil {
+				return nil, fmt.Errorf("databento: %w", err)
+			}
+			old = append(old, month...)
+		}
+	} else {
+		old = files[0].old
+	}
+	if replaces {
+		path, _, err := layout.Snapshot(Source, r.Symbol, checksum(old))
+		if err != nil {
+			return nil, fmt.Errorf("databento: %w", err)
+		}
+		if err := keep(ctx, path, old); err != nil {
+			return nil, fmt.Errorf("databento: archive the raw files being replaced: %w", err)
+		}
+	}
+
+	out := make([]RawFile, 0, len(files))
+	for _, f := range files {
+		action := RawAdded
+		switch {
+		case f.onDisk && bytes.Equal(f.old, f.data):
+			action = RawSame
+		case f.onDisk:
+			action = RawChanged
+		}
+		if action != RawSame {
+			if err := store.Write(ctx, f.path, f.data); err != nil {
+				return out, fmt.Errorf("databento: %w", err)
+			}
+		}
+		out = append(out, RawFile{Path: f.path, Rows: f.rows, Action: action})
+	}
+	return out, nil
+}
+
+// barMonths lists a contract's raw bar months on disk, in month order. The
+// definition and status files beside them are not partitions.
+func barMonths(symbol string) ([]string, error) {
+	dir, err := layout.StageDir(Source, layout.Raw)
+	if err != nil {
+		return nil, fmt.Errorf("databento: %w", err)
+	}
+	files, err := store.List(filepath.Join(dir, symbol))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("databento: %w", err)
+	}
+	var out []string
+	for _, f := range files {
+		if store.IsTemp(f) {
+			continue
+		}
+		if p, err := layout.Parse(f); err == nil && p.Interval == interval {
+			out = append(out, f)
+		}
+	}
+	slices.Sort(out) // YYYY/MM sorts in time order
+	return out, nil
+}

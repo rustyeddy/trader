@@ -92,17 +92,20 @@ func TestDataDownloadStooq_Refusals(t *testing.T) {
 	body := ""
 	srv, hits := fakeStooqHost(t, "text/csv", &body)
 	unsupported := `EFA, GLD, IWM, NVDA, PSQ, QQQ, SH, SHY, SPY, TLT, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY d1, not "DIA"`
-	for want, args := range map[string][]string{
-		"--from and --to do not apply":             stooqDownloadArgs(t, root, srv.URL, "--from", "2024-01-01"),
-		"has only the d1 interval":                 stooqDownloadArgs(t, root, srv.URL, "--interval", "h1"),
-		unsupported:                                stooqDownloadArgs(t, root, srv.URL, "--instrument", "DIA"),
-		"not an absolute http":                     stooqDownloadArgs(t, root, "stooq.com"),
-		"is not oanda, stooq, alpaca or composite": {"data", "download", "--source", "bogus"},
+	for _, tc := range []struct {
+		want string
+		args []string
+	}{
+		{"--from and --to do not apply", stooqDownloadArgs(t, root, srv.URL, "--from", "2024-01-01")},
+		{"has only the d1 interval", stooqDownloadArgs(t, root, srv.URL, "--interval", "h1")},
+		{unsupported, stooqDownloadArgs(t, root, srv.URL, "--instrument", "DIA")},
+		{"not an absolute http", stooqDownloadArgs(t, root, "stooq.com")},
+		{"is not oanda, stooq, alpaca, databento or composite", []string{"data", "download", "--source", "bogus"}},
 	} {
-		t.Run(want, func(t *testing.T) {
-			_, _, err := runData(t, nil, args...)
+		t.Run(tc.want, func(t *testing.T) {
+			_, _, err := runData(t, nil, tc.args...)
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), want)
+			assert.Contains(t, err.Error(), tc.want)
 		})
 	}
 	assert.Zero(t, hits.Load(), "no refusal made a request")

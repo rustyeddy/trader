@@ -1,0 +1,103 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/rustyeddy/trader/internal/logging"
+	"github.com/rustyeddy/trader/internal/store"
+	"github.com/rustyeddy/trader/service"
+)
+
+// databentoOnlyFlags are the download flags only --source databento takes.
+var databentoOnlyFlags = []string{"quote-only", "max-cost", "force"}
+
+// runDownloadDatabento resolves the options of `trader data download --source
+// databento` and hands the request to the application service. Transport only.
+// The data root comes from the flag, the environment or the config file; the
+// file's instruments, interval and base URL describe the OANDA data and are not
+// used.
+func (a *app) runDownloadDatabento(cmd *cobra.Command, f downloadFlags) error {
+	fl := cmd.Flags()
+	if fl.Changed("interval") {
+		return errors.New("--interval does not apply to --source databento: the bars are hourly")
+	}
+	if len(f.instruments) != 1 {
+		return errors.New("--source databento needs exactly one --instrument, a futures contract such as ESH2024")
+	}
+	req := service.DatabentoRequest{
+		Instrument: strings.ToUpper(strings.TrimSpace(f.instruments[0])),
+		MaxCost:    strings.TrimSpace(f.maxCost), QuoteOnly: f.quoteOnly, Force: f.force,
+	}
+	if fl.Changed("from") || fl.Changed("to") {
+		if !fl.Changed("from") || !fl.Changed("to") {
+			return errors.New("--from and --to must be given together: they select a status download")
+		}
+		var err error
+		if req.StatusFrom, err = time.Parse(time.DateOnly, strings.TrimSpace(f.from)); err != nil {
+			return fmt.Errorf("--from: %q is not YYYY-MM-DD", f.from)
+		}
+		if req.StatusTo, err = time.Parse(time.DateOnly, strings.TrimSpace(f.to)); err != nil {
+			return fmt.Errorf("--to: %q is not YYYY-MM-DD", f.to)
+		}
+	}
+	cfg, err := loadConfig(f.config, fl.Changed("config"))
+	if err != nil {
+		return err
+	}
+	if err := useRoot(resolveRoot(f.dataRoot, a.getenv(envDataRoot), cfg.Marketdata.Root)); err != nil {
+		return err
+	}
+	if a.getenv(envDatabentoAPIKey) == "" {
+		return errors.New(envDatabentoAPIKey + " is not set (the key is read only from the environment)")
+	}
+
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
+	defer stop()
+
+	out := cmd.OutOrStdout()
+	var writeErr error // the first failure to write the summary
+	say := func(format string, args ...any) {
+		if _, werr := fmt.Fprintf(out, format, args...); werr != nil && writeErr == nil {
+			writeErr = fmt.Errorf("write summary: %w", werr)
+		}
+	}
+	req.Now = a.now()
+	err = service.DownloadDatabento(ctx, logging.WithComponent(slog.Default(), logging.ComponentMarketData),
+		service.DatabentoConfig{BaseURL: strings.TrimSpace(f.baseURL), Credential: databentoKeyFromEnv{getenv: a.getenv}},
+		req, func(e service.DatabentoEvent) {
+			item := fmt.Sprintf("databento %s %s %s to %s", req.Instrument, e.Schema, e.Start.Format(time.RFC3339), e.End.Format(time.RFC3339))
+			switch e.Kind {
+			case service.DatabentoQuote:
+				say("%s: quote USD %s\n", item, e.Cost)
+			case service.DatabentoHeld:
+				say("%s: held, no cost (response sha256 %s)\n", item, e.SHA256)
+			case service.DatabentoTotal:
+				say("databento %s: total to buy USD %s\n", req.Instrument, e.Cost)
+			case service.DatabentoResponse:
+				say("%s: response sha256 %s\n", item, e.SHA256)
+			case service.DatabentoWarning:
+				say("%s: warning: %s\n", item, e.Warning)
+			case service.DatabentoFile:
+				say("%s: %s, rows %d\n", filepath.Join(store.Root(), e.Path), e.Action, e.Rows)
+			}
+		})
+	return errors.Join(err, writeErr)
+}
+
+// databentoKeyFromEnv asks the environment for the key on every request, so the
+// client never holds it.
+type databentoKeyFromEnv struct{ getenv func(string) string }
+
+func (k databentoKeyFromEnv) Key(context.Context) (string, error) {
+	return k.getenv(envDatabentoAPIKey), nil
+}

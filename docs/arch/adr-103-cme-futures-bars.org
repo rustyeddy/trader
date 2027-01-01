@@ -16,6 +16,10 @@ Changed 2026-12-31 (owner approval, #899): sections 4 and 8 let a calendar row c
 a vendor's published schedule where CME's own could not be found, provided the row
 is checked against CME's status messages before any bar is built with it.
 
+Changed 2027-01-01 (owner approval, #895): a contract's download starts with the
+18:00 New York opening of its first trade date (section 1), and each billed
+response is also kept exactly as received (section 2).
+
 It amends ADR-095 (trade bars are US equity daily bars only) and
 ADR-090 section 7 (which calendar judges a series). It changes no existing file.
 
@@ -62,9 +66,12 @@ Prices are as traded (=adjustment=unadjusted=, =documented=). A build never join
 two contracts. An expired contract does not change, so "a series is one snapshot"
 (ADR-095) holds. A live contract is downloaded again whole.
 
-*What is downloaded for a contract* runs from the first day of the month of the
-previous quarterly expiry to its last trade: =ESH2024= from 2023-12-01 to
-2024-03-15. That covers the time it is the most traded contract, with an overlap at
+*What is downloaded for a contract* runs from the first trade date of the month of
+the previous quarterly expiry to its last trade: =ESH2024= from 2023-12-01 to
+2024-03-15. A trade date opens at 18:00 New York the evening before, so the range
+starts there (=ESH2024= on 2023-11-30, asked for from 22:00 UTC) and not at
+midnight UTC, which would leave the first trade date without its first hour. That
+covers the time it is the most traded contract, with an overlap at
 each end for a later roll rule. Successive contracts together cover the whole
 history. This limits what is bought, not how long it is kept (section 2).
 
@@ -73,12 +80,17 @@ history. This limits what is bought, not how long it is kept (section 2).
 Everything of the source is under =databento/=, in the layout every source has:
 
 #+begin_example
+databento/responses/ESH2024/<sha256>.csv, .json                each billed response as received
 databento/raw/ESH2024/2024/03/ESH2024-2024-03-h1.csv           as downloaded
 databento/snapshots/ESH2024/<sha256>.raw, .json                the build's exact input
 databento/versions/ESH2024/h1/current.json                     the published version
 databento/versions/ESH2024/h1/<id>/2024/03/ESH2024-2024-03-h1.csv   canonical bars
 databento/versions/ESH2024/d1/...                              daily bars, derived
 #+end_example
+
+=responses/= holds what was paid for before anything reads it: a run that is
+interrupted, or meets a response it cannot read, loses nothing and buys nothing
+twice. The raw files are written from it.
 
 Canonical trade series are published under =versions/= (ADR-098), not
 =canonical/=, which only series without versions use. Raw files are never changed
