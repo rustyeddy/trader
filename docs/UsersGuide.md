@@ -151,6 +151,58 @@ series' freshness:
 composite SPY d1: current, last bar 2026-12-04, latest expected 2026-12-04
 ```
 
+#### CME futures from Databento
+
+`--source databento` buys one futures contract's data from Databento (`GLBX.MDP3`,
+[ADR-103](arch/adr-103-cme-futures-bars.org)): ES and MES, named by root, month code
+(`H`, `M`, `U`, `Z`) and four-digit year, such as `ESH2024`. The key comes only from
+`TRADER_DATABENTO_API_KEY`; there is no flag and no config key.
+
+```sh
+trader data download --data-root /srv/data --source databento --instrument ESH2024 --quote-only
+trader data download --data-root /srv/data --source databento --instrument ESH2024 --max-cost 2.50
+# market status messages of some days (--to is not included)
+trader data download --data-root /srv/data --source databento --instrument ESH2024 \
+    --from 2024-01-01 --to 2024-02-01 --max-cost 1
+```
+
+Without `--from` and `--to` it downloads the contract's definition and its hourly
+bars, from the 18:00 New York opening of the first trade date of the month of the
+previous quarterly expiry to the contract's last trade date; a live contract up to
+the start of the current UTC day. With both (`YYYY-MM-DD`) it downloads only the
+status messages of that range, which must lie inside the contract's own (for
+`ESH2024`, 2023-11-30 to 2024-03-16). `--interval` does not apply.
+
+Databento charges for every request, so:
+
+- The price is asked for first and printed. `--quote-only` stops there and writes
+  nothing.
+- `--max-cost <USD>` is the most to spend. There is no default: without it, or with
+  a total above it, nothing is bought.
+- What a stored response already covers is not bought again; its raw files are
+  rewritten from it, free. A live contract that has grown is downloaded again
+  whole. A status range that only partly overlaps a stored one is refused.
+- `--force` buys again even if stored.
+- A request is never retried. A response received whole is saved first, and a later
+  run that it covers uses it, free. One cut off while it arrives is not saved, and
+  Databento may bill the part it sent.
+
+The definition must agree with Trader's tick size, multiplier, currency and expiry,
+or the download stops before the bars are bought. Databento's warnings (degraded or
+missing days) are printed and recorded.
+
+Under the data root:
+
+```
+databento/responses/<contract>/<sha256>.csv, .json   each billed response as received, and its record
+databento/raw/<contract>/<YYYY>/<MM>/...-h1.csv      the bars by UTC month, rows unchanged
+databento/raw/<contract>/<YYYY>/<MM>/...-h1-definition.csv, ...-h1-status-<from>-<to>.csv
+databento/snapshots/<contract>/<sha256>.raw          raw bytes that a later download replaced
+```
+
+`databento/responses/` and `databento/snapshots/` are paid data: **back them up**,
+with the raw files.
+
 ### trader data build
 
 ```sh

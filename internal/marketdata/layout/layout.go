@@ -153,6 +153,22 @@ func Snapshot(source, instrument, hash string) (raw, record string, err error) {
 	return base + ".raw", base + ".json", nil
 }
 
+// responsesDir is the directory of a source that bills each request and so keeps
+// every response exactly as received (ADR-103). It is not a Stage.
+const responsesDir = "responses"
+
+// Response returns the paths, relative to the data root, of one response kept as
+// received and of the record beside it: <source>/responses/<instrument>/<hash>.csv
+// and .json. hash is 64 lower-case hex digits: the SHA-256 of the file it names,
+// which differs for the response and its record.
+func Response(source, instrument, hash string) (data, record string, err error) {
+	if _, _, err := Snapshot(source, instrument, hash); err != nil { // the same validation
+		return "", "", err
+	}
+	base := filepath.Join(source, responsesDir, instrument, hash)
+	return base + ".csv", base + ".json", nil
+}
+
 // StageDir returns the directory that holds every instrument of one source and
 // stage, relative to the data root: <source>/<stage>.
 func StageDir(source string, stage Stage) (string, error) {

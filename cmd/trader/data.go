@@ -29,6 +29,10 @@ const (
 	envAlpacaKeyID     = "TRADER_ALPACA_KEY_ID"
 	envAlpacaSecretKey = "TRADER_ALPACA_SECRET_KEY"
 
+	// envDatabentoAPIKey is the only place Databento's key comes from (ADR-078),
+	// for `data download --source databento`.
+	envDatabentoAPIKey = "TRADER_DATABENTO_API_KEY"
+
 	// envResultsRoot is where a run's results (its RunID directory) go.
 	envResultsRoot = "TRADER_RESULTS_ROOT"
 
@@ -76,13 +80,18 @@ type downloadFlags struct {
 	from, to    string
 	baseURL     string
 	source      string
+
+	// --source databento only.
+	quoteOnly bool
+	maxCost   string
+	force     bool
 }
 
 func newDownloadCmd(a *app) *cobra.Command {
 	var f downloadFlags
 	cmd := &cobra.Command{
 		Use:   "download",
-		Short: "Download OANDA candles, Stooq daily equity history or Alpaca SIP daily bars, or refresh the composed SPY series",
+		Short: "Download OANDA candles, Stooq daily equity history, Alpaca SIP daily bars or Databento CME futures, or refresh the composed SPY series",
 		Long: `Download OANDA bid/ask candles for a UTC range into the raw store, one month
 partition file at a time:
 
@@ -143,9 +152,31 @@ Stooq's archived history is reused as published; it is not downloaded. The
 command stops at the first step that fails, and each step publishes a complete
 new version or nothing, so the previous composed series stays readable. It ends
 with the series' freshness: its last bar against the latest bar expected under
-Alpaca's availability. The keys are read as for --source alpaca.`,
+Alpaca's availability. The keys are read as for --source alpaca.
+
+With --source databento it buys one CME futures contract's data from Databento
+(GLBX.MDP3, ADR-103): its definition and hourly bars, or, with --from and --to
+(YYYY-MM-DD, --to exclusive), its market status messages of those days. Databento
+charges for each request, so the price is asked for first: --quote-only stops
+there, and nothing is bought above --max-cost, which has no default.
+
+  trader data download --source databento --instrument ESH2024 --quote-only
+  trader data download --source databento --instrument ESH2024 --max-cost 2.50
+
+Each billed response is kept as received under databento/responses/, and the raw
+files under databento/raw/ are written from it. What a stored response covers is
+not bought again unless --force is given. The definition must agree with
+Trader's tick size, multiplier, currency and expiry. The key is read only from
+` + envDatabentoAPIKey + `. --interval does not apply.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if f.source != "databento" {
+				for _, name := range databentoOnlyFlags {
+					if cmd.Flags().Changed(name) {
+						return fmt.Errorf("--%s applies only to --source databento", name)
+					}
+				}
+			}
 			switch f.source {
 			case "oanda":
 				return a.runDownload(cmd, f)
@@ -155,8 +186,10 @@ Alpaca's availability. The keys are read as for --source alpaca.`,
 				return a.runDownloadAlpaca(cmd, f)
 			case "composite":
 				return a.runDownloadComposite(cmd, f)
+			case "databento":
+				return a.runDownloadDatabento(cmd, f)
 			default:
-				return fmt.Errorf("--source %q is not oanda, stooq, alpaca or composite", f.source)
+				return fmt.Errorf("--source %q is not oanda, stooq, alpaca, databento or composite", f.source)
 			}
 		},
 	}
@@ -164,11 +197,14 @@ Alpaca's availability. The keys are read as for --source alpaca.`,
 	fl.StringVar(&f.config, "config", "", configFlagUsage)
 	fl.StringVar(&f.dataRoot, "data-root", "", "data root (default: "+envDataRoot+", then marketdata.root in the config file, then "+store.DefaultRoot+")")
 	fl.StringSliceVar(&f.instruments, "instrument", nil, "instrument, such as EURUSD; repeat or separate with commas (default: marketdata.instruments)")
-	fl.StringVar(&f.interval, "interval", "", "m1, h1, h4 or d1 (default: marketdata.interval)")
-	fl.StringVar(&f.from, "from", "", "first instant, UTC: YYYY-MM-DD or RFC 3339 (required)")
-	fl.StringVar(&f.to, "to", "", "end of the range, exclusive, UTC: YYYY-MM-DD or RFC 3339 (required)")
-	fl.StringVar(&f.baseURL, "base-url", "", "OANDA REST host (default: marketdata.base_url, then the practice host); with --source stooq, Stooq's host; with --source alpaca, Alpaca's market data host")
-	fl.StringVar(&f.source, "source", "oanda", "where to download from: oanda, stooq or alpaca; or composite, to refresh the composed series")
+	fl.StringVar(&f.interval, "interval", "", "m1, h1, h4 or d1 (OANDA's default: marketdata.interval); rejected with --source databento")
+	fl.StringVar(&f.from, "from", "", "first instant, UTC: YYYY-MM-DD or RFC 3339 (required for OANDA); with --source databento, optional, YYYY-MM-DD only, and with --to selects a status download")
+	fl.StringVar(&f.to, "to", "", "end of the range, exclusive, UTC: YYYY-MM-DD or RFC 3339 (required for OANDA); with --source databento, optional, YYYY-MM-DD only, and given with --from")
+	fl.StringVar(&f.baseURL, "base-url", "", "OANDA REST host (default: marketdata.base_url, then the practice host); with --source stooq, Stooq's host; with --source alpaca, Alpaca's market data host; with --source databento, Databento's historical API host")
+	fl.StringVar(&f.source, "source", "oanda", "where to download from: oanda, stooq, alpaca or databento; or composite, to refresh the composed series")
+	fl.BoolVar(&f.quoteOnly, "quote-only", false, "with --source databento, report the price and buy nothing")
+	fl.StringVar(&f.maxCost, "max-cost", "", "with --source databento, the most to spend in USD, such as 2.50 (no default)")
+	fl.BoolVar(&f.force, "force", false, "with --source databento, buy again what is already stored")
 	return cmd
 }
 
