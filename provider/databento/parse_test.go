@@ -85,7 +85,13 @@ func TestParse_RefusesMalformedBars(t *testing.T) {
 		"huge volume":         change(",900", ",99999999999999999999"),
 		"off the hour":        change("00:00:00.000000000Z", "00:30:00.000000000Z"),
 		"bad time":            change("2023-12-01T00:00:00.000000000Z", "yesterday"),
-		"not UTC":             change("00.000000000Z", "00+01:00"),
+		"offset off the hour": change("00.000000000Z", "00+00:30"),
+		"offset before range": change("00.000000000Z", "00+03:00"),
+		"impossible offset":   change("00.000000000Z", "00+24:00"),
+		"no offset":           change("00.000000000Z", "00"),
+		"finer than a nano":   change("00.000000000Z", "00.0000000001Z"),
+		"comma fraction":      change("00.000000000Z", "00,000Z"),
+		"one-digit hour":      change("T00:", "T0:"),
 		"before the range":    change("2023-12-01T00", "2023-11-30T21"),
 		"after the range":     change("2023-12-01T00", "2024-03-16T00"),
 		"out of order":        barsHeader + barDec + barNov,
@@ -104,6 +110,32 @@ func TestParse_RefusesMalformedBars(t *testing.T) {
 	assert.ErrorContains(t, err, "line 3")
 	_, err = parseBody(t, "trades", barsBody)
 	assert.ErrorIs(t, err, ErrMalformedData)
+	_, err = parseBody(t, SchemaBars, "")
+	assert.ErrorContains(t, err, "line 1")
+	_, err = parseBody(t, SchemaBars, barsHeader)
+	assert.ErrorContains(t, err, "line 2")
+	_, err = parseBody(t, SchemaDefinition, definitionHeader)
+	assert.ErrorContains(t, err, "line 2")
+}
+
+func TestParse_NormalizesATimeToUTC(t *testing.T) {
+	want := time.Date(2023, 12, 1, 0, 0, 0, 0, time.UTC)
+	for _, written := range []string{"2023-12-01T00:00:00+00:00", "2023-11-30T19:00:00-05:00",
+		"2023-12-01T05:30:00+05:30", "2023-12-01t00:00:00z", "2023-12-01T00:00:00.0000000000Z"} {
+		got, err := parseBody(t, SchemaBars, barsHeader+strings.Replace(barDec, "2023-12-01T00:00:00.000000000Z", written, 1))
+
+		require.NoError(t, err, written)
+		assert.Equal(t, want, got.rows[0].time, written)
+	}
+
+	// The expiration's date is the one in UTC: this is the 15th.
+	_, err := parseBody(t, SchemaDefinition, definitionHeader+
+		strings.Replace(definitionRow, "2024-03-15T13:30:00.000000000Z", "2024-03-16T08:30:00+19:00", 1))
+	assert.NoError(t, err)
+	// And this is the 16th.
+	_, err = parseBody(t, SchemaDefinition, definitionHeader+
+		strings.Replace(definitionRow, "2024-03-15T13:30:00.000000000Z", "2024-03-15T23:00:00-05:00", 1))
+	assert.ErrorIs(t, err, ErrDefinitionMismatch)
 }
 
 func TestParse_Definition(t *testing.T) {

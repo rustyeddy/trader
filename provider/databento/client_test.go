@@ -3,6 +3,7 @@ package databento
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -64,21 +65,78 @@ func TestCost_IsAGetWithQueryParametersAndReturnsTheExactText(t *testing.T) {
 }
 
 func TestCost_RejectsWhatIsNotANonNegativeNumber(t *testing.T) {
-	for _, body := range []string{"", "-1", `"1.5"`, "NaN", "{}", "1/2", "+1", "1e999999999", "null"} {
+	for _, body := range []string{"", "-1", `"1.5"`, "NaN", "{}", "1/2", "+1", "01", "1.", ".5", "null",
+		"\u00a01", "1\u2003", "\v1", "1\f"} {
 		client, _ := serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) })
 
 		_, err := client.Cost(context.Background(), testRequest(t))
 
 		assert.ErrorIs(t, err, ErrResponse, body)
 	}
-	for _, body := range []string{"0", "12", "1.5e-05"} {
-		client, _ := serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) })
+	for _, body := range []string{"0", "12", "1.5e-05", "1E+2", "1e-100", "1e400",
+		"1234567890123456789012", "0." + strings.Repeat("1", 40)} {
+		client, _ := serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, " \t"+body+"\r\n") })
 
 		got, err := client.Cost(context.Background(), testRequest(t))
 
 		require.NoError(t, err, body)
 		assert.Equal(t, body, got)
 	}
+}
+
+func TestCost_BoundsTheResourcesAValidNumberMayTake(t *testing.T) {
+	for name, body := range map[string]string{
+		"an exponent too large to hold": "1e999999999",
+		"a body too long":               strings.Repeat("1", maxShort+1),
+	} {
+		client, _ := serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) })
+
+		_, err := client.Cost(context.Background(), testRequest(t))
+
+		assert.ErrorIs(t, err, ErrResponse, name)
+	}
+}
+
+func TestNewClient_ASuppliedHTTPClientStillFollowsNoRedirectAndHasATimeout(t *testing.T) {
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		http.Redirect(w, r, "/elsewhere", http.StatusPermanentRedirect)
+	}))
+	t.Cleanup(srv.Close)
+	for given, want := range map[time.Duration]time.Duration{0: 5 * time.Minute, time.Hour: 5 * time.Minute, time.Second: time.Second} {
+		supplied := &http.Client{Timeout: given}
+
+		client, err := NewClient(ClientConfig{BaseURL: srv.URL, Credential: fixedKey(testKey), HTTPClient: supplied})
+
+		require.NoError(t, err)
+		assert.Equal(t, want, client.http.Timeout)
+		assert.Nil(t, supplied.CheckRedirect, "the caller's client is not changed")
+		requests = 0
+		_, err = client.Fetch(context.Background(), testRequest(t))
+		require.ErrorIs(t, err, ErrResponse)
+		assert.Equal(t, 1, requests)
+	}
+}
+
+type failingKey struct{ err error }
+
+func (k failingKey) Key(context.Context) (string, error) { return testKey, k.err }
+
+func TestClient_ScrubsACredentialError(t *testing.T) {
+	encoded := base64.StdEncoding.EncodeToString([]byte(testKey + ":"))
+	client, requests := serve(t, func(http.ResponseWriter, *http.Request) {})
+	client.credential = failingKey{fmt.Errorf("vault said %s %s: %w", testKey, encoded, context.Canceled)}
+
+	_, fetchErr := client.Fetch(context.Background(), testRequest(t))
+	_, costErr := client.Cost(context.Background(), testRequest(t))
+
+	for _, err := range []error{fetchErr, costErr} {
+		require.ErrorIs(t, err, context.Canceled)
+		assert.NotContains(t, err.Error(), testKey)
+		assert.NotContains(t, err.Error(), encoded)
+	}
+	assert.Zero(t, *requests)
 }
 
 func TestFetch_IsAPostWithFormFieldsAndReturnsTheBodyUnchanged(t *testing.T) {
@@ -116,6 +174,9 @@ func TestFetch_ReadsTheWarnings(t *testing.T) {
 		"a JSON array": {`["2024-01-02 is degraded","no data"]`, []string{"2024-01-02 is degraded", "no data"}},
 		"malformed":    {"something odd [", []string{"something odd ["}},
 		"absent":       {"", nil},
+		"an empty one": {"[]", nil},
+		"null":         {"null", []string{"null"}},
+		"a null item":  {`["a",null]`, []string{`["a",null]`}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			client, _ := serve(t, func(w http.ResponseWriter, _ *http.Request) {

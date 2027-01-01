@@ -149,6 +149,69 @@ func TestFindResponse_ACorruptRecordIsAnError(t *testing.T) {
 	}
 }
 
+func TestFindResponse_ACorruptResponseIsAnErrorWhateverItCovers(t *testing.T) {
+	c := contract(t, "ESH2024")
+	start, end := ContractRange(c)
+	for name, tc := range map[string]struct {
+		end time.Time
+		at  time.Time
+	}{
+		"an earlier live response that no longer covers": {start.Add(48 * time.Hour), retrieved},
+		"an older one behind a usable one":               {end, retrieved.Add(-time.Hour)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storetest.Root(t)
+			r, err := SaveResponse(context.Background(), Request{Contract: c, Schema: SchemaBars, Start: start, End: tc.end},
+				"1", tc.at, Response{Body: []byte("old"), Status: 200})
+			require.NoError(t, err)
+			save(t, SchemaBars, barsBody, retrieved)
+			path, _, err := layout.Response(Source, "ESH2024", r.SHA256)
+			require.NoError(t, err)
+			require.NoError(t, store.Write(context.Background(), path, []byte("tampered")))
+
+			_, _, err = FindResponse(c, SchemaBars, start, end)
+
+			assert.ErrorIs(t, err, ErrCorrupt)
+		})
+	}
+}
+
+func TestFindResponse_AnIncompleteRecordIsAnError(t *testing.T) {
+	c := contract(t, "ESH2024")
+	start, end := ContractRange(c)
+	for field, wrong := range map[string]any{
+		"dataset": "X", "databento_schema": "trades", "symbol": "ESM2024", "raw_symbol": "ESM4", "stype_in": "parent",
+		"start": "0001-01-01T00:00:00Z", "end": "2000-01-01T00:00:00Z", "quote_usd": "-1", "http_status": 500,
+		"warnings": 1, "response_sha256": "abc", "retrieved": "0001-01-01T00:00:00Z",
+	} {
+		for name, change := range map[string]func(map[string]any){
+			"missing": func(m map[string]any) { delete(m, field) },
+			"wrong":   func(m map[string]any) { m[field] = wrong },
+		} {
+			t.Run(field+" "+name, func(t *testing.T) {
+				storetest.Root(t)
+				r := save(t, SchemaBars, barsBody, retrieved)
+				encoded, err := json.Marshal(r)
+				require.NoError(t, err)
+				var m map[string]any
+				require.NoError(t, json.Unmarshal(encoded, &m))
+				change(m)
+				encoded, err = json.Marshal(m)
+				require.NoError(t, err)
+				_, path, err := layout.Response(Source, "ESH2024", checksum(encoded))
+				require.NoError(t, err)
+				require.NoError(t, store.Write(context.Background(), path, encoded))
+
+				// Another schema's lookup reads it too, and does not skip it.
+				for _, schema := range []string{SchemaBars, SchemaDefinition} {
+					_, _, err = FindResponse(c, schema, start, end)
+					assert.ErrorIs(t, err, ErrCorrupt)
+				}
+			})
+		}
+	}
+}
+
 func TestFindOverlap(t *testing.T) {
 	storetest.Root(t)
 	c := contract(t, "ESH2024")

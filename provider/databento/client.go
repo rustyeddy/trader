@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -66,7 +68,8 @@ type ClientConfig struct {
 	BaseURL string
 	// Credential is required.
 	Credential Credential
-	// HTTPClient defaults to one that follows no redirect, with a timeout.
+	// HTTPClient is optional. The client uses a copy of it that follows no
+	// redirect and whose timeout is at most five minutes.
 	HTTPClient *http.Client
 }
 
@@ -86,13 +89,16 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	if err := checkBaseURL(base); err != nil {
 		return nil, fmt.Errorf("databento: %w", err)
 	}
-	hc := cfg.HTTPClient
-	if hc == nil {
-		hc = &http.Client{Timeout: 5 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		}}
+	var hc http.Client
+	if cfg.HTTPClient != nil {
+		hc = *cfg.HTTPClient
 	}
-	return &Client{base: base, credential: cfg.Credential, http: hc}, nil
+	// A followed 307 or 308 would send the billed POST again.
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if hc.Timeout <= 0 || hc.Timeout > timeout {
+		hc.Timeout = timeout
+	}
+	return &Client{base: base, credential: cfg.Credential, http: &hc}, nil
 }
 
 // checkBaseURL requires an absolute https URL without userinfo, or http to a
@@ -143,9 +149,14 @@ const (
 	maxExcerpt = 512
 )
 
-// jsonAmount is a non-negative JSON number. The exponent is kept short, so exact
-// arithmetic on it stays small.
-var jsonAmount = regexp.MustCompile(`^(0|[1-9][0-9]{0,17})(\.[0-9]{1,30})?([eE][+-]?[0-9]{1,2})?$`)
+// timeout bounds one request, its body included.
+const timeout = 5 * time.Minute
+
+// jsonAmount is the grammar of a non-negative JSON number.
+var jsonAmount = regexp.MustCompile(`^(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$`)
+
+// jsonSpace is the white space JSON allows around a value.
+const jsonSpace = " \t\r\n"
 
 // form is the fields both requests send.
 func (r Request) form() (url.Values, error) {
@@ -190,9 +201,14 @@ func (c *Client) Cost(ctx context.Context, req Request) (string, error) {
 	if err != nil {
 		return "", scrub(fmt.Errorf("%w: cost of %s: %w", ErrResponse, req.Schema, err), secrets...)
 	}
-	text := strings.TrimSpace(string(body))
+	text := strings.Trim(string(body), jsonSpace)
 	if len(body) > maxShort || !jsonAmount.MatchString(text) {
 		return "", fmt.Errorf("%w: cost of %s is not a non-negative number: %q", ErrResponse, req.Schema, excerpt(body, secrets))
+	}
+	// A resource limit, not one of syntax: big.Rat, which the cost is summed
+	// with, refuses an exponent too large to hold.
+	if _, ok := new(big.Rat).SetString(text); !ok {
+		return "", fmt.Errorf("%w: cost of %s is too large to compute with: %q", ErrResponse, req.Schema, excerpt(body, secrets))
 	}
 	return text, nil
 }
@@ -241,13 +257,17 @@ func (c *Client) do(ctx context.Context, method, path string, form url.Values) (
 		return nil, nil, err
 	}
 	key, err := c.credential.Key(ctx)
+	// A key returned beside an error is still a secret.
+	var secrets []string
+	if key != "" {
+		secrets = []string{key, base64.StdEncoding.EncodeToString([]byte(key + ":"))}
+	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("credential: %w", err)
+		return nil, nil, scrub(fmt.Errorf("credential: %w", err), secrets...)
 	}
 	if key == "" {
 		return nil, nil, fmt.Errorf("%w: the key is not set", ErrUnauthorized)
 	}
-	secrets := []string{key, base64.StdEncoding.EncodeToString([]byte(key + ":"))}
 	httpReq.SetBasicAuth(key, "")
 	if form != nil {
 		httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -264,13 +284,23 @@ func (c *Client) do(ctx context.Context, method, path string, form url.Values) (
 func warnings(h http.Header, secrets []string) []string {
 	var out []string
 	for _, value := range h.Values("X-Warning") {
-		var list []string
-		if err := json.Unmarshal([]byte(value), &list); err != nil {
-			list = []string{value}
-		}
-		for _, w := range list {
+		for _, w := range warningList(value) {
 			out = append(out, redact(w, secrets))
 		}
+	}
+	return out
+}
+
+// warningList is the strings of one header value, or the value itself when it is
+// not an array of strings: null, and a null element, are neither.
+func warningList(value string) []string {
+	var list []*string
+	if err := json.Unmarshal([]byte(value), &list); err != nil || list == nil || slices.Contains(list, nil) {
+		return []string{value}
+	}
+	out := make([]string, len(list))
+	for i, w := range list {
+		out[i] = *w
 	}
 	return out
 }

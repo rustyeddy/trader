@@ -143,6 +143,11 @@ func TestDataDatabento_Refusals(t *testing.T) {
 		{`--from: "2024-01-01T00:00:00Z" is not YYYY-MM-DD`, with("--from", "2024-01-01T00:00:00Z", "--to", "2024-01-02")},
 		{`--to: "x" is not YYYY-MM-DD`, with("--from", "2024-01-01", "--to", "x")},
 		{"is not a number of US dollars", with("--max-cost", "$5")},
+		{"is not a number of US dollars", with("--max-cost", " 2.50 ")},
+		{`--from: " 2024-01-01" is not YYYY-MM-DD`, with("--from", " 2024-01-01", "--to", "2024-01-02")},
+		{`--to: "2024-01-02 " is not YYYY-MM-DD`, with("--from", "2024-01-01", "--to", "2024-01-02 ")},
+		{"--from: 0001-01-01 is not a date with data", with("--from", "0001-01-01", "--to", "0001-01-01")},
+		{"--to: 0001-01-01 is not a date with data", with("--from", "2024-01-01", "--to", "0001-01-01")},
 	} {
 		_, _, err := runApp(t, databentoApp(), append(append([]string{}, base...), tc.extra...)...)
 

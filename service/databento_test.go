@@ -238,6 +238,7 @@ func TestDownloadDatabento_ADefinitionThatDisagreesNeverBuysTheBars(t *testing.T
 		_, err := f.download(esRequest())
 
 		require.ErrorIs(t, err, databento.ErrDefinitionMismatch)
+		assert.ErrorContains(t, err, "--force", "bought or held, the message says how to buy it again")
 	}
 
 	require.Len(t, f.fetched, 1)

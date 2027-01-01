@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -141,8 +142,12 @@ func records(c marketdata.FuturesContract, schema string) ([]Record, error) {
 		if err := json.Unmarshal(encoded, &r); err != nil {
 			return nil, fmt.Errorf("%w: record %s: %v", ErrCorrupt, f, err)
 		}
-		if r.Dataset != Dataset || r.Symbol != symbol || r.RawSymbol != RawSymbol(c) || !r.End.After(r.Start) {
+		if r.Dataset != Dataset || r.Symbol != symbol || r.RawSymbol != RawSymbol(c) {
 			return nil, fmt.Errorf("%w: record %s is not of %s", ErrCorrupt, f, symbol)
+		}
+		// Before the schema is filtered by: a record without one is not skipped.
+		if field := invalidField(r, encoded); field != "" {
+			return nil, fmt.Errorf("%w: record %s: %s is missing or wrong", ErrCorrupt, f, field)
 		}
 		if r.Schema == schema {
 			out = append(out, r)
@@ -150,6 +155,35 @@ func records(c marketdata.FuturesContract, schema string) ([]Record, error) {
 	}
 	slices.SortStableFunc(out, func(a, b Record) int { return b.Retrieved.Compare(a.Retrieved) })
 	return out, nil
+}
+
+// invalidField names a field of a record that SaveResponse would not have
+// written, and is empty when there is none. encoded is the record as stored.
+func invalidField(r Record, encoded []byte) string {
+	var fields map[string]json.RawMessage
+	// warnings is null when there are none, so only its presence can be checked.
+	if err := json.Unmarshal(encoded, &fields); err != nil || fields["warnings"] == nil {
+		return "warnings"
+	}
+	switch {
+	case r.Schema != SchemaBars && r.Schema != SchemaDefinition && r.Schema != SchemaStatus:
+		return "databento_schema"
+	case r.StypeIn != stypeIn:
+		return "stype_in"
+	case r.Start.IsZero():
+		return "start"
+	case !r.End.After(r.Start):
+		return "end"
+	case !jsonAmount.MatchString(r.Quote):
+		return "quote_usd"
+	case r.Status != http.StatusOK && r.Status != http.StatusPartialContent:
+		return "http_status"
+	case len(r.SHA256) != sha256.Size*2 || strings.Trim(r.SHA256, "0123456789abcdef") != "":
+		return "response_sha256"
+	case r.Retrieved.IsZero():
+		return "retrieved"
+	}
+	return ""
 }
 
 // body reads a record's response and checks it. A missing file is held false.
@@ -173,47 +207,38 @@ func body(r Record) (data []byte, held bool, err error) {
 
 // FindResponse returns the latest retrieved stored response of c's schema that
 // covers [start, end), and false when none is held. A corrupt record or response
-// is an error.
+// of that schema is an error, whatever range it covers.
 func FindResponse(c marketdata.FuturesContract, schema string, start, end time.Time) (Stored, bool, error) {
+	return find(c, schema, func(r Record) bool { return !r.Start.After(start) && !r.End.Before(end) })
+}
+
+// find returns the latest retrieved held response of c's schema that match
+// accepts. Every response of the schema is checked, so a corrupt one is never
+// passed over and bought again.
+func find(c marketdata.FuturesContract, schema string, match func(Record) bool) (Stored, bool, error) {
 	all, err := records(c, schema)
 	if err != nil {
 		return Stored{}, false, err
 	}
+	var out Stored
+	found := false
 	for _, r := range all {
-		if r.Start.After(start) || r.End.Before(end) {
-			continue
-		}
 		data, held, err := body(r)
 		if err != nil {
 			return Stored{}, false, err
 		}
-		if held {
-			return Stored{Record: r, Body: data}, true, nil
+		if held && !found && match(r) {
+			out, found = Stored{Record: r, Body: data}, true
 		}
 	}
-	return Stored{}, false, nil
+	return out, found, nil
 }
 
 // FindOverlap returns the record of a stored response of c's schema that shares
 // any time with [start, end), and false when there is none.
 func FindOverlap(c marketdata.FuturesContract, schema string, start, end time.Time) (Record, bool, error) {
-	all, err := records(c, schema)
-	if err != nil {
-		return Record{}, false, err
-	}
-	for _, r := range all {
-		if !r.Start.Before(end) || !start.Before(r.End) {
-			continue
-		}
-		_, held, err := body(r)
-		if err != nil {
-			return Record{}, false, err
-		}
-		if held {
-			return r, true, nil
-		}
-	}
-	return Record{}, false, nil
+	stored, found, err := find(c, schema, func(r Record) bool { return r.Start.Before(end) && start.Before(r.End) })
+	return stored.Record, found, err
 }
 
 // RawAction is what WriteRaw did to one file.

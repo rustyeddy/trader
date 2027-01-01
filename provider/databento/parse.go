@@ -96,7 +96,7 @@ func parse(c marketdata.FuturesContract, schema string, start, end time.Time, bo
 	}
 	text := string(body)
 	if text == "" {
-		return data{}, fmt.Errorf("%w: the response is empty", ErrMalformedData)
+		return data{}, fmt.Errorf("%w: line 1: the response is empty", ErrMalformedData)
 	}
 	lines := strings.Split(text, "\n")
 	if last := len(lines) - 1; lines[last] != "" {
@@ -150,7 +150,7 @@ func parse(c marketdata.FuturesContract, schema string, start, end time.Time, bo
 		case SchemaDefinition:
 			err = checkDefinition(c, raw, get)
 		case SchemaStatus:
-			_, err = stamp(get("ts_event"))
+			_, _, err = stamp(get("ts_event"))
 		}
 		if err != nil {
 			return data{}, fmt.Errorf("line %d: %w", n, err)
@@ -158,7 +158,7 @@ func parse(c marketdata.FuturesContract, schema string, start, end time.Time, bo
 		out.rows = append(out.rows, r)
 	}
 	if len(out.rows) == 0 && schema != SchemaStatus {
-		return data{}, fmt.Errorf("%w: %s has no rows", ErrMalformedData, schema)
+		return data{}, fmt.Errorf("%w: line 2: %s has no rows", ErrMalformedData, schema)
 	}
 	return out, nil
 }
@@ -173,22 +173,31 @@ func fields(line string) ([]string, error) {
 	return r.Read()
 }
 
-// stamp reads an RFC 3339 UTC time.
-func stamp(s string) (time.Time, error) {
-	t, err := time.Parse(time.RFC3339Nano, s)
-	if err != nil || !strings.HasSuffix(s, "Z") {
-		return time.Time{}, fmt.Errorf("%w: time %q is not RFC 3339 UTC", ErrMalformedData, s)
+// rfc3339 is RFC 3339's date-time, which time.Parse reads more loosely. Its group
+// is the fraction of a second.
+var rfc3339 = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.(\d+))?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)$`)
+
+// stamp reads an RFC 3339 time, in UTC. finer reports a fraction of a second
+// beyond the nanoseconds a time.Time holds, which is cut from the time.
+func stamp(s string) (t time.Time, finer bool, err error) {
+	m := rfc3339.FindStringSubmatch(s)
+	if m != nil {
+		t, err = time.Parse(time.RFC3339Nano, strings.ToUpper(s))
 	}
-	return t.UTC(), nil
+	if m == nil || err != nil {
+		return time.Time{}, false, fmt.Errorf("%w: time %q is not RFC 3339", ErrMalformedData, s)
+	}
+	finer = len(m[1]) > 9 && strings.Trim(m[1][9:], "0") != ""
+	return t.UTC(), finer, nil
 }
 
 // checkBar checks one hourly bar and returns its time.
 func checkBar(get func(string) string) (time.Time, error) {
-	t, err := stamp(get("ts_event"))
+	t, finer, err := stamp(get("ts_event"))
 	if err != nil {
 		return time.Time{}, err
 	}
-	if !t.Equal(t.Truncate(time.Hour)) {
+	if finer || !t.Equal(t.Truncate(time.Hour)) {
 		return time.Time{}, fmt.Errorf("%w: %s is not on the hour", ErrMalformedData, get("ts_event"))
 	}
 	var prices [4]num.Price
@@ -239,7 +248,7 @@ func checkDefinition(c marketdata.FuturesContract, raw string, get func(string) 
 	if get("currency") != c.Root.Currency.String() {
 		return mismatch("currency", get("currency"), c.Root.Currency.String())
 	}
-	expiration, err := stamp(get("expiration"))
+	expiration, _, err := stamp(get("expiration"))
 	if err != nil {
 		return err
 	}

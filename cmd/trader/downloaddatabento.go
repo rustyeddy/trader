@@ -36,18 +36,18 @@ func (a *app) runDownloadDatabento(cmd *cobra.Command, f downloadFlags) error {
 	}
 	req := service.DatabentoRequest{
 		Instrument: strings.ToUpper(strings.TrimSpace(f.instruments[0])),
-		MaxCost:    strings.TrimSpace(f.maxCost), QuoteOnly: f.quoteOnly, Force: f.force,
+		MaxCost:    f.maxCost, QuoteOnly: f.quoteOnly, Force: f.force,
 	}
 	if fl.Changed("from") || fl.Changed("to") {
 		if !fl.Changed("from") || !fl.Changed("to") {
 			return errors.New("--from and --to must be given together: they select a status download")
 		}
 		var err error
-		if req.StatusFrom, err = time.Parse(time.DateOnly, strings.TrimSpace(f.from)); err != nil {
-			return fmt.Errorf("--from: %q is not YYYY-MM-DD", f.from)
+		if req.StatusFrom, err = databentoDate("from", f.from); err != nil {
+			return err
 		}
-		if req.StatusTo, err = time.Parse(time.DateOnly, strings.TrimSpace(f.to)); err != nil {
-			return fmt.Errorf("--to: %q is not YYYY-MM-DD", f.to)
+		if req.StatusTo, err = databentoDate("to", f.to); err != nil {
+			return err
 		}
 	}
 	cfg, err := loadConfig(f.config, fl.Changed("config"))
@@ -92,6 +92,19 @@ func (a *app) runDownloadDatabento(cmd *cobra.Command, f downloadFlags) error {
 			}
 		})
 	return errors.Join(err, writeErr)
+}
+
+// databentoDate reads one end of a status range. Go's zero time is refused: the
+// service takes it to mean that no date was given.
+func databentoDate(flag, value string) (time.Time, error) {
+	t, err := time.Parse(time.DateOnly, value)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("--%s: %q is not YYYY-MM-DD", flag, value)
+	}
+	if t.IsZero() {
+		return time.Time{}, fmt.Errorf("--%s: %s is not a date with data", flag, value)
+	}
+	return t, nil
 }
 
 // databentoKeyFromEnv asks the environment for the key on every request, so the

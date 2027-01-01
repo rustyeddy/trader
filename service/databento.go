@@ -261,8 +261,8 @@ func downloadDatabentoItem(ctx context.Context, log *slog.Logger, f DatabentoFet
 	switch {
 	case err == nil:
 		return nil
-	case errors.Is(err, databento.ErrMalformedData):
-		return fmt.Errorf("download: the stored %s response %s cannot be read (--force buys it again): %w", it.request.Schema, stored.Record.SHA256, err)
+	case errors.Is(err, databento.ErrMalformedData), errors.Is(err, databento.ErrDefinitionMismatch):
+		return fmt.Errorf("download: the stored %s response %s cannot be used (--force buys it again): %w", it.request.Schema, stored.Record.SHA256, err)
 	}
 	return fmt.Errorf("download: %w", err)
 }
