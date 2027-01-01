@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -245,6 +246,35 @@ func (c *Client) Fetch(ctx context.Context, req Request) (Response, error) {
 	return Response{Body: body, Status: resp.StatusCode, Warnings: warnings(resp.Header, secrets)}, nil
 }
 
+// Scrub removes the key and its Basic encoding from err's text, keeping its
+// classification. It is for errors made from a response body, saved or new,
+// which quote what Databento sent. When the key cannot be had to look for, the
+// text is withheld.
+func (c *Client) Scrub(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	key, kerr := c.credential.Key(context.WithoutCancel(ctx))
+	if key == "" {
+		if kerr == nil {
+			kerr = errors.New("the key is not set")
+		}
+		return &scrubbed{msg: "databento: error text withheld, the key to redact from it is unavailable: " + kerr.Error(), cause: err}
+	}
+	secrets := secretsOf(key)
+	// An error quotes a value with %q, which may escape it.
+	for _, s := range secretsOf(key) {
+		quoted := strconv.Quote(s)
+		secrets = append(secrets, quoted[1:len(quoted)-1])
+	}
+	return scrub(err, secrets...)
+}
+
+// secretsOf is the texts that give the key away: itself and its Basic encoding.
+func secretsOf(key string) []string {
+	return []string{key, base64.StdEncoding.EncodeToString([]byte(key + ":"))}
+}
+
 // do sends one request with the key as HTTP Basic user name and no password. It
 // returns the texts that must never appear in an error.
 func (c *Client) do(ctx context.Context, method, path string, form url.Values) (*http.Response, []string, error) {
@@ -260,7 +290,7 @@ func (c *Client) do(ctx context.Context, method, path string, form url.Values) (
 	// A key returned beside an error is still a secret.
 	var secrets []string
 	if key != "" {
-		secrets = []string{key, base64.StdEncoding.EncodeToString([]byte(key + ":"))}
+		secrets = secretsOf(key)
 	}
 	if err != nil {
 		return nil, nil, scrub(fmt.Errorf("credential: %w", err), secrets...)

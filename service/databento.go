@@ -95,6 +95,8 @@ type DatabentoEvent struct {
 type DatabentoFetcher interface {
 	Cost(ctx context.Context, req databento.Request) (string, error)
 	Fetch(ctx context.Context, req databento.Request) (databento.Response, error)
+	// Scrub removes the key from the text of an error made from a response.
+	Scrub(ctx context.Context, err error) error
 }
 
 // DownloadDatabento is DownloadDatabentoFrom over the client cfg describes.
@@ -258,6 +260,8 @@ func downloadDatabentoItem(ctx context.Context, log *slog.Logger, f DatabentoFet
 		e.Path, e.Rows, e.Action = file.Path, file.Rows, string(file.Action)
 		report(e)
 	}
+	// A parsing error quotes the body, which could echo the key.
+	err = f.Scrub(ctx, err)
 	switch {
 	case err == nil:
 		return nil

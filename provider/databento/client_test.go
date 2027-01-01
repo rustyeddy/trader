@@ -270,6 +270,23 @@ func TestClient_NeverPutsTheKeyInAnError(t *testing.T) {
 	assert.NotContains(t, err.Error(), testKey)
 }
 
+func TestClientScrub_RedactsAQuotedKeyAndWithholdsWithoutOne(t *testing.T) {
+	client, _ := serve(t, func(http.ResponseWriter, *http.Request) {})
+	client.credential = fixedKey(`k"ey`)
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := client.Scrub(cancelled, fmt.Errorf("%w: symbol %q", ErrMalformedData, `k"ey`))
+	require.ErrorIs(t, err, ErrMalformedData)
+	assert.Equal(t, `databento: malformed data: symbol "[redacted]"`, err.Error())
+	require.NoError(t, client.Scrub(context.Background(), nil))
+
+	client.credential = fixedKey("")
+	err = client.Scrub(context.Background(), fmt.Errorf("%w: symbol %q", ErrMalformedData, testKey))
+	require.ErrorIs(t, err, ErrMalformedData)
+	assert.NotContains(t, err.Error(), testKey)
+}
+
 func TestScrub_KeepsTheClassification(t *testing.T) {
 	err := scrub(context.Canceled, "canceled")
 

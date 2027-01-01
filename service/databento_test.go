@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net/http"
@@ -34,6 +35,7 @@ type fakeDatabento struct {
 	status        int
 	warning       string
 	malformedBars bool
+	echoKey       bool // the bars name the key and its encoding as their symbol
 }
 
 func newFakeDatabento(t *testing.T) *fakeDatabento {
@@ -61,8 +63,13 @@ func newFakeDatabento(t *testing.T) *fakeDatabento {
 				_, _ = io.WriteString(w, "surprise\n")
 				return
 			}
+			symbol := "ESH4"
+			if f.echoKey {
+				key, _, _ := r.BasicAuth()
+				symbol = key + " " + r.Header.Get("Authorization")
+			}
 			_, _ = fmt.Fprintf(w, "ts_event,open,high,low,close,volume,symbol\n"+
-				"2023-11-30T23:00:00.000000000Z,4580,4585,4579,4584,%d,ESH4\n", f.volume)
+				"2023-11-30T23:00:00.000000000Z,4580,4585,4579,4584,%d,%s\n", f.volume, symbol)
 		case "status":
 			_, _ = io.WriteString(w, "ts_event,action,reason,trading_event,symbol\n")
 		}
@@ -311,6 +318,23 @@ func TestDownloadDatabento_AMalformedResponseIsKeptAndNotBoughtAgain(t *testing.
 	}
 
 	assert.Len(t, f.fetched, 2)
+}
+
+func TestDownloadDatabento_AParsingErrorNeverCarriesTheKey(t *testing.T) {
+	storetest.Root(t)
+	f := newFakeDatabento(t)
+	f.echoKey = true
+	encoded := base64.StdEncoding.EncodeToString([]byte("k-secret:"))
+
+	for _, run := range []string{"bought", "held"} {
+		_, err := f.download(esRequest())
+
+		require.ErrorIs(t, err, databento.ErrMalformedData, run)
+		assert.ErrorContains(t, err, "[redacted]", run)
+		assert.NotContains(t, err.Error(), "k-secret", run)
+		assert.NotContains(t, err.Error(), encoded, run)
+	}
+	assert.Len(t, f.fetched, 2, "the second run replays what is stored")
 }
 
 // cancelAfterFetch cancels the run as soon as the bars have arrived.
