@@ -65,10 +65,13 @@ func (a *app) runDownloadDatabento(cmd *cobra.Command, f downloadFlags) error {
 	defer stop()
 
 	out := cmd.OutOrStdout()
-	var writeErr error // the first failure to write the summary
+	// The first failure to write the summary stops the run: nothing is bought
+	// when its price could not be shown.
+	var writeErr error
 	say := func(format string, args ...any) {
 		if _, werr := fmt.Fprintf(out, format, args...); werr != nil && writeErr == nil {
 			writeErr = fmt.Errorf("write summary: %w", werr)
+			stop()
 		}
 	}
 	req.Now = a.now()

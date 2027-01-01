@@ -113,6 +113,34 @@ func TestDataDatabento_QuoteAndDownload(t *testing.T) {
 	assert.NoError(t, err, "data status still works on the root")
 }
 
+// The output is two quotes, the total, then a line for each step of each purchase.
+func TestDataDatabento_NothingMoreIsBoughtOnceTheOutputFails(t *testing.T) {
+	for okWrites, bought := range map[int]int{0: 0, 1: 0, 2: 0, 3: 1} {
+		root := storetest.Root(t)
+		inner := databentoServer(t).Config.Handler
+		billed := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v0/timeseries.get_range" {
+				billed++
+			}
+			inner.ServeHTTP(w, r)
+		}))
+		defer srv.Close()
+		a := databentoApp()
+		a.cmd.SetOut(&failingWriter{n: okWrites})
+		a.cmd.SetErr(io.Discard)
+		a.cmd.SetArgs([]string{"--log-output", filepath.Join(t.TempDir(), "run.log"), "data", "download", "--data-root", root,
+			"--source", "databento", "--instrument", "ESH2024", "--base-url", srv.URL, "--max-cost", "1"})
+		prev := slogDefault()
+
+		err := a.execute()
+
+		restoreSlog(prev)
+		assert.ErrorContains(t, err, "write summary", "after %d writes", okWrites)
+		assert.Equal(t, bought, billed, "after %d writes", okWrites)
+	}
+}
+
 func TestDataDatabento_ARefusedKeyIsNotPrinted(t *testing.T) {
 	root := storetest.Root(t)
 	a := testApp(map[string]string{envDatabentoAPIKey: "another-key-000"})
