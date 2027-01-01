@@ -16,7 +16,7 @@ Changed 2026-12-31 (owner approval, #899): sections 4 and 8 let a calendar row c
 a vendor's published schedule where CME's own could not be found, provided the row
 is checked against CME's status messages before any bar is built with it.
 
-Changed 2027-01-01 (owner approval, #895): a contract's download starts with the
+Changed 2026-12-31 (owner approval, #895): a contract's download starts with the
 18:00 New York opening of its first trade date (section 1), and each billed
 response is also kept exactly as received (section 2).
 
@@ -88,9 +88,10 @@ databento/versions/ESH2024/h1/<id>/2024/03/ESH2024-2024-03-h1.csv   canonical ba
 databento/versions/ESH2024/d1/...                              daily bars, derived
 #+end_example
 
-=responses/= holds what was paid for before anything reads it: a run that is
-interrupted, or meets a response it cannot read, loses nothing and buys nothing
-twice. The raw files are written from it.
+=responses/= holds each response received whole, saved before anything reads it, so
+one that cannot be read is not bought again. The raw files are written from it. A
+response cut off while it arrives is not saved, and Databento may bill the part it
+sent.
 
 Canonical trade series are published under =versions/= (ADR-098), not
 =canonical/=, which only series without versions use. Raw files are never changed

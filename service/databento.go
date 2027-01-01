@@ -43,7 +43,8 @@ type DatabentoRequest struct {
 	Instrument string
 	// StatusFrom and StatusTo, both midnight UTC and StatusTo exclusive, ask for
 	// the market status messages of that range instead of the definition and the
-	// hourly bars.
+	// hourly bars. The range must lie inside the contract's own
+	// (databento.SchemaRange).
 	StatusFrom, StatusTo time.Time
 	// MaxCost is the most to spend, in US dollars, such as "2.50". There is no
 	// default.
@@ -95,8 +96,6 @@ type DatabentoEvent struct {
 type DatabentoFetcher interface {
 	Cost(ctx context.Context, req databento.Request) (string, error)
 	Fetch(ctx context.Context, req databento.Request) (databento.Response, error)
-	// Scrub removes the key from the text of an error made from a response.
-	Scrub(ctx context.Context, err error) error
 }
 
 // DownloadDatabento is DownloadDatabentoFrom over the client cfg describes.
@@ -132,8 +131,9 @@ func (i databentoItem) event(kind string) DatabentoEvent {
 // DownloadDatabentoFrom gets one contract's definition and hourly bars, or its
 // status messages, into the raw files (ADR-103). What a stored response covers is
 // not bought again; the rest is quoted first, and bought only when the total is
-// within req.MaxCost. Every billed response is saved before it is read, so an
-// interrupted or failed run is repaired from it at no cost. report (may be nil)
+// within req.MaxCost. A response received whole is saved before it is read, and a
+// later run that it covers uses it at no cost. One cut off while it arrives is
+// not saved, and Databento may bill the part it sent. report (may be nil)
 // gets each step. log may be nil.
 func DownloadDatabentoFrom(ctx context.Context, log *slog.Logger, f DatabentoFetcher, req DatabentoRequest, report func(DatabentoEvent)) error {
 	if log == nil {
@@ -260,8 +260,6 @@ func downloadDatabentoItem(ctx context.Context, log *slog.Logger, f DatabentoFet
 		e.Path, e.Rows, e.Action = file.Path, file.Rows, string(file.Action)
 		report(e)
 	}
-	// A parsing error quotes the body, which could echo the key.
-	err = f.Scrub(ctx, err)
 	switch {
 	case err == nil:
 		return nil
@@ -296,7 +294,13 @@ func databentoItems(req DatabentoRequest) ([]databentoItem, error) {
 		case !to.After(from):
 			return nil, errors.New("download: the end of the status range must be after its start")
 		case to.After(today):
-			return nil, fmt.Errorf("download: the status range ends %s, after %s, the last day that is over", to.Format(time.DateOnly), today.Format(time.DateOnly))
+			return nil, fmt.Errorf("download: the status range ends %s, which must not be after today, %s UTC (the end is not included)", to.Format(time.DateOnly), today.Format(time.DateOnly))
+		}
+		// Databento's symbol repeats every ten years (ESH4 is March 2014 and March
+		// 2024), and only the dates say which contract is meant.
+		if start, end := databento.SchemaRange(contract, databento.SchemaStatus); from.Before(start) || to.After(end) {
+			return nil, fmt.Errorf("download: the status range %s to %s is not inside that of %s, %s to %s", from.Format(time.DateOnly), to.Format(time.DateOnly),
+				contract.Symbol(), start.Format(time.DateOnly), end.Format(time.DateOnly))
 		}
 		return []databentoItem{item(databento.SchemaStatus, from, to)}, nil
 	}

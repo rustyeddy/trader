@@ -170,7 +170,7 @@ func TestDownloadDatabento_RefusesABadRequestBeforeAsking(t *testing.T) {
 		"half a status range": func(r *DatabentoRequest) { r.StatusFrom = day(1, 1) },
 		"empty status range":  func(r *DatabentoRequest) { r.StatusFrom, r.StatusTo = day(1, 2), day(1, 2) },
 		"status hours":        func(r *DatabentoRequest) { r.StatusFrom, r.StatusTo = day(1, 2).Add(time.Hour), day(1, 3) },
-		"status to tomorrow":  func(r *DatabentoRequest) { r.StatusFrom, r.StatusTo = day(3, 1), day(4, 2) },
+		"status to tomorrow":  func(r *DatabentoRequest) { r.Now, r.StatusFrom, r.StatusTo = day(3, 5), day(3, 1), day(3, 6) },
 	} {
 		req := esRequest()
 		change(&req)
@@ -320,21 +320,57 @@ func TestDownloadDatabento_AMalformedResponseIsKeptAndNotBoughtAgain(t *testing.
 	assert.Len(t, f.fetched, 2)
 }
 
-func TestDownloadDatabento_AParsingErrorNeverCarriesTheKey(t *testing.T) {
+func TestDownloadDatabento_AResponseThatHoldsTheKeyIsNeitherKeptNorShown(t *testing.T) {
 	storetest.Root(t)
 	f := newFakeDatabento(t)
 	f.echoKey = true
 	encoded := base64.StdEncoding.EncodeToString([]byte("k-secret:"))
 
-	for _, run := range []string{"bought", "held"} {
-		_, err := f.download(esRequest())
+	_, err := f.download(esRequest())
 
-		require.ErrorIs(t, err, databento.ErrMalformedData, run)
-		assert.ErrorContains(t, err, "[redacted]", run)
-		assert.NotContains(t, err.Error(), "k-secret", run)
-		assert.NotContains(t, err.Error(), encoded, run)
+	require.ErrorIs(t, err, databento.ErrResponse)
+	assert.NotContains(t, err.Error(), "k-secret")
+	assert.NotContains(t, err.Error(), encoded)
+	files := storedFiles(t)
+	require.NotEmpty(t, files, "the definition was bought first")
+	for _, name := range files {
+		data, err := store.Read(name)
+		require.NoError(t, err)
+		assert.NotContains(t, string(data), "k-secret", name)
+		assert.NotContains(t, string(data), encoded, name)
 	}
-	assert.Len(t, f.fetched, 2, "the second run replays what is stored")
+}
+
+// Databento's ESH4 is March 2014 and March 2024: dates outside the contract's own
+// range would store another contract's messages under this one's name.
+func TestDownloadDatabento_StatusOutsideTheContractsRangeIsRefused(t *testing.T) {
+	storetest.Root(t)
+	f := newFakeDatabento(t)
+	status := func(from, to string) DatabentoRequest {
+		req := esRequest()
+		var err error
+		req.StatusFrom, err = time.Parse(time.DateOnly, from)
+		require.NoError(t, err)
+		req.StatusTo, err = time.Parse(time.DateOnly, to)
+		require.NoError(t, err)
+		return req
+	}
+
+	for _, r := range [][2]string{
+		{"2014-01-06", "2014-01-10"}, // ESH2014's
+		{"2023-11-29", "2023-12-05"},
+		{"2024-03-10", "2024-03-17"},
+	} {
+		_, err := f.download(status(r[0], r[1]))
+		assert.ErrorContains(t, err, "is not inside that of ESH2024, 2023-11-30 to 2024-03-16", r)
+	}
+	assert.Zero(t, f.costs)
+	assert.Empty(t, f.fetched)
+	assert.Empty(t, storedFiles(t))
+
+	_, err := f.download(status("2023-11-30", "2024-03-16"))
+	require.NoError(t, err, "the whole range")
+	assert.Equal(t, []string{"status 2023-11-30T00:00:00Z 2024-03-16T00:00:00Z"}, f.fetched)
 }
 
 // cancelAfterFetch cancels the run as soon as the bars have arrived.

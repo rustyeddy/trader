@@ -56,12 +56,13 @@ func ContractRange(c marketdata.FuturesContract) (start, end time.Time) {
 	return start, c.LastTradeDate().AddDate(0, 0, 1)
 }
 
-// SchemaRange is ContractRange for one schema. A definition request starts at
-// midnight UTC: otherwise Databento leaves out that day's snapshot records, and
-// may overstate the cost.
+// SchemaRange is ContractRange for one schema. Only bars start inside a day. A
+// definition request starts at midnight UTC: otherwise Databento leaves out that
+// day's snapshot records, and may overstate the cost. Status is asked for by
+// whole UTC days.
 func SchemaRange(c marketdata.FuturesContract, schema string) (start, end time.Time) {
 	start, end = ContractRange(c)
-	if schema == SchemaDefinition {
+	if schema != SchemaBars {
 		start = start.Truncate(24 * time.Hour)
 	}
 	return start, end

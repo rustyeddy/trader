@@ -36,6 +36,9 @@ func TestContractRange(t *testing.T) {
 		assert.Equal(t, end, defEnd)
 		barStart, _ := SchemaRange(c, SchemaBars)
 		assert.Equal(t, start, barStart)
+		statusStart, statusEnd := SchemaRange(c, SchemaStatus)
+		assert.Equal(t, defStart, statusStart, symbol)
+		assert.Equal(t, end, statusEnd, symbol)
 	}
 }
 

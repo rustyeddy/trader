@@ -1,6 +1,7 @@
 package databento
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -13,7 +14,6 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -216,7 +216,8 @@ func (c *Client) Cost(ctx context.Context, req Request) (string, error) {
 
 // Fetch downloads the request's records as CSV (timeseries.get_range). Databento
 // bills it, so it is never retried. A body that cannot be read whole returns no
-// data.
+// data, and so does one that holds the key or its Basic encoding: the body is
+// kept unchanged and quoted in errors, so it must never carry them.
 func (c *Client) Fetch(ctx context.Context, req Request) (Response, error) {
 	v, err := req.form()
 	if err != nil {
@@ -243,31 +244,12 @@ func (c *Client) Fetch(ctx context.Context, req Request) (Response, error) {
 	if len(body) > maxBody {
 		return Response{}, fmt.Errorf("%w: %s is larger than %d bytes", ErrResponse, req.Schema, maxBody)
 	}
-	return Response{Body: body, Status: resp.StatusCode, Warnings: warnings(resp.Header, secrets)}, nil
-}
-
-// Scrub removes the key and its Basic encoding from err's text, keeping its
-// classification. It is for errors made from a response body, saved or new,
-// which quote what Databento sent. When the key cannot be had to look for, the
-// text is withheld.
-func (c *Client) Scrub(ctx context.Context, err error) error {
-	if err == nil {
-		return nil
-	}
-	key, kerr := c.credential.Key(context.WithoutCancel(ctx))
-	if key == "" {
-		if kerr == nil {
-			kerr = errors.New("the key is not set")
+	for _, secret := range secrets {
+		if bytes.Contains(body, []byte(secret)) {
+			return Response{}, fmt.Errorf("%w: %s: the body holds the API key, so it is not kept", ErrResponse, req.Schema)
 		}
-		return &scrubbed{msg: "databento: error text withheld, the key to redact from it is unavailable: " + kerr.Error(), cause: err}
 	}
-	secrets := secretsOf(key)
-	// An error quotes a value with %q, which may escape it.
-	for _, s := range secretsOf(key) {
-		quoted := strconv.Quote(s)
-		secrets = append(secrets, quoted[1:len(quoted)-1])
-	}
-	return scrub(err, secrets...)
+	return Response{Body: body, Status: resp.StatusCode, Warnings: warnings(resp.Header, secrets)}, nil
 }
 
 // secretsOf is the texts that give the key away: itself and its Basic encoding.

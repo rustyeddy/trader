@@ -270,21 +270,25 @@ func TestClient_NeverPutsTheKeyInAnError(t *testing.T) {
 	assert.NotContains(t, err.Error(), testKey)
 }
 
-func TestClientScrub_RedactsAQuotedKeyAndWithholdsWithoutOne(t *testing.T) {
-	client, _ := serve(t, func(http.ResponseWriter, *http.Request) {})
-	client.credential = fixedKey(`k"ey`)
-	cancelled, cancel := context.WithCancel(context.Background())
-	cancel()
+// A body is saved unchanged and quoted in errors, now and on a later replay with
+// another key, so one that holds the key must not get out of the client.
+func TestFetch_RefusesABodyThatHoldsTheKey(t *testing.T) {
+	encoded := base64.StdEncoding.EncodeToString([]byte(testKey + ":"))
+	for name, secret := range map[string]string{"key": testKey, "basic encoding": encoded} {
+		for _, status := range []int{http.StatusOK, http.StatusPartialContent} {
+			client, requests := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, barsBody+"row with "+secret+"\n")
+			})
 
-	err := client.Scrub(cancelled, fmt.Errorf("%w: symbol %q", ErrMalformedData, `k"ey`))
-	require.ErrorIs(t, err, ErrMalformedData)
-	assert.Equal(t, `databento: malformed data: symbol "[redacted]"`, err.Error())
-	require.NoError(t, client.Scrub(context.Background(), nil))
+			got, err := client.Fetch(context.Background(), testRequest(t))
 
-	client.credential = fixedKey("")
-	err = client.Scrub(context.Background(), fmt.Errorf("%w: symbol %q", ErrMalformedData, testKey))
-	require.ErrorIs(t, err, ErrMalformedData)
-	assert.NotContains(t, err.Error(), testKey)
+			require.ErrorIs(t, err, ErrResponse, name)
+			assert.Zero(t, got, name)
+			assert.NotContains(t, err.Error(), secret, name)
+			assert.Equal(t, 1, *requests, name)
+		}
+	}
 }
 
 func TestScrub_KeepsTheClassification(t *testing.T) {

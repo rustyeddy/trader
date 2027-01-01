@@ -1,6 +1,8 @@
 // Package databento is Trader's client for Databento's historical CME futures
 // data (GLBX.MDP3, ADR-103): it quotes and fetches one contract's records, keeps
-// every billed response exactly as received, and writes the raw files from it.
+// every response received whole exactly as it came, and writes the raw files from
+// it. A response cut off while it arrives is not kept, and Databento may bill the
+// part it sent.
 //
 // It parses and maps only. It reads no environment: the transport supplies the
 // API key through Credential. Only this package turns a Trader contract into

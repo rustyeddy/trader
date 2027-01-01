@@ -170,7 +170,8 @@ Without `--from` and `--to` it downloads the contract's definition and its hourl
 bars, from the 18:00 New York opening of the first trade date of the month of the
 previous quarterly expiry to the contract's last trade date; a live contract up to
 the start of the current UTC day. With both (`YYYY-MM-DD`) it downloads only the
-status messages of that range. `--interval` does not apply.
+status messages of that range, which must lie inside the contract's own (for
+`ESH2024`, 2023-11-30 to 2024-03-16). `--interval` does not apply.
 
 Databento charges for every request, so:
 
@@ -182,8 +183,9 @@ Databento charges for every request, so:
   rewritten from it, free. A live contract that has grown is downloaded again
   whole. A status range that only partly overlaps a stored one is refused.
 - `--force` buys again even if stored.
-- A request is never retried. A failed or interrupted run keeps what it received,
-  and the next one uses it.
+- A request is never retried. A response received whole is saved first, and a later
+  run that it covers uses it, free. One cut off while it arrives is not saved, and
+  Databento may bill the part it sent.
 
 The definition must agree with Trader's tick size, multiplier, currency and expiry,
 or the download stops before the bars are bought. Databento's warnings (degraded or
