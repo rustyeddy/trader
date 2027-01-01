@@ -37,8 +37,8 @@
 // embedded CalendarUSEquityV3.
 //
 // The package also holds CalendarCMEEquityIndexV1, the calendar and hourly
-// trading hours of ES and MES. No file or series uses it yet, and it is still to
-// be checked against CME's status messages (#895).
+// trading hours of ES and MES. No file or series uses it yet. Its hours
+// agree with CME's status messages (#909).
 //
 // The path is authoritative (a header naming another partition is an error), and
 // writes are atomic. Nothing here reads the environment or the clock; the build
