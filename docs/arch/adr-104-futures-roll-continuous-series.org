@@ -1,0 +1,215 @@
+#+TITLE: ADR-104: ES and MES roll rule and continuous series for historical studies
+#+STARTUP: overview indent
+
+* Status
+
+Proposed (2027-01-01, #925). Nothing is implemented, and nothing may be until the
+owner accepts it. The decisions asked for are at the end.
+
+If accepted it amends ADR-103 in part: a /read/ may join contracts of one root. A
+build still never does, and stored files, schema and backtest results do not
+change. It does not let the engine trade a future (ADR-103, Consequences).
+
+* Context
+
+ADR-103 keeps one unadjusted series per contract and left rolls to a later ADR. A
+contract gives about 70 daily bars, so a long indicator needs several joined.
+Successive contracts trade at different prices (about 60 to 65 points for ES in
+2024), so joining them as they are puts a step into the series that no one earned.
+
+Held: ESH2024 to ESZ2024 and MESH2024 to MESZ2024, =h1= and =d1= (#919; inventory
+in PR #928). That is three rolls in one year. The December 2024 roll cannot be
+examined: ESH2025 is not held and its hours run past the calendar.
+
+* Decision
+
+** 1. When the active contract changes
+
+Let =R= be the Monday of the week of the expiring contract's third Friday. The
+expiring contract is active for trade dates before =R=; the next quarterly
+contract is active from trade date =R=. The change happens only at the 18:00 New
+York opening of that session. It never reverses.
+
+If =R= is not a trade date, the change is at the first trade date after it. ES and
+MES use the same date.
+
+This is CME's published customary roll date for equity index futures, "the Monday
+prior to the third Friday of the expiration month" ([[https://web.archive.org/web/20231212093229/https:/www.cmegroup.com/trading/equity-index/rolldates.html][roll dates page]], read only as a
+search excerpt of the archived copy; fetching it directly returned nothing).
+
+** 2. What is known when
+
+The rule needs only the calendar, so the date is known long before the switch, and
+no volume, price or later observation chooses it.
+
+The price difference of a roll, the /offset/, is new close minus old close of the
+latest hourly bar that both contracts have within trade date =R-1= (the last trade
+date before =R=). It is available at that bar's =AvailableAt=: in all six observed
+rolls 17:00 New York on the Friday, before the Sunday 18:00 switch. With no common
+hour in =R-1= there is no offset and the read fails; no older or later price is
+substituted.
+
+=AvailableAt= is Trader's modeled time (=scheduled-close-v1=,
+=cme-session-close-v1=), not an observed delivery time. A read with =as_of= sees a
+roll only if its offset was available by then.
+
+** 3. The continuous series
+
+It is computed when read, from the published contract series. Nothing new is
+published and no adjusted price is stored.
+
+- Every bar is a whole bar of one contract, with that contract's symbol, actual
+  prices, volume and =AvailableAt=. No bar mixes contracts.
+- The read also gives the roll table: =R=, old and new contract, the measured hour,
+  both prices, the offset and its =AvailableAt=, and the input versions.
+- Indicators take *forward-adjusted* prices: =actual - cumulative offset=, where
+  the cumulative offset is the sum of the offsets of all rolls from the series'
+  first contract to the bar's contract. Offsets are quarter points, subtracted
+  exactly in =num=. Volume is not adjusted.
+- The first contract has a cumulative offset of zero. Its identity is part of the
+  result, so a series starting elsewhere has different levels and says so. A
+  window later in the history is computed from the same first contract.
+
+Forward adjustment never changes a value once given, so a replay at any =as_of=
+sees the prefix of the full series. Back adjustment rewrites all history at every
+roll, with offsets not yet known at the time.
+
+A level taken from adjusted prices, such as a stop, is turned into the contract's
+price by adding the bar's cumulative offset.
+
+** 4. Profit is counted per contract, never from adjusted prices
+
+A position held across a switch is two trades: close the old contract at its own
+price and open the new one at its own price, each with its costs, at the first
+opening of session =R=. The difference between those two prices is neither profit
+nor loss. How the engine does this belongs to the ADR that lets it value futures,
+including what happens to orders pending at a switch.
+
+** 5. Missing data
+
+- A missing hour or daily bar of the active contract is a gap of the continuous
+  series. It is never filled from the other contract.
+- Completeness judges each contract only over its active dates, plus the measured
+  hour. Gaps outside them do not disqualify the read.
+- A trade date whose active contract is not held is missing. The series does not
+  stay on the old contract after =R-1=.
+
+ESZ2024 shows why the second point matters. Its only gap, 2024-09-02 10:00 UTC
+(Labor Day, trade date 2024-09-03, which therefore has no daily bar), falls while
+ESU2024 is active. A strict =h1= read of ESZ2024 from 2024-09-01 fails; one from
+2024-09-12 22:00 UTC succeeds. ESU2024 has the hour, so the continuous series has
+no gap there.
+
+With the contracts held, a continuous ES or MES series covers trade dates
+2023-12-11 to 2024-12-13. The dates 2023-12-01 to 12-08 belong to ESZ2023 and
+those from 2024-12-16 to ESH2025.
+
+* The three observed rolls
+
+Read on 2027-01-01 from =/srv/data= with =service.ReadBars= (read-only) by a
+throwaway program that is not committed. Prices and offsets are observed. The
+choice of =R= and of the fill at the next opening is the proposal.
+
+** Volume
+
+New contract's daily volume as a multiple of the old one's:
+
+| Roll       | =R=        | ES at R-1 | ES at R | MES at R-1 | MES at R |
+|------------+------------+-----------+---------+------------+----------|
+| March to June | 2024-03-11 |      0.30 |    1.56 |       0.18 |     1.84 |
+| June to September | 2024-06-17 |      0.38 |    2.31 |       0.19 |     3.52 |
+| September to December | 2024-09-16 |      0.28 |    1.40 |       0.08 |     1.65 |
+
+On every trade date where both have a daily bar, in all six pairs, the old
+contract traded more before =R= and the new one from =R= on. The one date that
+could not be compared is ES trade date 2024-09-03.
+
+A rule of "switch the session after the new contract first trades more" would have
+switched one session later than proposed, in all six.
+
+** Offsets
+
+Points. "Fill step" is new open minus old open in the first hour of session =R=.
+Times are UTC.
+
+| Root | Roll | Measured hour | Old close | New close | Offset | Cumulative | Fill step |
+|------+------+---------------+-----------+-----------+--------+------------+-----------|
+| ES  | H to M | 03-08 21:00 | 5132.00 | 5196.25 | 64.25 |  64.25 | 63.00 |
+| ES  | M to U | 06-14 20:00 | 5435.75 | 5500.25 | 64.50 | 128.75 | 64.50 |
+| ES  | U to Z | 09-13 20:00 | 5626.75 | 5687.50 | 60.75 | 189.50 | 61.25 |
+| MES | H to M | 03-08 21:00 | 5132.00 | 5195.75 | 63.75 |  63.75 | 64.50 |
+| MES | M to U | 06-14 20:00 | 5435.50 | 5500.50 | 65.00 | 128.75 | 64.50 |
+| MES | U to Z | 09-13 20:00 | 5626.50 | 5687.75 | 61.25 | 190.00 | 61.75 |
+
+The closes are last trades of the hour, not simultaneous quotes, and no calendar
+spread data is held.
+
+** The step is not profit
+
+One long contract, bought at the opening of trade date =R-1= in the old contract,
+rolled at the first opening of =R=, and marked at the close of =R= in the new one.
+Points, before costs; ES is 50 dollars a point and MES 5. Fills at a bar's opening
+price are an assumption.
+
+| Root | Roll | Entry | Old exit | New entry | Mark | Old leg + new leg = true | Unadjusted join | Adjusted |
+|------+------+-------+----------+-----------+------+--------------------------+-----------------+----------|
+| ES  | H to M | 5159.25 | 5132.50 | 5195.50 | 5191.00 | -26.75 - 4.50 = -31.25 |  31.75 | -32.50 |
+| ES  | M to U | 5436.00 | 5435.50 | 5500.00 | 5547.25 | -0.50 + 47.25 = 46.75  | 111.25 |  46.75 |
+| ES  | U to Z | 5598.50 | 5622.75 | 5684.00 | 5694.75 | 24.25 + 10.75 = 35.00  |  96.25 |  35.50 |
+| MES | H to M | 5158.50 | 5131.50 | 5196.00 | 5190.75 | -27.00 - 5.25 = -32.25 |  32.25 | -31.50 |
+| MES | M to U | 5436.25 | 5435.50 | 5500.00 | 5547.25 | -0.75 + 47.25 = 46.50  | 111.00 |  46.00 |
+| MES | U to Z | 5597.00 | 5623.00 | 5684.75 | 5694.50 | 26.00 + 9.75 = 35.75   |  97.50 |  36.25 |
+
+The unadjusted join (mark minus entry) exceeds the true result by exactly the fill
+step. In March it turns an ES loss of 1,562.50 dollars into a gain of 1,587.50. A
+short position has the same error with the sign reversed.
+
+The adjusted difference differs from the true result by fill step minus offset
+(-1.25 to +0.75 here), because the offset is measured on Friday and the fills are
+on Sunday evening. That is why section 4 forbids taking profit from it.
+
+* Consequences
+
+- One rule, known in advance, with no dependency on data being complete.
+- It rests on three rolls of one year. Volume agreeing in 2024 does not show that
+  it does in other years. CME is reported to have published a rule of eight
+  calendar days before expiry until 2022, so earlier history needs its own check.
+- A switch moved by a holiday needs the calendar of that year. Trader takes expiry
+  as the third Friday; a year in which that is a holiday needs that looked at
+  before it is built.
+- Differences between adjusted prices (moving averages, ATR, breakouts in points)
+  are free of the step. Ratios are not: percent and log returns, percentage stops
+  and sizing by notional must use actual prices of one contract.
+- Adjusted levels are not traded prices, and drift from them by the cumulative
+  offset (190 points after three rolls).
+
+* Alternatives considered
+
+- *Switch by volume.* It follows the market if habits change, but switches a
+  session late in all six observed cases, needs both contracts' daily bars (ES
+  2024-09-03 has only one), differs in principle between ES and MES, and cannot be
+  known in advance.
+- *A fixed count of days before expiry* (for example eight). It agrees with no
+  current CME statement and was not better supported by the data.
+- *Back adjustment.* The latest levels would be real, but every roll rewrites
+  history.
+- *Ratio adjustment.* It keeps percent returns but needs division and rounding of
+  prices.
+- *No adjustment.* Indicators would see each step as a market move.
+- *A published, stored continuous series*, as ADR-100's composite. It gives a file
+  identity, but adds a series, a schema question and a rebuild chain for something
+  cheap to compute.
+- *CME settlement prices for the offset.* Held only as evidence, not a series
+  (ADR-103 section 9).
+- *Databento's continuous symbols.* Already rejected by ADR-103.
+
+* Decisions for the owner
+
+1. *Roll date:* the Monday of expiry week, by calendar (recommended), or volume.
+2. *Adjustment:* forward, additive (recommended), back adjustment, or none with
+   each study handling the step.
+3. *Form:* computed when read (recommended) or a published series.
+4. *Offset:* latest common hourly close of =R-1=, failing if there is none
+   (recommended).
+5. *Scope:* rolls before 2024 are to be checked against data when that history is
+   acquired, before this rule is used for it (recommended).
