@@ -119,7 +119,7 @@ func countHoles(q *marketdata.Qualification, req QualifyRequest, got LoadResult,
 				return err
 			}
 			beyond := append(outside(from, minTime(to, first), stale), outside(maxTime(from, end), to, stale)...)
-			if err := markMonths(uncovered, calendar, req.Instrument, beyond); err != nil {
+			if err := markMonths(uncovered, calendar, req.Instrument, canonical.Interval(req.Interval), beyond); err != nil {
 				return err
 			}
 			from, to = maxTime(from, first), minTime(to, end)
@@ -187,7 +187,7 @@ func missingBars(req QualifyRequest, data *DataInfo, calendar string, from, to, 
 		return in, err
 	}
 	if data != nil {
-		unexplained, err = canonical.CountTradeExpected(calendar, req.Instrument, data.AvailabilityPolicy, from, to, asOf, hole)
+		unexplained, err = canonical.CountTradeExpected(calendar, req.Instrument, interval, data.AvailabilityPolicy, from, to, asOf, hole)
 	} else {
 		unexplained, err = canonical.CountExpected(interval, from, to, asOf, hole)
 	}
@@ -196,11 +196,11 @@ func missingBars(req QualifyRequest, data *DataInfo, calendar string, from, to, 
 
 // markMonths adds to months the first instant of each UTC month in which a
 // session of the calendar could open inside one of the parts.
-func markMonths(months map[time.Time]bool, calendar, instrument string, parts [][2]time.Time) error {
+func markMonths(months map[time.Time]bool, calendar, instrument string, interval canonical.Interval, parts [][2]time.Time) error {
 	for _, p := range parts {
 		from := p[0].UTC()
 		for m := time.Date(from.Year(), from.Month(), 1, 0, 0, 0, 0, time.UTC); m.Before(p[1]); m = m.AddDate(0, 1, 0) {
-			open, err := canonical.NextTradeOpening(calendar, instrument, maxTime(from, m))
+			open, err := canonical.NextTradeOpening(calendar, instrument, interval, maxTime(from, m))
 			if err != nil {
 				return err
 			}

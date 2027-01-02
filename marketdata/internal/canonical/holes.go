@@ -149,7 +149,7 @@ func KnownHolesIn(source, instrument string, i Interval, calendar string, from, 
 		}
 		var n int
 		if calendar != "" {
-			n, err = CountTradeExpected(calendar, instrument, PolicyUSEquityCloseV2, start, end, always, nil)
+			n, err = CountTradeExpected(calendar, instrument, i, PolicyUSEquityCloseV2, start, end, always, nil)
 		} else {
 			n, err = CountExpected(i, start, end, always, nil)
 		}

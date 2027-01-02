@@ -84,8 +84,10 @@ type tradeMetaJSON struct {
 	SnapshotFingerprint string `json:"snapshot_fingerprint"`
 	SnapshotAsOf        string `json:"snapshot_as_of"`
 	Feed                string `json:"feed,omitempty"`
-	// Composition is written last, and only for a composed series (ADR-100).
+	// Composition is written only for a composed series (ADR-100).
 	Composition Composition `json:"composition,omitzero"`
+	// DerivedFrom is written last, and only for a derived series (ADR-103).
+	DerivedFrom Derivation `json:"derived_from,omitzero"`
 }
 
 func withTrade(m metaJSON, t TradeMeta) tradeMetaJSON {
@@ -96,7 +98,7 @@ func withTrade(m metaJSON, t TradeMeta) tradeMetaJSON {
 		PriceBasis: t.PriceBasis, Currency: t.Currency, VolumeUnit: t.VolumeUnit,
 		Adjustment: string(t.Adjustment), AdjustmentEvidence: string(t.AdjustmentEvidence),
 		SnapshotFingerprint: t.SnapshotFingerprint, SnapshotAsOf: t.SnapshotAsOf, Feed: t.Feed,
-		Composition: t.Composition,
+		Composition: t.Composition, DerivedFrom: t.DerivedFrom,
 	}
 }
 
@@ -110,7 +112,7 @@ func (m tradeMetaJSON) split() (metaJSON, *TradeMeta) {
 			PriceBasis: m.PriceBasis, Currency: m.Currency, VolumeUnit: m.VolumeUnit,
 			Adjustment: Adjustment(m.Adjustment), AdjustmentEvidence: Evidence(m.AdjustmentEvidence),
 			SnapshotFingerprint: m.SnapshotFingerprint, SnapshotAsOf: m.SnapshotAsOf, Calendar: m.Calendar,
-			Feed: m.Feed, Composition: m.Composition,
+			Feed: m.Feed, Composition: m.Composition, DerivedFrom: m.DerivedFrom,
 		}
 }
 

@@ -339,7 +339,7 @@ var ErrNotLoadable = errors.New("service: series not loadable")
 
 // The sources whose canonical data LoadSeries reads: OANDA's quote bars,
 // Stooq's (ADR-095) and Alpaca's SIP (ADR-098) daily trade bars, and
-// Databento's hourly trade bars of futures contracts (ADR-103).
+// Databento's hourly and daily trade bars of futures contracts (ADR-103).
 const (
 	SourceOANDA     = "oanda"
 	SourceStooq     = stooq.Source
@@ -429,8 +429,8 @@ var equityDefaults = []string{SourceComposite, SourceAlpaca, SourceStooq}
 // decided on #821. Alpaca is the primary US equity source and Stooq a historical
 // one: an instrument that a trade-price source has at interval reads from the first
 // of equityDefaults that has it, so an equity moves to Alpaca as soon as Trader
-// supplies it there (#812). A futures contract at h1 reads from SourceDatabento,
-// the only source with that series. Any other instrument, an FX pair, reads from
+// supplies it there (#812). A futures contract at h1 or d1 reads from
+// SourceDatabento, the only source with those series. Any other instrument, an FX pair, reads from
 // SourceOANDA. One read is from one source: instruments whose defaults differ are
 // an error that asks for a source. The manifest marks the dataset each series
 // resolves to as its default.
@@ -486,10 +486,10 @@ func readableSource(source string, instruments []string, interval string) (strin
 }
 
 // supportedList is what source has, for an error message: the symbols at d1, or
-// for databento, whose contracts are not listed, its interval and its contracts.
+// for databento, whose contracts are not listed, its intervals and its contracts.
 func supportedList(source string) string {
 	if source == SourceDatabento {
-		return "h1, for ES and MES contracts, such as ESH2024"
+		return "h1 and d1, for ES and MES contracts, such as ESH2024"
 	}
 	return strings.Join(mdservice.SupportedInstruments(source, "d1"), ", ")
 }

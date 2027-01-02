@@ -223,6 +223,7 @@ func seriesState(ctx context.Context, s SeriesInventory, now time.Time) (SeriesI
 		}
 	}
 	var first *canonical.Header
+	derived := derivedCheck{source: s.Source, instrument: s.Instrument}
 	for n, k := range keys {
 		name := fmt.Sprintf("%04d-%02d", k.Year, int(k.Month))
 		if n > 0 {
@@ -265,6 +266,13 @@ func seriesState(ctx context.Context, s SeriesInventory, now time.Time) (SeriesI
 			attention("%s differs from %04d-%02d in %s", name, first.Key.Year, int(first.Key.Month), diff)
 		}
 		if reason := staleReason(k, h.Meta); reason != "" {
+			attention("%s stale: %s", name, reason)
+		}
+		reason, err := derived.reason(h.Meta)
+		if err != nil {
+			return s, err
+		}
+		if reason != "" {
 			attention("%s stale: %s", name, reason)
 		}
 		if h.Bad > 0 {
@@ -315,7 +323,7 @@ func latestExpected(source, instrument string, interval canonical.Interval, m ca
 	if err != nil {
 		return time.Time{}, firstLine(err), nil
 	}
-	session, err := canonical.LatestTradeSession(calendar, instrument, m.AvailabilityPolicy, now)
+	session, err := canonical.LatestTradeSession(calendar, instrument, interval, m.AvailabilityPolicy, now)
 	if errors.Is(err, canonical.ErrOutsideCalendar) {
 		return time.Time{}, firstLine(err), nil
 	}

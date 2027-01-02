@@ -56,15 +56,25 @@ type seriesProfile struct {
 // service imports no provider, so it is spelled here.
 const sourceDatabento = "databento"
 
-// profileOf is the profile of a series: its entry in profiles, or, for an h1
-// series of source databento whose instrument is a futures contract, the profile
-// every such contract shares (ADR-103), with the currency of its root. Contracts
-// have no entries of their own: a market adds one every quarter.
+// profileOf is the profile of a series: its entry in profiles, or, for an h1 or
+// d1 series of source databento whose instrument is a futures contract, the
+// profile every such contract shares (ADR-103), with the currency of its root.
+// The two differ only in their availability policy. Contracts have no entries of
+// their own: a market adds one every quarter.
 func profileOf(id seriesID) (seriesProfile, bool) {
 	if p, ok := profiles[id]; ok {
 		return p, true
 	}
-	if id.source != sourceDatabento || id.interval != string(canonical.H1) {
+	if id.source != sourceDatabento {
+		return seriesProfile{}, false
+	}
+	var policy string
+	switch canonical.Interval(id.interval) {
+	case canonical.H1:
+		policy = canonical.PolicyScheduledCloseV1
+	case canonical.D1:
+		policy = canonical.PolicyCMESessionCloseV1
+	default:
 		return seriesProfile{}, false
 	}
 	c, err := marketdata.ParseFuturesContract(id.instrument)
@@ -72,7 +82,7 @@ func profileOf(id seriesID) (seriesProfile, bool) {
 		return seriesProfile{}, false
 	}
 	return seriesProfile{currency: c.Root.Currency.String(), adjustment: canonical.AdjustmentUnadjusted,
-		evidence: canonical.EvidenceDocumented, policy: canonical.PolicyScheduledCloseV1,
+		evidence: canonical.EvidenceDocumented, policy: policy,
 		calendar: canonical.CalendarCMEEquityIndexV1, volumeUnit: canonical.VolumeContracts}, true
 }
 
@@ -160,14 +170,15 @@ var (
 		calendar: canonical.CalendarUSEquityV3, volumeUnit: canonical.VolumeShares}
 )
 
-// SupportsSeries reports whether BuildSeries has the market rules of a series.
+// SupportsSeries reports whether Trader has the market rules of a series: one
+// BuildSeries builds, or a databento d1 series, which BuildDaily derives.
 func SupportsSeries(source, instrument, interval string) bool {
 	_, ok := profileOf(seriesID{source, instrument, interval})
 	return ok
 }
 
 // SupportedInstruments lists, in order, the instruments of the source whose
-// series at interval BuildSeries has the market rules of and that are listed one
+// series at interval Trader has the market rules of and that are listed one
 // by one. Futures contracts (source databento) are not: they are known by their
 // symbol (SupportsSeries), so that source lists none.
 func SupportedInstruments(source, interval string) []string {
@@ -380,7 +391,7 @@ func BuildSeries(ctx context.Context, s Snapshot, builtAt time.Time) (SeriesBuil
 	if err != nil {
 		return SeriesBuild{}, err
 	}
-	previous, changes, err := compareOnDisk(ctx, profile.calendar, id.instrument, from, files)
+	previous, changes, err := compareOnDisk(ctx, profile.calendar, id.instrument, canonical.Interval(id.interval), from, files)
 	if err != nil {
 		return SeriesBuild{}, err
 	}
@@ -449,6 +460,10 @@ func checkSnapshot(s Snapshot) (seriesID, seriesProfile, error) {
 	profile, ok := profileOf(id)
 	if !ok {
 		return none, seriesProfile{}, fmt.Errorf("%w: %s %s %s", ErrUnsupportedSeries, id.source, id.instrument, id.interval)
+	}
+	if id.source == sourceDatabento && id.interval == string(canonical.D1) {
+		return none, seriesProfile{}, fmt.Errorf("%w: %s %s %s is derived from the h1 series: only BuildDaily builds it",
+			ErrUnsupportedSeries, id.source, id.instrument, id.interval)
 	}
 	if Composes(id.source, id.instrument, id.interval) == s.Composition.IsZero() {
 		return none, seriesProfile{}, fmt.Errorf("%w: %s %s %s: a composed series, and only one, records its composition", ErrUnsupportedSeries,
@@ -611,7 +626,7 @@ func finishBar(symbol string, r marketdata.SourceRow, open, available time.Time)
 // new version would silently drop it), and compares the
 // snapshot's bars, and the sessions missing between them, with those on disk.
 // previous is the snapshot of the latest month on disk that could be read.
-func compareOnDisk(ctx context.Context, calendar, instrument string, from canonical.Series, files []canonical.File) (previous string, c Changes, err error) {
+func compareOnDisk(ctx context.Context, calendar, instrument string, interval canonical.Interval, from canonical.Series, files []canonical.File) (previous string, c Changes, err error) {
 	existing, err := from.Months()
 	if err != nil {
 		return "", Changes{}, err
@@ -642,7 +657,7 @@ func compareOnDisk(ctx context.Context, calendar, instrument string, from canoni
 			old[b.Time.Unix()] = b
 		}
 	}
-	oldGaps, err := canonical.TradeGapsWith(calendar, instrument, sortedBars(old), nil)
+	oldGaps, err := canonical.TradeGapsWith(calendar, instrument, interval, sortedBars(old), nil)
 	if err != nil {
 		return "", Changes{}, err
 	}
@@ -661,7 +676,7 @@ func compareOnDisk(ctx context.Context, calendar, instrument string, from canoni
 		}
 	}
 	c.Removed = len(old)
-	gaps, err := canonical.TradeGapsWith(calendar, instrument, bars, nil)
+	gaps, err := canonical.TradeGapsWith(calendar, instrument, interval, bars, nil)
 	if err != nil {
 		return "", Changes{}, err
 	}

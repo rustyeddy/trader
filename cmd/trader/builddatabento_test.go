@@ -14,6 +14,7 @@ import (
 
 	"github.com/rustyeddy/trader/internal/store"
 	"github.com/rustyeddy/trader/internal/store/storetest"
+	"github.com/rustyeddy/trader/service"
 )
 
 // esHours are made-up hourly bars of ESH2024's last session: 2024-03-14 18:00
@@ -120,6 +121,48 @@ func TestDataBuildDatabento_ABadRowIsPublishedAndFails(t *testing.T) {
 	assert.NoError(t, err, "published")
 }
 
+func TestDataBuildDatabento_DailyBuildStatusAndAudit(t *testing.T) {
+	root := storetest.Root(t)
+	downloadES(t, root, esHours())
+	_, _, err := runApp(t, databentoApp(), esArgs(root, "build")...)
+	require.NoError(t, err)
+
+	out, _, err := runApp(t, databentoApp(), esArgs(root, "build", "--interval", "d1")...)
+
+	require.NoError(t, err)
+	assert.Contains(t, out, "databento/versions/ESH2024/d1/")
+	assert.Contains(t, out, "data: built from h1 version ")
+	assert.Contains(t, out, "total: built 1, unchanged 0, replaced 0; good bars 1\n")
+	assert.NotContains(t, out, "no daily bar")
+
+	// The one bar opens on 2024-03-14 at 22:00 UTC, where esRange starts.
+	d1 := append([]string{"--interval", "d1"}, esRange...)
+	out, _, err = runApp(t, databentoApp(), esArgs(root, "status", d1...)...)
+	require.NoError(t, err)
+	assert.Contains(t, out, "; built from h1 version ")
+	assert.Contains(t, out, "ESH2024: 1 bars\n")
+	out, _, err = runApp(t, databentoApp(), esArgs(root, "audit", d1...)...)
+	require.NoError(t, err)
+	assert.Contains(t, out, "; built from h1 version ")
+	assert.Contains(t, out, "audit: OK\n")
+}
+
+func TestDataBuildDatabento_DailyListsAMissingDayAndNeedsTheHourlySeries(t *testing.T) {
+	root := storetest.Root(t)
+	downloadES(t, root, esHours(3))
+
+	out, _, err := runApp(t, databentoApp(), esArgs(root, "build", "--interval", "d1")...)
+	assert.ErrorIs(t, err, service.ErrNotPublished)
+	assert.ErrorContains(t, err, "build the h1 series first")
+	assert.Contains(t, out, "ESH2024: nothing published")
+
+	_, _, err = runApp(t, databentoApp(), esArgs(root, "build")...)
+	require.NoError(t, err)
+	out, _, err = runApp(t, databentoApp(), esArgs(root, "build", "--interval", "d1")...)
+	require.NoError(t, err, "a missing day does not fail the command")
+	assert.Contains(t, out, "ESH2024: 2024-03-15: no daily bar, 1 of 16 expected hours missing\n")
+}
+
 func TestDataBuildDatabento_Refusals(t *testing.T) {
 	root := storetest.Root(t)
 	base := []string{"data", "build", "--data-root", root, "--source", "databento"}
@@ -130,7 +173,7 @@ func TestDataBuildDatabento_Refusals(t *testing.T) {
 		"--input does not apply":         {"--instrument", "ESH2024", "--input", "x"},
 		"--member does not apply":        {"--instrument", "ESH2024", "--member", "x"},
 		"--snapshot-as-of does not":      {"--instrument", "ESH2024", "--snapshot-as-of", "2024-01-01"},
-		"has only h1":                    {"--instrument", "ESH2024", "--interval", "d1"},
+		"has only h1 and d1":             {"--instrument", "ESH2024", "--interval", "m1"},
 		"not a futures contract":         {"--instrument", "SPY"},
 		"no raw files":                   {"--instrument", "ESH2024"},
 	} {

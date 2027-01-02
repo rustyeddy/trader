@@ -234,9 +234,37 @@ trader data audit --data-root /srv/data --source databento --instrument ESH2024 
   file is reported `missing`, also one after the expiry or before the download
   starts, as for every source.
 - `trader data rebuild --source databento --instrument ESH2024 --snapshot sha256:<hex>`
-  rebuilds from the archived input.
+  rebuilds the `h1` series from the archived input.
 - **A futures contract cannot be backtested**: this makes the data readable, no
   more.
+
+Daily bars are built from the published hourly ones (ADR-103 section 8), and read
+with `--interval d1`:
+
+```sh
+trader data build --data-root /srv/data --source databento --instrument ESH2024 --interval d1
+trader data audit --data-root /srv/data --source databento --instrument ESH2024 --interval d1 \
+    --from 2023-12-01 --to 2024-03-16
+```
+
+- There is one bar per CME trade date: the first hour's open, the highest high,
+  the lowest low, the last hour's close (the last trade, **not** the settlement
+  price) and the summed volume.
+- A bar opens when its session opens, usually 18:00 New York the evening before,
+  and is available when the session's last expected hour is
+  (`cme-session-close-v1`): 17:00, 14:00 on an early close, 10:00 on expiry day.
+- A bar is in the month, UTC, of the instant it **opens**. The trade date
+  2024-03-01 opens 2024-02-29 23:00 UTC, so its bar is in February's file, and
+  `--from 2024-03-01` does not include it.
+- A trade date missing any expected hour gets **no** bar. The build lists it and
+  publishes the other days. A read reports it as a gap, which `--allow-missing`
+  accepts, only when it lies **between** two stored daily bars. One before the
+  first bar or after the last is not a gap between bars, so check the build's
+  list for those.
+- The files are under `databento/versions/<contract>/d1/`. They record the `h1`
+  version they were built from. **Once the `h1` series changes, the daily months
+  are stale and are not read: build `d1` again.** `trader data rebuild` does not
+  apply to `d1`.
 
 ### trader data build
 

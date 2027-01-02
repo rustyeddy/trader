@@ -181,7 +181,8 @@ func UnfetchedHistory(k SeriesKey, from string, firstBar, now time.Time) (*Histo
 		}
 		missing = !prev.Before(start)
 	} else {
-		_, ok, err := canonical.FirstTradeSessionIn(p.calendar, k.Instrument, canonical.PolicyUSEquityCloseV2, start, firstBar, now)
+		_, ok, err := canonical.FirstTradeSessionIn(p.calendar, k.Instrument, canonical.Interval(k.Interval),
+			canonical.PolicyUSEquityCloseV2, start, firstBar, now)
 		if err != nil {
 			return nil, err
 		}

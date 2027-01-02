@@ -67,7 +67,7 @@ only, needs no token and makes no network call. The data root is --data-root, th
 	fl.StringVar(&f.dataRoot, "data-root", "", "data root (default: "+envDataRoot+", then marketdata.root in the config file, then "+store.DefaultRoot+")")
 	fl.StringVar(&f.source, "source", "", sourceFlagUsage)
 	fl.StringSliceVar(&f.instruments, "instrument", nil, "instrument, such as EURUSD or SPY; repeat or separate with commas (default for oanda: marketdata.instruments)")
-	fl.StringVar(&f.interval, "interval", "", "h1 or d1 (default: marketdata.interval for oanda, d1 for stooq, alpaca and composite, h1 for databento)")
+	fl.StringVar(&f.interval, "interval", "", "h1 or d1 (default: marketdata.interval for oanda, d1 for stooq, alpaca and composite, h1 for databento, which has both)")
 	fl.StringVar(&f.from, "from", "", "first instant, UTC: YYYY-MM-DD or RFC 3339 (required)")
 	fl.StringVar(&f.to, "to", "", "end of the range, exclusive, UTC: YYYY-MM-DD or RFC 3339 (required)")
 	fl.BoolVar(&f.allowBad, "allow-bad", false, "accept months that have bad records (their good bars load)")
@@ -81,10 +81,14 @@ const (
 	sourceFlagUsage = "where the data came from: oanda, stooq, alpaca, databento or composite (default: the instruments' default source)"
 	sourceHelp      = `With no --source, each instrument reads from its default source (#821):
 composite, then Alpaca, then Stooq for a US equity, databento for a futures
-contract at h1, and oanda for a pair.
---source databento reads the hourly trade bars of an ES or MES contract such as
-ESH2024 (ADR-103), judged on the CME equity-index calendar: closed hours are not
-gaps and a missing open hour is unexplained. --instrument is required,
+contract, and oanda for a pair. A contract named with neither --source nor
+--interval reads databento h1.
+--source databento reads the trade bars of an ES or MES contract such as
+ESH2024 (ADR-103), hourly (h1) or daily (d1), judged on the CME equity-index
+calendar: closed hours are not gaps, and a missing open hour, or for d1 a
+missing trade date, between two stored bars is unexplained (the d1 build also
+lists trade dates missing before the first bar or after the last). A d1 series
+is stale once the h1 series changes. --instrument is required,
 --interval defaults to h1, and the config file's instrument list and interval
 are not used.
 --source oanda reads OANDA's quote bars and judges them on the FX
@@ -111,8 +115,9 @@ instrument list and interval are not used.`
 // (service.DefaultSource, #821): composite, Alpaca or Stooq for a US equity,
 // databento for a futures contract, OANDA for a pair, judged at --interval, in
 // lower case as resolveRange reads it, or, when that is not set, d1, the only
-// interval an equity has (so a contract, which has only h1, defaults to databento
-// only with --interval h1); with no --instrument it is OANDA. For stooq, alpaca, composite and databento the config
+// interval an equity has; with no --instrument it is OANDA. A contract has both
+// h1 and d1, so with neither --source nor --interval it resolves to databento
+// and then reads h1. For stooq, alpaca, composite and databento the config
 // file's instrument list and interval describe the OANDA data and are not used:
 // --instrument is required and --interval defaults to d1, or h1 for databento.
 func (a *app) resolveSourceRange(cmd *cobra.Command, f buildFlags, source string) (rangeOptions, error) {
@@ -244,6 +249,9 @@ func dataText(d service.SeriesData) string {
 	}
 	if !d.Composition.IsZero() {
 		out += "; composed: " + compositionText(d.Composition)
+	}
+	if !d.DerivedFrom.IsZero() {
+		out += "; built from " + d.DerivedFrom.Interval + " version " + d.DerivedFrom.Version
 	}
 	return out
 }

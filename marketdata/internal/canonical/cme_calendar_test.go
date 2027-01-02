@@ -43,6 +43,37 @@ func assertCMEExpected(t *testing.T, c CMEContract, at time.Time, want bool) {
 	assert.Equal(t, want, got, "expected at %s", at.Format(time.RFC3339))
 }
 
+func TestCMEEquityIndexTradeDate(t *testing.T) {
+	june := CMEContract{Year: 2024, Month: time.June}
+	for _, tc := range []struct {
+		name string
+		open time.Time
+		want time.Time
+	}{
+		{"an evening", cmeHour(t, time.March, 4, 18), utc(2024, 3, 5, 0)},
+		{"a morning", cmeHour(t, time.March, 5, 9), utc(2024, 3, 5, 0)},
+		{"the evening before a halt day", cmeHour(t, time.February, 18, 18), utc(2024, 2, 20, 0)},
+		{"a halt day", cmeHour(t, time.February, 19, 12), utc(2024, 2, 20, 0)},
+		{"the evening of a halt day", cmeHour(t, time.February, 19, 18), utc(2024, 2, 20, 0)},
+	} {
+		got, err := CMEEquityIndexTradeDate(june, tc.open)
+		require.NoError(t, err, tc.name)
+		assert.Equal(t, tc.want, got, tc.name)
+	}
+	for name, tc := range map[string]struct {
+		open time.Time
+		want error
+	}{
+		"the daily break": {cmeHour(t, time.March, 5, 17), ErrNonSession},
+		"a weekend":       {cmeHour(t, time.March, 9, 12), ErrNonSession},
+		"off the hour":    {cmeHour(t, time.March, 5, 9).Add(time.Minute), ErrMisaligned},
+		"outside":         {utc(2025, 2, 3, 12), ErrOutsideCalendar},
+	} {
+		_, err := CMEEquityIndexTradeDate(june, tc.open)
+		assert.ErrorIs(t, err, tc.want, name)
+	}
+}
+
 func TestCMEEquityIndexCalendar_Table(t *testing.T) {
 	days, err := cmeEquityIndexCalendar()
 	require.NoError(t, err)

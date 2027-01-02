@@ -285,6 +285,46 @@ func TestDatabentoSeries_AMissingHourFailsStatusAndAudit(t *testing.T) {
 	assert.ErrorIs(t, err, ErrAuditFailed)
 }
 
+func TestBuildDatabentoDaily_ReadByStatusAndAudit(t *testing.T) {
+	storetest.Root(t)
+	ctx := context.Background()
+	esDownload(t, esRetrieved, esHours())
+	hourly, err := esBuild(t)
+	require.NoError(t, err)
+	var reported []PartitionResult
+
+	got, err := BuildDatabentoDaily(ctx, nil, DatabentoBuildRequest{Instrument: "ESH2024", BuiltAt: esRetrieved},
+		func(r PartitionResult) { reported = append(reported, r) })
+
+	require.NoError(t, err)
+	assert.Equal(t, hourly.Version, got.HourlyVersion)
+	assert.NotEmpty(t, got.Version)
+	assert.Empty(t, got.Missing)
+	require.Len(t, reported, 1)
+	assert.Equal(t, 1, reported[0].Good)
+
+	// No source is named: a contract at d1 reads from databento.
+	req := LoadRequest{Instruments: []string{"ESH2024"}, Interval: "d1",
+		From: esFirst, To: time.Date(2024, 4, 1, 0, 0, 0, 0, time.UTC)}
+	status, err := Status(ctx, nil, req)
+	require.NoError(t, err)
+	assert.Equal(t, SourceDatabento, status.Source)
+	require.NotNil(t, status.Instruments[0].Data)
+	assert.Equal(t, Derivation{Interval: "h1", Version: hourly.Version}, status.Instruments[0].Data.DerivedFrom)
+	assert.Equal(t, 1, status.Instruments[0].Bars)
+
+	report, err := Audit(ctx, nil, AuditRequest{Instruments: req.Instruments, Interval: "d1", From: req.From, To: req.To})
+	require.NoError(t, err)
+	assert.Nil(t, report.Instruments[0].MissingTail)
+	assert.Equal(t, marketdata.CoverageComplete, report.Instruments[0].Qualification.State)
+
+	for _, source := range []string{"", SourceDatabento} {
+		_, err := RunBacktest(ctx, nil, BacktestRequest{Source: source, Instruments: []string{"ESH2024"},
+			Interval: "d1", From: req.From, To: req.To})
+		assert.ErrorContains(t, err, `source "databento" is not supported`, "source %q", source)
+	}
+}
+
 func TestDatabento_BacktestAndUnknownContractsAreRefused(t *testing.T) {
 	storetest.Root(t)
 	for _, source := range []string{"", SourceDatabento} {
@@ -298,5 +338,5 @@ func TestDatabento_BacktestAndUnknownContractsAreRefused(t *testing.T) {
 	}
 	_, err := LoadSeries(context.Background(), nil, LoadRequest{Source: SourceDatabento, Instruments: []string{"NQH2024"},
 		Interval: "h1", From: esFirst, To: esLast})
-	assert.ErrorContains(t, err, `databento has only h1, for ES and MES contracts, such as ESH2024, not "NQH2024" "h1"`)
+	assert.ErrorContains(t, err, `databento has only h1 and d1, for ES and MES contracts, such as ESH2024, not "NQH2024" "h1"`)
 }

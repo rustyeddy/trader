@@ -82,7 +82,23 @@ type TradeMeta struct {
 	// joined (ADR-100): the zero value for a series from one provider, and then
 	// not written.
 	Composition Composition
+	// DerivedFrom names the published series of the same instrument that this one
+	// was computed from, and is required for CME daily bars (ADR-103): the zero
+	// value otherwise, and then not written.
+	DerivedFrom Derivation
 }
+
+// Derivation is the published series a derived series was computed from: its
+// interval, such as "h1", and its version (ADR-098). It is comparable, so it is
+// part of TradeMeta's equality and of Meta.SameBuild.
+type Derivation struct {
+	Interval string `json:"interval"`
+	Version  string `json:"version"`
+}
+
+// IsZero reports whether d is the zero Derivation: a series not derived from
+// another.
+func (d Derivation) IsZero() bool { return d == Derivation{} }
 
 // Composition is the identity of a series composed from two published trade-price
 // series of one instrument and interval (ADR-100): the sessions before Cutover
@@ -171,11 +187,12 @@ type tradeCombination struct {
 }
 
 // tradeCombinations are the valid combinations: US equity daily bars, and CME
-// equity-index futures hourly bars (ADR-103).
+// equity-index futures hourly and daily bars (ADR-103).
 var tradeCombinations = []tradeCombination{
 	{D1, PolicyUSEquityCloseV2, CalendarUSEquityV3, VolumeShares},
 	{D1, PolicyUSEquityOvernightV1, CalendarUSEquityV3, VolumeShares},
 	{H1, PolicyScheduledCloseV1, CalendarCMEEquityIndexV1, VolumeContracts},
+	{D1, PolicyCMESessionCloseV1, CalendarCMEEquityIndexV1, VolumeContracts},
 }
 
 // checkTradeMeta holds the file-level rules of canonical-trade-v1.
@@ -219,6 +236,14 @@ func (f File) checkTradeMeta() error {
 	if strings.Trim(m.Feed, lowerDigits) != "" {
 		return bad("feed %q is not lower-case letters and digits", m.Feed)
 	}
+	if m.Calendar == CalendarCMEEquityIndexV1 && f.Key.Interval == D1 {
+		if d := m.DerivedFrom; d.Interval != string(H1) || validVersion(d.Version) != nil {
+			return bad("a CME daily series is derived from a version of the h1 series, not from interval %q version %q",
+				d.Interval, d.Version)
+		}
+	} else if !m.DerivedFrom.IsZero() {
+		return bad("only a CME daily series records what it is derived from")
+	}
 	if !m.Composition.IsZero() {
 		return m.Composition.Check()
 	}
@@ -226,14 +251,19 @@ func (f File) checkTradeMeta() error {
 }
 
 // checkTradeBar holds the rules of canonical-trade-v1 for one bar: the trade
-// series alone, opening and available when its session does, or, under the CME
-// calendar, at an expected hour of the contract and available when it ends.
+// series alone, opening and available when its session does. Under the CME
+// calendar an hourly bar opens at an expected hour of the contract and is
+// available when it ends, and a daily bar opens at a session open and is
+// available when the session's last expected hour ends.
 func (f File) checkTradeBar(b marketdata.Bar) error {
 	at := b.Time.UTC().Format(time.RFC3339)
 	if !b.Bid.IsZero() || !b.Ask.IsZero() || !b.Mid.IsZero() {
 		return fmt.Errorf("%w: bar %s has a bid, ask or mid series, which %s does not store", ErrMalformedData, at, SchemaTrade)
 	}
 	if f.Meta.Trade.Calendar == CalendarCMEEquityIndexV1 {
+		if f.Key.Interval == D1 {
+			return f.checkCMEDailyBar(b)
+		}
 		return f.checkCMEBar(b)
 	}
 	s, err := TradeSessionAt(f.Meta.Trade.Calendar, b.Time)
@@ -247,6 +277,24 @@ func (f File) checkTradeBar(b marketdata.Bar) error {
 	if !b.AvailableAt.Equal(available) {
 		return fmt.Errorf("%w: bar %s is available at %s, but %s gives %s", ErrMalformedData, at,
 			b.AvailableAt.UTC().Format(time.RFC3339), f.Meta.AvailabilityPolicy, available.Format(time.RFC3339))
+	}
+	return nil
+}
+
+// checkCMEDailyBar holds the calendar rules of a daily futures bar.
+func (f File) checkCMEDailyBar(b marketdata.Bar) error {
+	at := b.Time.UTC().Format(time.RFC3339)
+	c, err := cmeContractOf(f.Key.Symbol)
+	if err != nil {
+		return err
+	}
+	s, err := cmeSessionAt(c, b.Time)
+	if err != nil {
+		return fmt.Errorf("%w: bar %s: %w", ErrMalformedData, at, err)
+	}
+	if !b.AvailableAt.Equal(s.Available) {
+		return fmt.Errorf("%w: bar %s is available at %s, but %s gives %s", ErrMalformedData, at,
+			b.AvailableAt.UTC().Format(time.RFC3339), f.Meta.AvailabilityPolicy, s.Available.UTC().Format(time.RFC3339))
 	}
 	return nil
 }
