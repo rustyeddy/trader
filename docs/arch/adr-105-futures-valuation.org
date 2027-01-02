@@ -265,8 +265,17 @@ phase, at the open. Two times are recorded apart:
 With =h1= the first bar of =R= is available an hour after it opens; with =d1=, only
 at the session's close, although the fill is effective at the evening opening.
 
+*One cutoff: =AvailableAt=.* A backtest's range stays half-open on opening time,
+=[from, to)=, as today. A futures run also admits a bar only if its =AvailableAt=
+is *not after* =to=, the same inclusive test a bar read applies to =as_of=
+(=AvailableAt <= as_of=). A bar that opens before =to= and is available after it
+is not processed: no fill of any kind, no mark, no closeout. This one boundary
+governs the expiry exit, its fallback and the end-of-run report. Runs of other
+markets are not changed by this ADR.
+
 *Eligible bar:* the first observed bar of the same contract whose trade date is
-=R= or later, opening before the contract's last trade and inside the run's range.
+=R= or later, opening before the contract's last trade, and admitted:
+=from <= time < to= and =AvailableAt <= to=.
 
 - A strict run fails to load on an unexplained gap, as today, so it does not skip
   one.
@@ -291,12 +300,31 @@ it could trigger.
 submitted if that is already known from the calendar, and otherwise cancelled in
 the first frame of =R=. It never fills.
 
-*End of run,* without reading past the run's range:
+*End of run.* A position still open when the admitted bars are used up stays
+open, marked at the last admitted bar's close. The end of a run never forces a
+close, fills an order, invents a settlement or realizes profit or loss. An
+expiry exit whose eligible bar is admitted is not an end-of-run close: it fills,
+also when that bar is the run's last.
 
-| The run's range                                                 | A position still open                 |
-|-----------------------------------------------------------------+---------------------------------------|
-| ends before =R='s first expected bar is available               | left open and marked, as any run does |
-| reaches that time, and no eligible bar was observed in range    | the run fails; no price is invented   |
+| At the end of the run                                             | A position still open                               |
+|-------------------------------------------------------------------+-----------------------------------------------------|
+| =R='s first expected bar has =AvailableAt= after =to=             | open and marked; the exit is not yet due            |
+| it has =AvailableAt= at or before =to=, and no bar was eligible   | open and marked; reported as *expiry exit unfilled* |
+
+The second case needs missing data (or a run past the last trade with none of
+those bars). Its mark is the last observed close, not a value at expiry.
+
+*Boundary examples,* ESH2024, =R= = 2024-03-11, a position already open:
+
+| Bars | =to= (UTC)       | First eligible-date bar: opens, available  | Result                                     |
+|------+------------------+--------------------------------------------+--------------------------------------------|
+| =h1= | 2024-03-10 22:00 | 03-10 22:00, 03-10 23:00                   | not selected (=time < to= fails); open     |
+| =h1= | 2024-03-10 22:30 | 03-10 22:00, 03-10 23:00                   | straddles =to=; open                       |
+| =h1= | 2024-03-10 23:00 | 03-10 22:00, 03-10 23:00                   | equal: admitted; exit at the 22:00 open    |
+| =d1= | 2024-03-11 12:00 | 03-10 22:00, 03-11 21:00                   | straddles =to=; open                       |
+| =d1= | 2024-03-11 21:00 | 03-10 22:00, 03-11 21:00                   | equal: admitted; exit at the 22:00 open    |
+| =h1=, 22:00 bar missing | 2024-03-10 23:30 | 03-10 23:00, 03-11 00:00   | straddles; open, expiry exit unfilled      |
+| =h1=, 22:00 bar missing | 2024-03-11 00:00 | 03-10 23:00, 03-11 00:00   | equal: admitted; exit at the 23:00 open    |
 
 A run is over dated contracts, so with this rule one ES contract offers about one
 quarter of tradable time.
@@ -457,6 +485,6 @@ fees. The price of 2024-03-15 plays no part.
 |  7 | Spread and slippage       | Not modelled; run is research-only                                  | An assumed allowance                                   |
 |  8 | Expiry cut-off            | No opens from =R=; calendar exit at =R='s first price               | Later cut-off; cash settlement                         |
 |  9 | Expiry priority           | The exit beats stops, targets, closes and opens                     | Protection first                                       |
-| 10 | Expiry with no price      | Next eligible bar in a gap-tolerant run; none in range fails the run | Leave open and report it                               |
+| 10 | Expiry with no price      | Next eligible bar in a gap-tolerant run; none leaves it open, reported | Fail the run                                          |
 | 11 | Entry buffer              | Calibrate before the run's start; overlap recorded =buffer-in-sample= | Refuse an overlapping run; state a value now          |
 | 12 | Evidence class            | Research-only, explicit acceptance per run                          | Ordinary run                                           |
