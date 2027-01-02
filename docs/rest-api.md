@@ -188,17 +188,25 @@ Two choices are made per request, each on its own:
   (the first trade date after it, when that is a holiday), opening 18:00 New York
   the evening before.
 - `adjustment`, the prices given for indicators. `forward-additive-v1` subtracts
-  from each contract the sum of the roll offsets from the first contract held;
+  from each contract the sum of the roll offsets from the series' first contract;
   `none` gives actual prices. A roll's offset is the new close minus the old close
   in the latest hour both have in the trade date before the switch. It is available
   when the last expected hour of that date is.
 
 Another value, or either parameter on any other series, is `400 invalid_request`.
 
+The series starts with the March 2024 contract (`ESH2024`, `MESH2024`) from trade
+date 2023-12-11, whatever else is held: rolls before 2024 have not been checked
+against data, so none is applied. Time before it is not judged (the coverage state
+is `unknown`). That contract is also where forward adjustment counts from, so
+acquiring older history does not move the levels.
+
 Each bar has two more fields: `contract`, the dated contract it is of, and
 `adjusted`, its prices for indicators. `trade` stays that contract's **actual**
 prices: take fills and profit from those, never from `adjusted`. The response has
-`continuity`, the same on every page:
+`continuity`, which describes the whole range and is the same on every page **as
+long as the data is not rebuilt between requests**. A cursor does not pin it:
+compare `continuity.fingerprint` between pages, and start again if it changes.
 
 ```json
 "continuity": {
@@ -224,6 +232,9 @@ prices: take fills and profit from those, never from `adjusted`. The response ha
 A roll has no `offset` with `none`, before the offset is available at `as_of`, or
 when no bar of the read needs it and it cannot be taken. `data.snapshot_fingerprint`
 is `continuity.fingerprint`.
+
+A contract with no bar due by `as_of` is not read: it is in no verdict and no
+provenance, though its roll's date is listed.
 
 Coverage judges each contract only while it is active: a gap names its `instrument`
 and is never filled from another contract, and a contract not held is missing.
@@ -714,8 +725,20 @@ res, err := c.Bars(ctx, barclient.Request{Instrument: "EURUSD", Interval: "h1", 
   series](#continuous-futures-series). The result then has `Continuity`, and
   `Contracts[i]` and `Adjusted[i]` for `Bars[i]`. The bars are one `marketdata.Series`
   of the root and hold **actual** prices, which step at each switch: give indicators
-  `Adjusted`. An adjusted price that the continuity does not account for, or a
-  response that does not follow the request's choices, is `ErrMismatch`.
+  `Adjusted`. A response that does not follow the request's choices is
+  `ErrMismatch`, and so, live or saved, is one whose roll table contradicts itself,
+  its `as_of` or its bars. For a study, take indicator input from `Adjusted` and keep
+  the contract and its actual prices for anything about execution:
+
+  ```go
+  for i, bar := range res.Bars {
+    if err := ema.Update(res.Adjusted[i].Close.Float64()); err != nil { // indicators: adjusted
+      return err
+    }
+    contract, fill := res.Contracts[i], bar.Trade.Close // execution: actual
+    // ...
+  }
+  ```
 - `Request.AsRecorded` asks for `session=as_recorded`. `Result.Session` is the selection
   the server reported and `Result.ExcludedBars` the first page's count. A response of the
   other selection, or an `AsRecorded` request a server does not echo, is `ErrMismatch`. So

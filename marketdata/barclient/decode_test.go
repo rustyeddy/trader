@@ -370,8 +370,7 @@ func TestDecode_RefusesContractAndAdjustedPricesThatDoNotFit(t *testing.T) {
 		require.NoError(t, err)
 		return b
 	}
-	good := map[string]any{"root": "ES", "switch": "expiry-week-monday-v1", "adjustment": "forward-additive-v1", "fingerprint": "sha256:x",
-		"contracts": []any{map[string]any{"symbol": "ESM2024", "cumulative_offset": "60"}}}
+	good := forwardContinuity()
 	want := ohlc("5100", "5100", "5100", "5100")
 
 	got, err := barclient.Decode(envelope(good, "ESM2024", want))
@@ -440,4 +439,98 @@ func TestDecode_RefusesAContinuousRootWithoutItsContinuity(t *testing.T) {
 		_, err := decode(body)
 		assert.ErrorIs(t, err, barclient.ErrMismatch, name)
 	}
+}
+
+// forwardContinuity is a forward-adjusted continuity with the March 2024 roll.
+func forwardContinuity() map[string]any {
+	return map[string]any{"root": "ES", "switch": "expiry-week-monday-v1", "adjustment": "forward-additive-v1", "fingerprint": "sha256:x",
+		"first_contract": "ESH2024",
+		"contracts": []any{map[string]any{"symbol": "ESH2024", "cumulative_offset": "0"},
+			map[string]any{"symbol": "ESM2024", "cumulative_offset": "60"}},
+		"rolls": []any{map[string]any{"trade_date": "2024-03-11", "switch_at": "2024-03-10T22:00:00Z", "from": "ESH2024", "to": "ESM2024",
+			"offset": map[string]any{"measured_at": "2024-03-08T21:00:00Z", "from_close": "5100", "to_close": "5160",
+				"difference": "60", "available_at": "2024-03-08T22:00:00Z"}}}}
+}
+
+func TestDecode_RefusesASavedReplayItsRollTableContradicts(t *testing.T) {
+	// saved is a response as of Monday 2024-03-11 01:00 with one bar.
+	saved := func(asOf, contract, adjusted string, change func(c, roll, offset map[string]any)) []byte {
+		c := forwardContinuity()
+		roll := c["rolls"].([]any)[0].(map[string]any)
+		change(c, roll, roll["offset"].(map[string]any))
+		env := map[string]any{"source": "databento", "instrument": "ES", "interval": "h1",
+			"from": "2024-03-11T00:00:00Z", "to": "2024-03-12T00:00:00Z", "continuity": c,
+			"coverage": map[string]any{"from": "2024-03-11T00:00:00Z", "complete": true},
+			"bars": []any{map[string]any{"time": "2024-03-11T00:00:00Z", "available_at": "2024-03-11T01:00:00Z", "volume": 1,
+				"trade": ohlc("5160", "5160", "5160", "5160"), "contract": contract,
+				"adjusted": ohlc(adjusted, adjusted, adjusted, adjusted)}}}
+		if asOf != "" {
+			env["as_of"] = asOf
+		}
+		b, err := json.Marshal(env)
+		require.NoError(t, err)
+		return b
+	}
+	const asOf = "2024-03-11T01:00:00Z"
+	unchanged := func(c, roll, offset map[string]any) {}
+	_, err := barclient.Decode(saved(asOf, "ESM2024", "5100", unchanged))
+	require.NoError(t, err)
+	cumulative := func(c map[string]any, v string) {
+		c["contracts"].([]any)[1].(map[string]any)["cumulative_offset"] = v
+	}
+
+	for name, body := range map[string][]byte{
+		"offset after as_of": saved(asOf, "ESM2024", "5100", func(_, _, o map[string]any) { o["available_at"] = "2024-03-12T22:00:00Z" }),
+		"offset after the switch, no as_of": saved("", "ESM2024", "5100", func(_, _, o map[string]any) {
+			o["available_at"] = "2024-03-12T22:00:00Z"
+		}),
+		"offset before as_of only":    saved("2024-03-08T21:30:00Z", "ESM2024", "5100", unchanged),
+		"cumulative ignores the roll": saved(asOf, "ESM2024", "5160", func(c, _, _ map[string]any) { cumulative(c, "0") }),
+		"cumulative is not the sum":   saved(asOf, "ESM2024", "5140", func(c, _, _ map[string]any) { cumulative(c, "20") }),
+		"difference is not the closes": saved(asOf, "ESM2024", "5140", func(c, _, o map[string]any) {
+			o["difference"] = "20"
+			cumulative(c, "20")
+		}),
+		"no offset for a used contract":     saved(asOf, "ESM2024", "5100", func(_, r, _ map[string]any) { delete(r, "offset") }),
+		"no roll to the contract":           saved(asOf, "ESM2024", "5100", func(c, _, _ map[string]any) { c["rolls"] = []any{} }),
+		"another first contract":            saved(asOf, "ESM2024", "5100", func(c, _, _ map[string]any) { c["first_contract"] = "ESZ2023" }),
+		"the old contract after the switch": saved(asOf, "ESH2024", "5160", unchanged),
+		"an unknown adjustment":             saved(asOf, "ESM2024", "5100", func(c, _, _ map[string]any) { c["adjustment"] = "back" }),
+		"an offset with none": saved(asOf, "ESM2024", "5160", func(c, _, _ map[string]any) {
+			c["adjustment"] = "none"
+			cumulative(c, "0")
+		}),
+		"a broken chain": saved(asOf, "ESM2024", "5100", func(c, _, _ map[string]any) {
+			c["rolls"] = append(c["rolls"].([]any), map[string]any{"switch_at": "2024-06-16T22:00:00Z", "from": "ESH2024", "to": "ESU2024"})
+		}),
+	} {
+		_, err := barclient.Decode(body)
+		assert.ErrorIs(t, err, barclient.ErrMismatch, name)
+		_, err = barclient.DecodeUnverified(body)
+		assert.ErrorIs(t, err, barclient.ErrMismatch, name)
+	}
+}
+
+// A contract two rolls along carries the sum of both offsets.
+func TestDecode_SumsTheOffsetsAlongTheRolls(t *testing.T) {
+	saved := func(cumulative, adjusted string) []byte {
+		c := forwardContinuity()
+		c["contracts"] = append(c["contracts"].([]any), map[string]any{"symbol": "ESU2024", "cumulative_offset": cumulative})
+		c["rolls"] = append(c["rolls"].([]any), map[string]any{"trade_date": "2024-06-17", "switch_at": "2024-06-16T22:00:00Z",
+			"from": "ESM2024", "to": "ESU2024", "offset": map[string]any{"measured_at": "2024-06-14T20:00:00Z", "from_close": "5200",
+				"to_close": "5250", "difference": "50", "available_at": "2024-06-14T21:00:00Z"}})
+		b, err := json.Marshal(map[string]any{"source": "databento", "instrument": "ES", "interval": "h1",
+			"from": "2024-06-17T00:00:00Z", "to": "2024-06-18T00:00:00Z", "continuity": c,
+			"coverage": map[string]any{"from": "2024-06-17T00:00:00Z", "complete": true},
+			"bars": []any{map[string]any{"time": "2024-06-17T00:00:00Z", "available_at": "2024-06-17T01:00:00Z", "volume": 1,
+				"trade": ohlc("5260", "5260", "5260", "5260"), "contract": "ESU2024", "adjusted": ohlc(adjusted, adjusted, adjusted, adjusted)}}})
+		require.NoError(t, err)
+		return b
+	}
+
+	got, err := barclient.Decode(saved("110", "5150"))
+	require.NoError(t, err)
+	assert.Equal(t, "5150", got.Adjusted[0].Close.String())
+	_, err = barclient.Decode(saved("50", "5210"))
+	assert.ErrorIs(t, err, barclient.ErrMismatch, "only the last offset")
 }

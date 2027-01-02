@@ -368,12 +368,8 @@ func decodeContinuity(env wireEnvelope, bars []marketdata.Bar) (*marketdata.Cont
 	if c.Root != env.Instrument || c.Switch == "" || c.Adjustment == "" || c.Fingerprint == "" {
 		return nil, nil, nil, fmt.Errorf("%w: the continuity does not say what was read", ErrMismatch)
 	}
-	if c.Adjustment == marketdata.AdjustNone {
-		for _, k := range c.Contracts {
-			if k.Cumulative != (marketdata.PriceDifference{}) {
-				return nil, nil, nil, fmt.Errorf("%w: %s has an offset and the prices are not adjusted", ErrMismatch, k.Symbol)
-			}
-		}
+	if err := checkRolls(c, env.AsOf, env.Bars, bars); err != nil {
+		return nil, nil, nil, fmt.Errorf("%w: %w", ErrMismatch, err)
 	}
 	contracts, adjusted := make([]string, len(bars)), make([]marketdata.OHLC, len(bars))
 	for i, wb := range env.Bars {
@@ -387,6 +383,94 @@ func decodeContinuity(env wireEnvelope, bars []marketdata.Bar) (*marketdata.Cont
 		contracts[i], adjusted[i] = wb.Contract, want
 	}
 	return &c, contracts, adjusted, nil
+}
+
+// checkRolls reports whether a continuity agrees with itself and with the bars:
+// the rolls form one chain, an offset is the difference of its closes and was
+// available before its switch and by asOf (when there is one), every bar is of
+// the contract its time has on the chain, and that contract's cumulative offset
+// is the sum of the offsets up to it.
+func checkRolls(c marketdata.Continuity, asOf time.Time, wire []wireBar, bars []marketdata.Bar) error {
+	forward := c.Adjustment == marketdata.AdjustForwardAdditiveV1
+	if !forward && c.Adjustment != marketdata.AdjustNone {
+		return fmt.Errorf("unknown price adjustment %q", c.Adjustment)
+	}
+	listed := map[string]marketdata.PriceDifference{}
+	for _, k := range c.Contracts {
+		if _, twice := listed[k.Symbol]; twice {
+			return fmt.Errorf("%s is listed twice", k.Symbol)
+		}
+		if !forward && k.Cumulative != (marketdata.PriceDifference{}) {
+			return fmt.Errorf("%s has an offset and the prices are not adjusted", k.Symbol)
+		}
+		listed[k.Symbol] = k.Cumulative
+	}
+
+	// The chain's first contract: fixed when adjusting, else the first roll's, else
+	// the one contract the bars are of.
+	first := c.FirstContract
+	switch {
+	case forward && first == "":
+		return errors.New("no first contract")
+	case forward && len(c.Rolls) > 0 && c.Rolls[0].From != first:
+		return fmt.Errorf("the rolls start at %s, not at %s", c.Rolls[0].From, first)
+	case !forward && len(c.Rolls) > 0:
+		first = c.Rolls[0].From
+	case !forward && len(wire) > 0:
+		first = wire[0].Contract
+	}
+	// since and until bound when each contract is active; zero is unbounded.
+	since, until := map[string]time.Time{first: {}}, map[string]time.Time{}
+	sum := map[string]marketdata.PriceDifference{first: {}} // of the contracts whose offsets are all given
+	var previous marketdata.Roll
+	for i, r := range c.Rolls {
+		_, again := since[r.To]
+		if r.To == "" || again || r.SwitchAt.IsZero() || i > 0 && (r.From != previous.To || !r.SwitchAt.After(previous.SwitchAt)) {
+			return fmt.Errorf("the roll to %q does not continue the chain", r.To)
+		}
+		previous = r
+		since[r.To], until[r.From] = r.SwitchAt, r.SwitchAt
+		o := r.Offset
+		if o == nil {
+			continue
+		}
+		if !forward {
+			return fmt.Errorf("the roll to %s has an offset and the prices are not adjusted", r.To)
+		}
+		difference, err := marketdata.DifferenceOf(o.FromClose, o.ToClose)
+		switch {
+		case err != nil:
+			return err
+		case o.FromClose.IsZero() || o.ToClose.IsZero() || difference != o.Difference:
+			return fmt.Errorf("the offset to %s is not the difference of its closes", r.To)
+		case o.MeasuredAt.IsZero() || o.AvailableAt.Before(o.MeasuredAt.Add(time.Hour)) || o.AvailableAt.After(r.SwitchAt):
+			return fmt.Errorf("the offset to %s is not available between its measurement and the switch", r.To)
+		case !asOf.IsZero() && o.AvailableAt.After(asOf):
+			return fmt.Errorf("the offset to %s was not available at as_of", r.To)
+		}
+		if before, known := sum[r.From]; known {
+			if sum[r.To], err = before.Add(difference); err != nil {
+				return err
+			}
+		}
+	}
+
+	for i, wb := range wire {
+		at := bars[i].Time
+		from, onChain := since[wb.Contract]
+		end, ends := until[wb.Contract]
+		if !onChain || at.Before(from) || ends && !at.Before(end) {
+			return fmt.Errorf("bar %s is not of the contract the rolls make active, %q", at.UTC().Format(time.RFC3339), wb.Contract)
+		}
+		if !forward {
+			continue
+		}
+		want, known := sum[wb.Contract]
+		if got, ok := listed[wb.Contract]; !known || !ok || got != want {
+			return fmt.Errorf("the cumulative offset of %s is not what the rolls give", wb.Contract)
+		}
+	}
+	return nil
 }
 
 func clone(b json.RawMessage) json.RawMessage {
