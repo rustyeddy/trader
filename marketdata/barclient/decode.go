@@ -349,6 +349,11 @@ func decodePage(src []byte) (Result, string, error) {
 // bar's actual ones. Without a continuity no bar may carry either.
 func decodeContinuity(env wireEnvelope, bars []marketdata.Bar) (*marketdata.Continuity, []string, []marketdata.OHLC, error) {
 	if len(env.Continuity) == 0 || bytes.Equal(env.Continuity, []byte("null")) {
+		// A root's bars are of several contracts: without this they cannot be told
+		// apart, also when there is no bar to show it.
+		if _, root := marketdata.FuturesRootOf(env.Instrument); root && env.Source == sourceDatabento {
+			return nil, nil, nil, fmt.Errorf("%w: a continuous series without a continuity", ErrMismatch)
+		}
 		for _, wb := range env.Bars {
 			if wb.Contract != "" || wb.Adjusted != nil {
 				return nil, nil, nil, fmt.Errorf("%w: a contract or adjusted prices without a continuity", ErrMismatch)
@@ -362,6 +367,13 @@ func decodeContinuity(env wireEnvelope, bars []marketdata.Bar) (*marketdata.Cont
 	}
 	if c.Root != env.Instrument || c.Switch == "" || c.Adjustment == "" || c.Fingerprint == "" {
 		return nil, nil, nil, fmt.Errorf("%w: the continuity does not say what was read", ErrMismatch)
+	}
+	if c.Adjustment == marketdata.AdjustNone {
+		for _, k := range c.Contracts {
+			if k.Cumulative != (marketdata.PriceDifference{}) {
+				return nil, nil, nil, fmt.Errorf("%w: %s has an offset and the prices are not adjusted", ErrMismatch, k.Symbol)
+			}
+		}
 	}
 	contracts, adjusted := make([]string, len(bars)), make([]marketdata.OHLC, len(bars))
 	for i, wb := range env.Bars {

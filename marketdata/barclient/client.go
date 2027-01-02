@@ -72,6 +72,9 @@ func (c Client) Bars(ctx context.Context, req Request) (Result, error) {
 	if err := validateRequest(req); err != nil {
 		return Result{}, err
 	}
+	// As the server reads them, so that what it names back compares equal.
+	req.Switch = marketdata.SwitchRule(strings.ToLower(strings.TrimSpace(string(req.Switch))))
+	req.Adjustment = marketdata.PriceAdjustment(strings.ToLower(strings.TrimSpace(string(req.Adjustment))))
 	// Parse before appending the path, and never put the URL in an error: it may
 	// carry credentials the consumer logs.
 	base, err := url.Parse(c.BaseURL)
