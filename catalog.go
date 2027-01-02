@@ -150,9 +150,10 @@ func newMarket(e marketConfig) (*market, error) {
 	// The supported valuation contract (ADR-088, ADR-099, ADR-105): a currency
 	// pair settling in its quote currency, or an equity or an ETF priced in its
 	// settlement currency, with a multiplier of 1; or a dated ES or MES contract
-	// on its root's terms, with its root's multiplier. A future is valued only:
-	// account.size refuses its orders; account.applyFill refuses opens
-	// but can close a held position to realize its P&L.
+	// on its root's terms, with its root's multiplier. A future's orders are not
+	// enabled: account.size refuses them; account.applyFill refuses opens
+	// but can close a held position to realize its P&L. Nor may a future bypass
+	// the entry price bound, so a market or stop entry with no buffer is refused.
 	spec := e.listing.Spec()
 	var base, quote num.Currency
 	multiplier := rateOne
@@ -184,6 +185,9 @@ func newMarket(e marketConfig) (*market, error) {
 	}
 	if !r.maxUnits.IsZero() && r.minUnits.Cmp(r.maxUnits) > 0 {
 		return nil, fmt.Errorf("%w: %q has a minimum of %s above its maximum of %s", errCatalog, e.key, r.minUnits, r.maxUnits)
+	}
+	if r.unbounded && e.instrument.Kind() == instr.KindFuture {
+		return nil, fmt.Errorf("%w: %q is a future and bypasses the price bound", errCatalog, e.key)
 	}
 	if r.entryBuffer != nil && r.entryBufferRate != nil {
 		return nil, fmt.Errorf("%w: %q has an entry buffer both as a price and as a rate", errCatalog, e.key)
@@ -291,6 +295,24 @@ func (m *market) notional(p num.Price, units num.Quantity, currency num.Currency
 		return num.Money{}, err
 	}
 	return n.MulRate(m.multiplier)
+}
+
+// perContract is p, a price or a price distance of one unit of m, times m's
+// multiplier: what sizing divides a budget by, and the notional of a unit at the
+// leverage caps. An amount for a number of units takes the multiplier from
+// notional, lossAt or riskToStop instead, never from both.
+func (m *market) perContract(p num.Price) (num.Price, error) {
+	return p.MulRate(m.multiplier)
+}
+
+// riskToStop is the package function riskToStop in m's quote currency, times
+// m's contract multiplier.
+func (m *market) riskToStop(d direction, units num.Quantity, entry, stop num.Price) (num.Money, error) {
+	risk, err := riskToStop(d, units, entry, stop, m.quote)
+	if err != nil {
+		return num.Money{}, err
+	}
+	return risk.MulRate(m.multiplier)
 }
 
 // isEquity reports whether m is an equity or an ETF: a share, not a currency pair.

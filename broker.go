@@ -414,7 +414,7 @@ func (br *broker) reserved(act *account, except *order) (reservation, error) {
 				return reservation{}, err
 			}
 			mkt, _ := br.markets.lookup(o.instrument)
-			n, err := mkt.unitNotional(o.price, act.currency).MulQuantity(o.units, act.currency)
+			n, err := mkt.notional(o.price, o.units, act.currency)
 			if err != nil {
 				return reservation{}, err
 			}
@@ -468,7 +468,7 @@ func (br *broker) reserved(act *account, except *order) (reservation, error) {
 		if err != nil {
 			return reservation{}, fmt.Errorf("risk of the position on %s: %w", sym, err)
 		}
-		risk, err := riskToStop(pos.direction, pos.units, pos.markPrice, stops[0].price, m.quote)
+		risk, err := m.riskToStop(pos.direction, pos.units, pos.markPrice, stops[0].price)
 		if err == nil {
 			risk, err = fromQuote(risk, rate, act.currency)
 		}

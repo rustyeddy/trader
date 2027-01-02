@@ -337,8 +337,7 @@ func (act *account) size(o *order, reserved reservation) error {
 	if !ok {
 		return fmt.Errorf("size %s: %w: %q", o.action, errUnknownInstrument, o.instrument)
 	}
-	// Sizing, admission and risk amounts do not yet apply the contract
-	// multiplier, so every order for a future is refused (ADR-105).
+	// Futures orders are not enabled (ADR-105): every one is refused.
 	if m.isFuture() {
 		return fmt.Errorf("size %s: %w: orders for a future are not enabled: %s", o.action, errUnsupportedInstrument, m.key)
 	}
@@ -425,19 +424,23 @@ func entryBound(o *order, m *market) (buffer, bound num.Price, bounded bool, err
 // (the first named on a tie):
 //
 //	instrument  = the instrument's maximum units, when it has one
-//	risk        = (equity * riskPct) / (stopDistance + entryBuffer)
-//	margin      = (marginAvailable / marginRate) / price
-//	notional    = maxOrderNotional / price
-//	order_leverage = (equity * maxOrderLeverage) / (price + entryBuffer)
-//	gross_leverage = (equity * maxGrossLeverage - held - pending) / (price + entryBuffer)
-//	aggregate_risk = (equity * maxAggregateRisk - heldRisk - pendingRisk) / (stopDistance + entryBuffer)
+//	risk        = (equity * riskPct) / ((stopDistance + entryBuffer) * multiplier)
+//	margin      = (marginAvailable / marginRate) / (price * multiplier)
+//	notional    = maxOrderNotional / (price * multiplier)
+//	order_leverage = (equity * maxOrderLeverage) / ((price + entryBuffer) * multiplier)
+//	gross_leverage = (equity * maxGrossLeverage - held - pending) / ((price + entryBuffer) * multiplier)
+//	aggregate_risk = (equity * maxAggregateRisk - heldRisk - pendingRisk) / ((stopDistance + entryBuffer) * multiplier)
 //	marginAvailable = equity - usedMargin - reserved.margin
+//
+// The multiplier is the market's contract multiplier (ADR-105): 1 for anything
+// but a future. Planned risk, the risk at the bound and every notional include it
+// too.
 //
 // A research policy (ADR-093) can change which of these is the target and which
 // apply. Under SizingStopRisk, the default, the target is the risk limit. Under
 // SizingEquityFraction it is one more limit,
 //
-//	equity_fraction = (equity * equityFraction) / (price + entryBuffer)
+//	equity_fraction = (equity * equityFraction) / ((price + entryBuffer) * multiplier)
 //
 // and the others, the risk limit included, still apply to it. A disabled
 // per-trade or aggregate risk control removes its limit only; the planned risk
@@ -463,8 +466,8 @@ func entryBound(o *order, m *market) (buffer, bound num.Price, bounded bool, err
 // The entry buffer (entryBound) makes room for the fill to be worse than the
 // sizing price: the sizing also sets the order's price bound, and applyFill
 // rejects a fill past it, so an accepted fill risks no more than the budget to
-// the stop. Planned risk stays units x stopDistance. Margin and notional are
-// judged at the sizing price.
+// the stop. Planned risk stays units x stopDistance x multiplier. Margin and
+// notional are judged at the sizing price.
 //
 // reserved is the margin the broker holds for this account's submitted opens
 // that have not filled yet; without it, orders sized before they fill would
@@ -586,8 +589,20 @@ func (act *account) sizeOpen(o *order, m *market, reserved reservation) error {
 	if err != nil {
 		return fmt.Errorf("size open: %w", err)
 	}
-	capPrice = m.unitNotional(capPrice, act.currency)
-	unitPrice := m.unitNotional(o.price, act.currency)
+	// What one unit, a contract of a future, counts for: the divisors of the
+	// limits below. lossAt and notional apply the multiplier to amounts
+	// themselves, so they take riskDist and o.price as they are.
+	if capPrice, err = m.perContract(m.unitNotional(capPrice, act.currency)); err != nil {
+		return fmt.Errorf("size open: %w", err)
+	}
+	unitPrice, err := m.perContract(m.unitNotional(o.price, act.currency))
+	if err != nil {
+		return fmt.Errorf("size open: %w", err)
+	}
+	riskPer, err := m.perContract(riskDist)
+	if err != nil {
+		return fmt.Errorf("size open: %w", err)
+	}
 	// A limit too large for a Money or a Quantity does not bind: another limit
 	// is smaller. If none fits, the order is refused with the overflow, never
 	// wrapped.
@@ -607,12 +622,12 @@ func (act *account) sizeOpen(o *order, m *market, reserved reservation) error {
 		per    num.Price
 	}{
 		{"equity_fraction", func() (num.Money, error) { return fractionBudget, nil }, capPrice},
-		{"risk", func() (num.Money, error) { return quoteBudget, nil }, riskDist},
+		{"risk", func() (num.Money, error) { return quoteBudget, nil }, riskPer},
 		{"margin", func() (num.Money, error) { return margin.DivRate(m.rules.marginRate) }, unitPrice},
 		{"notional", func() (num.Money, error) { return act.maxOrderNotional, nil }, unitPrice},
 		{"order_leverage", func() (num.Money, error) { return room.order, nil }, capPrice},
 		{"gross_leverage", func() (num.Money, error) { return room.gross, nil }, capPrice},
-		{"aggregate_risk", func() (num.Money, error) { return toQuote(risky.room, riskRate, m.quote) }, riskDist},
+		{"aggregate_risk", func() (num.Money, error) { return toQuote(risky.room, riskRate, m.quote) }, riskPer},
 	} {
 		if !room.capped && (l.name == "order_leverage" || l.name == "gross_leverage") ||
 			!risky.limited && l.name == "aggregate_risk" ||
@@ -746,7 +761,7 @@ func (act *account) sizeStopless(o *order, m *market, reserved reservation) erro
 		return reject(o, o.Time, "%w: %s units need %s of margin, %s available",
 			errInsufficientMargin, units, need, margin)
 	}
-	notional, err := m.unitNotional(o.price, act.currency).MulQuantity(units, act.currency)
+	notional, err := m.notional(o.price, units, act.currency)
 	if err != nil {
 		return fmt.Errorf("size stopless open: %w", err)
 	}
@@ -764,10 +779,14 @@ func (act *account) sizeStopless(o *order, m *market, reserved reservation) erro
 }
 
 // lossAt is the loss of units over the distance dist in m's quote currency,
-// converted into the account currency at rate (none when rate is zero).
+// times m's contract multiplier, converted into the account currency at rate
+// (none when rate is zero).
 func (act *account) lossAt(m *market, dist num.Price, units num.Quantity, rate num.Price) (num.Money, error) {
 	loss, err := dist.MulQuantity(units, m.quote)
 	if err != nil {
+		return num.Money{}, err
+	}
+	if loss, err = loss.MulRate(m.multiplier); err != nil {
 		return num.Money{}, err
 	}
 	return fromQuote(loss, rate, act.currency)
@@ -793,7 +812,8 @@ type sizeLimit struct {
 // or the aggregate risk room over riskDist (the stop distance plus any entry
 // buffer, converted at riskRate), need more margin than is available, or exceed
 // the order notional limit or a leverage cap. capPrice is the notional of a unit
-// at the price plus the buffer.
+// at the price plus the buffer, the multiplier included (market.perContract);
+// riskDist is not multiplied, since lossAt does that.
 func (act *account) overBudget(o *order, m *market, units num.Quantity, riskDist, riskRate num.Price, riskBudget, margin num.Money, room leverageRoom, risky riskRoom, capPrice num.Price) (bool, error) {
 	risk, err := act.lossAt(m, riskDist, units, riskRate) // in the account currency, so the check is there
 	if err != nil {
@@ -803,7 +823,7 @@ func (act *account) overBudget(o *order, m *market, units num.Quantity, riskDist
 	if err != nil {
 		return false, err
 	}
-	notional, err := m.unitNotional(o.price, act.currency).MulQuantity(units, act.currency)
+	notional, err := m.notional(o.price, units, act.currency)
 	if err != nil {
 		return false, err
 	}
@@ -876,6 +896,10 @@ func (act *account) targetUnits(o *order, m *market, equity num.Money, buffer, b
 			return num.Quantity{}, err
 		}
 	}
+	per, err := m.perContract(per)
+	if err != nil {
+		return num.Quantity{}, err
+	}
 	return budget.DivPrice(per)
 }
 
@@ -940,129 +964,27 @@ func (a *account) applyFill(o *order, p num.Price, at time.Time, others reservat
 		if m.isFuture() {
 			return fmt.Errorf("fill %s: %w: orders for a future are not enabled: %s", o.action, errUnsupportedInstrument, m.key)
 		}
-		need, err := a.markets.marginFor(o.instrument, o.units, p, a.currency)
+		atFill, fillRate, err := a.checkOpenFill(o, m, p, others)
 		if err != nil {
 			return err
 		}
-		avail, err := a.marginAvailable()
-		if err != nil {
-			return err
+		opened := &position{
+			instrument: o.instrument,
+			direction:  o.direction,
+			units:      o.units,
+			entryPrice: p,
+			entryTime:  at,
+			markPrice:  p,
+			markQuote:  o.fillQuote,
+			openOrder:  o.id,
 		}
-		short, err := need.Cmp(avail)
-		if err != nil {
-			return err
-		}
-		if short > 0 {
-			return rejected("%w: %s needs %s of margin at the fill, %s available",
-				errInsufficientMargin, o.instrument, need, avail)
-		}
-		notional, err := m.unitNotional(p, a.currency).MulQuantity(o.units, a.currency)
-		if err != nil {
-			return err
-		}
-		tooLarge, err := notional.Cmp(a.maxOrderNotional)
-		if err != nil {
-			return err
-		}
-		if tooLarge > 0 {
-			return rejected("%w: %s is %s at the fill, the limit is %s",
-				errOrderTooLarge, o.instrument, notional, a.maxOrderNotional)
-		}
-		// A stopless open (ADR-097) is admitted on margin and notional alone, as
-		// at a broker: the leverage caps and the aggregate risk limit are for opens
-		// sized from a stop.
 		if o.stopless() {
-			a.positions[o.instrument] = &position{
-				instrument: o.instrument,
-				direction:  o.direction,
-				units:      o.units,
-				entryPrice: p,
-				entryTime:  at,
-				markPrice:  p,
-				markQuote:  o.fillQuote,
-				openOrder:  o.id,
-				stopless:   true,
-			}
-			return nil
+			opened.stopless = true
+		} else {
+			o.risk.atFill, o.risk.fillRate = atFill, fillRate
+			opened.plannedRisk = o.risk.planned
 		}
-		equity, err := a.equity()
-		if err != nil {
-			return err
-		}
-		room, err := a.leverageRoom(equity, others.notional)
-		if err != nil {
-			return err
-		}
-		if which, err := room.over(notional); err != nil {
-			return err
-		} else if which != "" {
-			return rejected("%w: %s over %s at the fill: notional %s, per-order room %s, gross room %s",
-				errLeverageCap, o.instrument, which, notional, room.order, room.gross)
-		}
-		// Recorded, and admitted on only against the aggregate limit: the price
-		// bound above is what limits the order's own risk.
-		var atFill num.Money // unset without a stop; order.validate requires one
-		var fillRate num.Price
-		if !o.stopLoss.IsZero() {
-			// A converted short's planned loss is at the lower of its entry bid and
-			// its stop less the allowance, raised to the spread the fill observed
-			// when that is wider (ADR-096).
-			var spread num.Price
-			if m.converted(a.currency) {
-				if spread, err = o.fillQuote.spread(); err != nil {
-					return fmt.Errorf("risk at fill of %s: %w: %w", o.instrument, errNoConversionQuote, err)
-				}
-			}
-			if fillRate, err = m.lossRate(a.currency, o.direction, o.stopLoss, p, spread); err != nil {
-				return fmt.Errorf("risk at fill of %s: %w", o.instrument, err)
-			}
-			if atFill, err = riskToStop(o.direction, o.units, p, o.stopLoss, m.quote); err != nil {
-				return fmt.Errorf("risk at fill of %s: %w", o.instrument, err)
-			}
-			if atFill, err = fromQuote(atFill, fillRate, a.currency); err != nil {
-				return fmt.Errorf("risk at fill of %s: %w", o.instrument, err)
-			}
-			o.risk.fillAllowance = m.spreadAllowance(a.currency, o.direction, spread)
-		}
-		risky, err := a.riskRoom(equity, others)
-		if err != nil {
-			return err
-		}
-		if risky.limited {
-			if !atFill.IsValid() {
-				return rejected("%w: %s has no stop to measure its risk", errRiskLimit, o.instrument)
-			}
-			if over, err := risky.over(atFill); err != nil {
-				return err
-			} else if over {
-				return rejected("%w: %s risks %s at the fill, the room is %s",
-					errRiskLimit, o.instrument, atFill, risky.room)
-			}
-		}
-		// The price bound limits the entry price, not the rate a converted short's
-		// risk is valued at: a wider spread the fill observed can raise its risk at
-		// the fill inside the bound. The risk at the bound is the most an accepted
-		// fill may risk, so such a fill is rejected, never resized (ADR-096).
-		if atFill.IsValid() && o.risk.atBound.IsValid() {
-			if over, err := atFill.Cmp(o.risk.atBound); err != nil {
-				return err
-			} else if over > 0 {
-				return rejected("%w: %s risks %s at the fill, %s at the bound",
-					errRiskOverBound, o.instrument, atFill, o.risk.atBound)
-			}
-		}
-		o.risk.atFill, o.risk.fillRate = atFill, fillRate
-		a.positions[o.instrument] = &position{
-			instrument:  o.instrument,
-			direction:   o.direction,
-			units:       o.units,
-			entryPrice:  p,
-			entryTime:   at,
-			markPrice:   p,
-			markQuote:   o.fillQuote,
-			openOrder:   o.id,
-			plannedRisk: o.risk.planned,
-		}
+		a.positions[o.instrument] = opened
 	case close:
 		if pos == nil {
 			return rejected("%w: %s", errNoPosition, o.instrument)
@@ -1104,6 +1026,117 @@ func (a *account) applyFill(o *order, p num.Price, at time.Time, others reservat
 		return fmt.Errorf("fill %s: %w", o.action, errUnsupportedAction)
 	}
 	return nil
+}
+
+// checkOpenFill rechecks the open o of m, filling at p, against the margin, the
+// order notional limit, the leverage caps, the aggregate risk limit and the risk
+// at the bound (see applyFill). It returns the risk at the fill and the rate it
+// was converted at, both unset for a stopless open. A fill over a limit is a
+// rejection. It changes no account state; on o it records only the spread
+// allowance of the fill.
+func (a *account) checkOpenFill(o *order, m *market, p num.Price, others reservation) (atFill num.Money, fillRate num.Price, err error) {
+	var noRisk num.Money
+	var noRate num.Price
+	need, err := a.markets.marginFor(o.instrument, o.units, p, a.currency)
+	if err != nil {
+		return noRisk, noRate, err
+	}
+	avail, err := a.marginAvailable()
+	if err != nil {
+		return noRisk, noRate, err
+	}
+	short, err := need.Cmp(avail)
+	if err != nil {
+		return noRisk, noRate, err
+	}
+	if short > 0 {
+		return noRisk, noRate, rejected("%w: %s needs %s of margin at the fill, %s available",
+			errInsufficientMargin, o.instrument, need, avail)
+	}
+	notional, err := m.notional(p, o.units, a.currency)
+	if err != nil {
+		return noRisk, noRate, err
+	}
+	tooLarge, err := notional.Cmp(a.maxOrderNotional)
+	if err != nil {
+		return noRisk, noRate, err
+	}
+	if tooLarge > 0 {
+		return noRisk, noRate, rejected("%w: %s is %s at the fill, the limit is %s",
+			errOrderTooLarge, o.instrument, notional, a.maxOrderNotional)
+	}
+	// A stopless open (ADR-097) is admitted on margin and notional alone, as at a
+	// broker: the leverage caps and the aggregate risk limit are for opens sized
+	// from a stop.
+	if o.stopless() {
+		return noRisk, noRate, nil
+	}
+	equity, err := a.equity()
+	if err != nil {
+		return noRisk, noRate, err
+	}
+	room, err := a.leverageRoom(equity, others.notional)
+	if err != nil {
+		return noRisk, noRate, err
+	}
+	if which, err := room.over(notional); err != nil {
+		return noRisk, noRate, err
+	} else if which != "" {
+		return noRisk, noRate, rejected("%w: %s over %s at the fill: notional %s, per-order room %s, gross room %s",
+			errLeverageCap, o.instrument, which, notional, room.order, room.gross)
+	}
+	// Recorded, and admitted on only against the aggregate limit: the price bound
+	// (applyFill) is what limits the order's own risk. atFill stays unset without
+	// a stop; order.validate requires one.
+	if !o.stopLoss.IsZero() {
+		// A converted short's planned loss is at the lower of its entry bid and
+		// its stop less the allowance, raised to the spread the fill observed
+		// when that is wider (ADR-096).
+		var spread num.Price
+		if m.converted(a.currency) {
+			if spread, err = o.fillQuote.spread(); err != nil {
+				return noRisk, noRate, fmt.Errorf("risk at fill of %s: %w: %w", o.instrument, errNoConversionQuote, err)
+			}
+		}
+		if fillRate, err = m.lossRate(a.currency, o.direction, o.stopLoss, p, spread); err != nil {
+			return noRisk, noRate, fmt.Errorf("risk at fill of %s: %w", o.instrument, err)
+		}
+		if atFill, err = m.riskToStop(o.direction, o.units, p, o.stopLoss); err != nil {
+			return noRisk, noRate, fmt.Errorf("risk at fill of %s: %w", o.instrument, err)
+		}
+		if atFill, err = fromQuote(atFill, fillRate, a.currency); err != nil {
+			return noRisk, noRate, fmt.Errorf("risk at fill of %s: %w", o.instrument, err)
+		}
+		o.risk.fillAllowance = m.spreadAllowance(a.currency, o.direction, spread)
+	}
+	risky, err := a.riskRoom(equity, others)
+	if err != nil {
+		return noRisk, noRate, err
+	}
+	if risky.limited {
+		if !atFill.IsValid() {
+			return noRisk, noRate, rejected("%w: %s has no stop to measure its risk", errRiskLimit, o.instrument)
+		}
+		if over, err := risky.over(atFill); err != nil {
+			return noRisk, noRate, err
+		} else if over {
+			return noRisk, noRate, rejected("%w: %s risks %s at the fill, the room is %s",
+				errRiskLimit, o.instrument, atFill, risky.room)
+		}
+	}
+	// The price bound limits the entry price, not the rate a converted short's
+	// risk is valued at: a wider spread the fill observed can raise its risk at
+	// the fill inside the bound. The risk at the bound is the most an accepted
+	// fill may risk, so such a fill is rejected, never resized (ADR-096).
+	if atFill.IsValid() && o.risk.atBound.IsValid() {
+		if over, err := atFill.Cmp(o.risk.atBound); err != nil {
+			return noRisk, noRate, err
+		} else if over > 0 {
+			return noRisk, noRate, rejected("%w: %s risks %s at the fill, %s at the bound",
+				errRiskOverBound, o.instrument, atFill, o.risk.atBound)
+		}
+	}
+	return atFill, fillRate, nil
 }
 
 // riskToStop is what units entered at entry, in direction d, lose if closed at
