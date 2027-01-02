@@ -1,0 +1,11 @@
+[Unit]
+Description=Nightly market data backup to Dropbox
+# After trader-refresh (02:00); see docs/market-data-backup.org.
+
+[Timer]
+OnCalendar=*-*-* 03:30:00 America/Los_Angeles
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

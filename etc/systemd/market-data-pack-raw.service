@@ -1,0 +1,9 @@
+[Unit]
+Description=Pack closed years of raw market data downloads into Dropbox
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/trader/root.env
+ExecStart=%h/.local/bin/market-data-pack-raw
+Nice=10
+IOSchedulingClass=idle

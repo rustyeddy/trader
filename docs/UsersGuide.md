@@ -735,6 +735,8 @@ installing or upgrading, and after an upgrade copy the unit again and run
 The timer fires at 02:00 America/Los_Angeles, after the US equity session is
 final on Alpaca's free feed (04:15 New York) and the FX daily bar has closed.
 
+To back up the data root, and to restore it, see [market-data-backup.org](market-data-backup.org).
+
 ### Serving the bars over HTTP
 
 ```sh

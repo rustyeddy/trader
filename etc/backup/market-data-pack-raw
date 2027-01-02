@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+# market-data-pack-raw: pack the raw market-data downloads into one archive per
+# source, instrument and closed year, and put them in Dropbox. Packing turns
+# hundreds of thousands of small files into a few hundred archives.
+#
+#   dukascopy/raw/<INSTR>/<YEAR>/  -> raw/dukascopy/<INSTR>/<INSTR>-<YEAR>.tar      (.bi5 is already compressed)
+#   oanda/raw/<INSTR>/<YEAR>/      -> raw/oanda/<INSTR>/<INSTR>-<YEAR>.tar.zst      (CSV)
+#
+# Only years before the current UTC year are packed; the open year still
+# changes. An archive already in the backup is skipped. Each archive has a
+# .manifest beside it (the source's file count, bytes and newest change) and
+# a line in its source's SHA256SUMS; an archive without its line is not up to
+# date, and the next run records it. When a packed year's source has changed
+# since, it is reported and left alone: rerun with --repack to replace it
+# (Dropbox keeps the previous version in its history).
+#
+#   market-data-pack-raw              # pack what is missing
+#   market-data-pack-raw --dry-run    # list what would be packed or is stale
+#   market-data-pack-raw --repack     # also replace stale archives
+#   market-data-pack-raw --only oanda/EURUSD/2015   # one source/instrument/year
+#
+# The source is MARKET_DATA_SRC, else TRADER_DATA_ROOT (the data root Trader's
+# refresh uses, from ~/.config/trader/root.env), else /srv/data; MARKET_DATA_BACKUP
+# overrides the destination.
+set -euo pipefail
+
+src=${MARKET_DATA_SRC:-${TRADER_DATA_ROOT:-/srv/data}}
+dest=${MARKET_DATA_BACKUP:-$HOME/Dropbox/Trading/market-data}/raw
+cache=${XDG_CACHE_HOME:-$HOME/.cache}
+this_year=$(date -u +%Y)
+dry=0 repack=0 only=""
+
+while (($#)); do
+	case $1 in
+	--dry-run | -n) dry=1 ;;
+	--repack) repack=1 ;;
+	--only) only=${2:?--only needs source/INSTR/YEAR}; shift ;;
+	*) echo "usage: market-data-pack-raw [--dry-run] [--repack] [--only source/INSTR/YEAR]" >&2; exit 2 ;;
+	esac
+	shift
+done
+
+[[ -d $(dirname "$dest") ]] || { echo "market-data-pack-raw: $(dirname "$dest") not found; is Dropbox running?" >&2; exit 1; }
+# Refuse rather than pack nothing from a data root that is not there.
+[[ -d $src/oanda/canonical ]] || { echo "market-data-pack-raw: $src/oanda/canonical not found" >&2; exit 1; }
+
+# One packing run per destination at a time: the archive, its manifest and the
+# checksum list are written there, and two runs could leave one run's archive
+# under the other's checksum. The lock is on the destination directory itself,
+# so it holds whatever cache directory or user environment a run has, and leaves
+# no file for Dropbox to upload. A preview writes nothing, so it needs no lock.
+if ((!dry)); then
+	mkdir -p "$dest" "$cache"
+	exec 9<"$dest"
+	flock -n 9 || { echo "market-data-pack-raw: another run is packing into $dest" >&2; exit 1; }
+	# A run killed with SIGKILL leaves its staging directory behind: remove those
+	# more than a day old that no running pack holds locked.
+	while IFS= read -r -d '' old; do
+		flock -n "$old" rm -rf "$old" || true
+	done < <(find "$cache" -maxdepth 1 -type d -name 'market-data-pack.*' -mmin +1440 -print0)
+	# Each run stages in a directory of its own, so no two runs ever share a
+	# staged file, and removes it when it ends, however it ends.
+	stage=$(mktemp -d "$cache/market-data-pack.XXXXXX")
+	trap 'rm -rf "$stage"' EXIT
+	trap 'exit 130' INT
+	trap 'exit 143' TERM HUP
+	exec 8<"$stage"
+	flock 8
+fi
+
+# manifest prints a year directory's file count, total bytes and newest change
+# (to the second: an edit of the same size inside the same second as the newest
+# change is not seen, and neither is it by --repack. Raw downloads are not
+# edited in place, so the manifest stays this coarse, and its format unchanged.)
+manifest() {
+	find "$1" -type f -printf '%s %T@\n' |
+		awk '{n++; b+=$1; if ($2>t) t=$2} END {printf "files %d\nbytes %d\nnewest %d\n", n, b, t}'
+}
+
+# update_sums <source> <archive name> [sha256] removes the archive's line from its
+# source's SHA256SUMS and, when a digest is given, adds the line with it. The new
+# list is built beside the old one and renamed over it, so a failure leaves the
+# previous list whole. A digest must be 64 hex digits, never an empty one. A
+# list that cannot be read fails the update (grep exits 1 for "no line left",
+# 2 for an error): rebuilding it from nothing would lose the other archives' lines.
+update_sums() {
+	local sums=$dest/$1/SHA256SUMS kept rc=0
+	[[ -z ${3-} || $3 =~ ^[0-9a-f]{64}$ ]] || return 1
+	touch "$sums"
+	kept=$(grep -v "  $2\$" "$sums") || rc=$?
+	((rc <= 1)) || return 1
+	{ [[ -z $kept ]] || printf '%s\n' "$kept"; [[ -z ${3-} ]] || printf '%s  %s\n' "$3" "$2"; } | sort -k2 >"$sums.new" &&
+		mv "$sums.new" "$sums" || { rm -f "$sums.new"; return 1; }
+}
+
+packed=0 skipped=0 stale=0 failed=0 summed=0
+for source in dukascopy oanda; do
+	for idir in "$src/$source/raw"/*/; do
+		[[ -d $idir ]] || continue
+		inst=$(basename "$idir")
+		for ydir in "$idir"*/; do
+			year=$(basename "$ydir")
+			[[ $year =~ ^[0-9]{4}$ ]] && ((year < this_year)) || continue
+			[[ -z $only || $only == "$source/$inst/$year" ]] || continue
+
+			name=$inst-$year.tar
+			[[ $source == oanda ]] && name=$name.zst
+			out=$dest/$source/$inst/$name
+			want=$(manifest "$ydir")
+
+			if [[ -e $out ]]; then
+				if [[ $(cat "$out.manifest" 2>/dev/null) == "$want" ]]; then
+					# Up to date only with a well-formed checksum line on record:
+					# an earlier run may have stopped between the archive and its
+					# line. A repack drops the old line before it replaces the
+					# archive, so a line never describes an archive it was not
+					# computed from.
+					if ! grep -qE "^[0-9a-f]{64}  $inst/$name\$" "$dest/$source/SHA256SUMS" 2>/dev/null; then
+						if ((dry)); then
+							echo "would record checksum: $source/$inst/$year"
+						elif sum=$(sha256sum "$out" | cut -d' ' -f1) && update_sums "$source" "$inst/$name" "$sum"; then
+							echo "checksum recorded: $source/$inst/$year"
+							((summed++)) || true
+						else
+							echo "FAILED: $source/$inst/$year: cannot record its checksum" >&2
+							((failed++)) || true
+						fi
+						continue
+					fi
+					((skipped++)) || true
+					continue
+				fi
+				if ((!repack)); then
+					if [[ ! -e $out.manifest ]]; then
+						echo "incomplete: $source/$inst/$year has an archive but no manifest, an interrupted pack (--repack rebuilds it)"
+					else
+						echo "stale: $source/$inst/$year changed since it was packed (--repack replaces it)"
+					fi
+					((stale++)) || true
+					continue
+				fi
+			fi
+			if ((dry)); then
+				echo "would pack: $source/$inst/$year -> ${out#"$dest"/}"
+				((packed++)) || true
+				continue
+			fi
+
+			mkdir -p "$dest/$source/$inst"
+			tmp=$stage/$name
+			if [[ $source == oanda ]]; then
+				tar -C "$idir" --sort=name -cf - "$year" | zstd -q -19 -T0 -o "$tmp" -f
+				listed=$(zstd -dc "$tmp" | tar -tf - | grep -vc '/$' || true)
+			else
+				tar -C "$idir" --sort=name -cf "$tmp" "$year"
+				listed=$(tar -tf "$tmp" | grep -vc '/$' || true)
+			fi
+			# The archive must hold every file of the year before it replaces anything.
+			if [[ "files $listed" != "$(head -1 <<<"$want")" ]]; then
+				echo "FAILED: $source/$inst/$year: archive lists $listed files, source has $(head -1 <<<"$want")" >&2
+				rm -f "$tmp"
+				((failed++)) || true
+				continue
+			fi
+			sum=$(sha256sum "$tmp" | cut -d' ' -f1)
+			printf '%s\n' "$want" >"$stage/$name.manifest"
+			# Replacing an archive first drops its old checksum line, whether or not
+			# the archive still exists, so that an interruption leaves the line
+			# missing (rerun records it), never an old digest next to the new archive.
+			if ! update_sums "$source" "$inst/$name"; then
+				echo "FAILED: $source/$inst/$year: cannot drop the old checksum; the archive is unchanged" >&2
+				rm -f "$tmp" "$stage/$name.manifest"
+				((failed++)) || true
+				continue
+			fi
+			# The manifest follows the archive: an interruption between them shows
+			# as stale (--repack), never as an up-to-date archive of old content.
+			mv "$tmp" "$out"
+			mv "$stage/$name.manifest" "$out.manifest"
+			if ! update_sums "$source" "$inst/$name" "$sum"; then
+				echo "FAILED: $source/$inst/$year: packed, but cannot record its checksum (rerun to record it)" >&2
+				((failed++)) || true
+				continue
+			fi
+			echo "packed: $source/$inst/$year ($listed files)"
+			((packed++)) || true
+		done
+	done
+done
+
+verb=packed
+((dry)) && verb="to pack"
+echo "market-data-pack-raw: $packed $verb, $summed checksums recorded, $skipped up to date, $stale stale, $failed failed"
+((failed == 0))

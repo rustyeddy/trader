@@ -1,0 +1,212 @@
+#!/usr/bin/env bash
+# Test of market-data-backup, market-data-pack-raw, market-data-backup-check and
+# market-data-restore
+# against a fake data root, destination, systemctl and dropbox in a temporary
+# directory. Touches nothing else. Run by `make backup-test`, part of `make check`.
+set -uo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+tmp=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp"' EXIT
+export HOME=$tmp/home XDG_CACHE_HOME=$tmp/cache XDG_STATE_HOME=$tmp/state
+export MARKET_DATA_SRC=$tmp/data MARKET_DATA_BACKUP=$tmp/dropbox/market-data
+export CHECK_WAIT=0 CHECK_POLL=0
+export PATH=$tmp/bin:$here:$PATH
+S=$MARKET_DATA_SRC D=$MARKET_DATA_BACKUP
+mkdir -p "$HOME" "$tmp/bin" "$tmp/dropbox"
+
+fails=0
+ok() { echo "ok   $1"; }
+bad() { echo "FAIL $1"; echo "${out-}" | sed 's/^/     /'; fails=$((fails + 1)); }
+check() { local name=$1; shift; if "$@"; then ok "$name"; else bad "$name"; fi; }
+run() { out=$("$@" 2>&1); rc=$?; }
+says() { grep -q -- "$1" <<<"$out"; }
+backup() { run market-data-backup "$@"; }
+is() { [[ $(cat "$1" 2>/dev/null) == "$2" ]]; }
+put() { mkdir -p "$(dirname "$1")" && echo "$2" >"$1"; }
+
+# A fake data root.
+v=databento/versions/ESZ2024/d1
+put "$S/oanda/canonical/EURUSD/a.csv" canon
+put "$S/oanda/raw/EURUSD/2015/01/a.csv" raw
+put "$S/databento/raw/ESZ2024/a.csv" paid
+put "$S/databento/responses/ESZ2024/r.json" response
+put "$S/alpaca/snapshots/SPY/s.raw" snap
+put "$S/$v/v1/manifest.json" m1
+put "$S/$v/v1/2024/09/b.csv" bars
+put "$S/$v/current.json" v1
+put "$S/$v/unfinished/2024/09/b.csv" partial
+put "$S/logs/x.log" log
+put "$S/.a.csv.tmp-1" temp
+
+backup --dry-run
+check "dry run on nothing lists immutable files" says '>f+++++++++ databento/raw/ESZ2024/a.csv'
+check "dry run creates nothing" test ! -e "$D"
+
+# A root with no published version at all: nothing may be dropped.
+mv "$S/$v" "$tmp/versions"
+MARKET_DATA_BACKUP=$tmp/dropbox/noversions backup
+check "no versions: paid raw copied" is "$tmp/dropbox/noversions/files/databento/raw/ESZ2024/a.csv" paid
+check "no versions: snapshot copied" is "$tmp/dropbox/noversions/files/alpaca/snapshots/SPY/s.raw" snap
+check "no versions: canonical in manifest" grep -q '  files/oanda/canonical/EURUSD/a.csv$' "$tmp/dropbox/noversions/manifest.sha256"
+mv "$tmp/versions" "$S/$v"
+
+backup
+check "first copy exits 0" test $rc -eq 0
+check "immutable file copied" is "$D/files/databento/raw/ESZ2024/a.csv" paid
+check "version file copied" is "$D/files/$v/v1/2024/09/b.csv" bars
+check "current pointer copied" is "$D/files/$v/current.json" v1
+check "unfinished version skipped" test ! -e "$D/files/$v/unfinished"
+check "raw downloads, logs and temp files left out" test ! -e "$D/files/oanda/raw" -a ! -e "$D/files/logs" -a ! -e "$D/files/.a.csv.tmp-1"
+check "manifest verifies the copy" bash -c "cd '$D' && sha256sum -c --quiet manifest.sha256"
+backup --dry-run
+check "dry run after a copy has nothing pending" test "$(grep -cE '^[<>c]' <<<"$out")" -eq 0
+
+# A mutable pointer and canonical file still update.
+put "$S/$v/v2/manifest.json" m2
+put "$S/$v/current.json" v2
+# Same size as before: a real rebuild is also later than the copy it replaces.
+touch -d '1 minute' "$S/$v/current.json"
+put "$S/oanda/canonical/EURUSD/a.csv" canon2
+backup
+check "update exits 0" test $rc -eq 0
+check "current pointer updated" is "$D/files/$v/current.json" v2
+check "canonical file updated" is "$D/files/oanda/canonical/EURUSD/a.csv" canon2
+
+# Immutable sources damaged with the same size and time, or deleted.
+for f in databento/raw/ESZ2024/a.csv databento/responses/ESZ2024/r.json alpaca/snapshots/SPY/s.raw "$v/v1/2024/09/b.csv"; do
+	cp -p "$S/$f" "$tmp/saved"
+	tr 'a-z' 'A-Z' <"$tmp/saved" >"$S/$f"
+	touch -r "$tmp/saved" "$S/$f"
+	backup
+	check "changed $f fails" test $rc -eq 3
+	check "changed $f is reported" says "changed: $f "
+	check "changed $f keeps the good copy" cmp -s "$tmp/saved" "$D/files/$f"
+	check "manifest still verifies the good copy" bash -c "cd '$D' && sha256sum -c --quiet manifest.sha256"
+	backup --dry-run
+	check "dry run reports changed $f" test $rc -eq 3
+	cp -p "$tmp/saved" "$S/$f"
+done
+rm "$S/databento/raw/ESZ2024/a.csv"
+backup
+check "deleted source fails" test $rc -eq 3
+check "deleted source is reported" says 'missing: databento/raw/ESZ2024/a.csv '
+check "deleted source keeps the backup" is "$D/files/databento/raw/ESZ2024/a.csv" paid
+put "$S/databento/raw/ESZ2024/a.csv" paid
+rm "$S/oanda/canonical/EURUSD/a.csv"
+backup
+check "nothing is deleted from the backup" test -f "$D/files/oanda/canonical/EURUSD/a.csv"
+check "manifest ignores the extra file" bash -c "! grep -q 'canonical/EURUSD' '$D/manifest.sha256'"
+
+# A restore takes only what the manifest lists, into an empty directory.
+run market-data-restore "$D" "$tmp/restored"
+check "restore verifies" test $rc -eq 0
+check "restore has a listed file" is "$tmp/restored/databento/raw/ESZ2024/a.csv" paid
+check "restore leaves out the obsolete file" test ! -e "$tmp/restored/oanda/canonical/EURUSD/a.csv"
+run market-data-restore "$D" "$tmp/restored"
+check "restore refuses a non-empty target" test $rc -eq 1
+run market-data-restore --only databento/ "$D" "$tmp/paid"
+check "partial restore" test $rc -eq 0 -a -e "$tmp/paid/databento/raw/ESZ2024/a.csv" -a ! -e "$tmp/paid/alpaca"
+run market-data-restore --only nothing/ "$D" "$tmp/nothing"
+check "restore of nothing fails" test $rc -eq 1
+cp -r "$D" "$tmp/damaged"
+echo damage >>"$tmp/damaged/files/databento/raw/ESZ2024/a.csv"
+run market-data-restore "$tmp/damaged" "$tmp/bad"
+check "damaged download fails" test $rc -eq 1
+
+# The packer: no lock file in the destination, one run at a time, old staging.
+mkdir -p "$XDG_CACHE_HOME/market-data-pack.stale" "$XDG_CACHE_HOME/market-data-pack.held"
+touch -d '3 days ago' "$XDG_CACHE_HOME"/market-data-pack.{stale,held}
+exec 7<"$XDG_CACHE_HOME/market-data-pack.held"
+flock 7
+run market-data-pack-raw
+check "pack exits 0" test $rc -eq 0
+check "closed year packed" test -f "$D/raw/oanda/EURUSD/EURUSD-2015.tar.zst"
+check "no lock file in the backup" test ! -e "$D/raw/.pack-raw.lock"
+check "abandoned staging swept" test ! -e "$XDG_CACHE_HOME/market-data-pack.stale"
+check "locked staging kept" test -d "$XDG_CACHE_HOME/market-data-pack.held"
+exec 7<&-
+run flock -n "$D/raw" market-data-pack-raw
+check "second packer refused" test $rc -eq 1
+
+# The check, with fake systemctl and dropbox.
+cat >"$tmp/bin/systemctl" <<'F'
+#!/bin/sh
+case "$3 $5" in
+"market-data-backup.service Result") echo "${FAKE_RESULT:-success}" ;;
+*" Result") echo success ;;
+*InvocationID) echo run1 ;;
+"market-data-backup.service ExecMainStartTimestampMonotonic") echo "${FAKE_START:-200}" ;;
+*TimestampMonotonic) echo 100 ;;
+*Timestamp) date ;;
+esac
+F
+cat >"$tmp/bin/dropbox" <<'F'
+#!/bin/sh
+[ "$1" = status ] && { echo "Up to date"; exit; }
+shift
+[ -n "${FAKE_DROPBOX_DOWN:-}" ] && { echo "Dropbox isn't running!"; exit; }
+for f; do
+	case $f in *"${FAKE_SYNCING:-//none//}"*) echo "$f:  syncing" ;; *) echo "$f:  up to date" ;; esac
+done
+F
+chmod +x "$tmp/bin/"*
+status=$XDG_STATE_HOME/market-data-backup/check-status.txt
+backup
+checked() { run market-data-backup-check; }
+
+checked
+check "good backup checks ok" test $rc -eq 0
+check "status headline ok" bash -c "head -1 '$status' | grep -q ': ok$'"
+check "status names the run" test "$(sed -n 2p "$status")" = "backup run run1"
+FAKE_SYNCING=databento checked
+check "syncing file fails though dropbox is Up to date" test $rc -eq 1
+check "syncing is reported" says 'Dropbox has not uploaded'
+FAKE_DROPBOX_DOWN=1 checked
+check "dropbox not running fails" says 'cannot tell whether Dropbox'
+FAKE_RESULT=exit-code checked
+check "failed backup fails" says 'backup failed'
+FAKE_START=50 checked
+check "backup before the refresh ended fails" says 'no backup started after'
+CHECK_MAX_AGE=-1 checked
+check "old copy fails" says 'too old'
+put "$S/oanda/raw/EURUSD/2016/01/a.csv" raw
+checked
+check "unpacked closed year fails" says '1 closed years not packed'
+market-data-pack-raw >/dev/null
+put "$S/oanda/raw/EURUSD/2016/02/a.csv" more
+checked
+check "stale archive fails" says '1 raw archives stale'
+market-data-pack-raw --repack >/dev/null
+backup
+echo damage >>"$D/raw/oanda/EURUSD/EURUSD-2015.tar.zst"
+checked
+check "checksums are not reread within 30 days" test $rc -eq 0
+CHECKSUM_EVERY_DAYS=0 run bash -c "touch -d '2 days ago' '$XDG_STATE_HOME/market-data-backup/checksums-ok'; market-data-backup-check"
+check "damaged archive fails" says 'archive checksums not verified'
+market-data-pack-raw >/dev/null
+checked
+check "failed checksums are retried" says 'archive checksums not verified'
+
+# Other backups' folders in the destination are not judged.
+put "$D/predictions/p.json" prediction
+backup
+rm -f "$XDG_STATE_HOME/market-data-backup/checksums-ok"
+market-data-pack-raw --repack >/dev/null
+rm "$D/raw/oanda/EURUSD/EURUSD-2015.tar.zst"
+market-data-pack-raw >/dev/null
+FAKE_SYNCING=predictions checked
+check "another backup's syncing file is ignored" test $rc -eq 0
+
+# A stalled dropbox is cut off at the deadline, over all batches together.
+mv "$tmp/bin/dropbox" "$tmp/dropbox.fake"
+printf '#!/bin/sh\nsleep 30\n' >"$tmp/bin/dropbox"
+chmod +x "$tmp/bin/dropbox"
+began=$(date +%s)
+CHECK_WAIT=1 CHECK_CALL_MIN=1 checked
+check "stalled dropbox fails" says 'cannot tell whether Dropbox'
+check "stalled dropbox is cut off" test $(($(date +%s) - began)) -lt 15
+mv "$tmp/dropbox.fake" "$tmp/bin/dropbox"
+
+echo "$fails failed"
+((fails == 0))

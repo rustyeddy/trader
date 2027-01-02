@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+# market-data-backup-check: says whether the market data backup is good. It is run by market-data-backup-check.service after
+# each backup, whether that succeeded or not, and changes nothing in the backup
+# or the source.
+#
+# It checks that:
+#   - the last market-data-backup.service run succeeded, started after the last
+#     refresh ended, and stamped last-backup.txt within 26 hours;
+#   - a dry run of the backup has nothing left to copy and no immutable file
+#     changed or missing, and manifest.sha256 is there;
+#   - no closed year of raw downloads is unpacked or stale;
+#   - every archive matches its SHA256SUMS line (every 30 days, and each run
+#     until they pass);
+#   - Dropbox says every file of the backup is "up to date". The overall
+#     `dropbox status` is not enough: it can say "Up to date" while files are
+#     still "syncing". It waits up to CHECK_WAIT seconds; one pass is allowed at
+#     least CHECK_CALL_MIN seconds, and is cut off when its time is up.
+#
+# Only the market data in the destination is judged (files/, raw/, the manifest
+# and the stamp): other folders there belong to other backups.
+#
+# The report is printed and written to BACKUP_CHECK_STATUS (default
+# ~/.local/state/market-data-backup/check-status.txt). Its first line ends in
+# ": ok" or lists the problems; the second names the backup run checked. Other
+# programs read those two lines (docs/market-data-backup.org). Exit 1 when
+# anything is not ok.
+#
+# MARKET_DATA_SRC / TRADER_DATA_ROOT and MARKET_DATA_BACKUP are as in
+# market-data-backup. CHECK_WAIT (1200), CHECK_POLL (30), CHECK_MAX_AGE (93600)
+# and CHECK_CALL_MIN (180) are seconds; CHECKSUM_EVERY_DAYS is 30.
+set -uo pipefail
+
+export MARKET_DATA_SRC=${MARKET_DATA_SRC:-${TRADER_DATA_ROOT:-/srv/data}}
+export MARKET_DATA_BACKUP=${MARKET_DATA_BACKUP:-$HOME/Dropbox/Trading/market-data}
+dest=$MARKET_DATA_BACKUP
+state=${XDG_STATE_HOME:-$HOME/.local/state}/market-data-backup
+status=${BACKUP_CHECK_STATUS:-$state/check-status.txt}
+wait_for=${CHECK_WAIT:-1200}
+poll=${CHECK_POLL:-30}
+call_min=${CHECK_CALL_MIN:-180}
+max_age=${CHECK_MAX_AGE:-93600}
+every=${CHECKSUM_EVERY_DAYS:-30}
+
+problems=()
+details=()
+problem() { problems+=("$1"); }
+detail() { details+=("$1"); }
+show() { systemctl --user show "$1" -p "$2" --value; }
+
+# The backup run.
+unit=market-data-backup.service
+run=$(show $unit InvocationID)
+[[ $(show $unit Result) == success ]] || problem "backup failed"
+started=$(show $unit ExecMainStartTimestampMonotonic)
+refreshed=$(show trader-refresh.service ExecMainExitTimestampMonotonic)
+# Monotonic microseconds: the backup must not have copied a root the refresh was
+# still writing.
+((${started:-0} > 0 && ${refreshed:-0} > 0 && ${started:-0} >= ${refreshed:-0})) ||
+	problem "no backup started after the last refresh ended"
+stamp=$(cat "$dest/last-backup.txt" 2>/dev/null)
+detail "last copy: ${stamp:-none}"
+if when=$(date -d "${stamp%% *}" +%s 2>/dev/null) && [[ -n $stamp ]]; then
+	(($(date +%s) - when <= max_age)) || problem "last good copy is too old"
+else
+	problem "no record of a good copy"
+fi
+
+# What is left to copy, and immutable files that changed or went missing.
+pending=$(market-data-backup --dry-run 2>&1)
+rc=$?
+if ((rc == 0 || rc == 3)); then
+	n=$(grep -cE '^[<>c]' <<<"$pending")
+	detail "not yet copied: $n files or directories"
+	((n == 0)) || problem "$n files not yet copied"
+	if ((rc == 3)); then
+		problem "immutable files changed or missing at the source"
+		while IFS= read -r line; do detail "$line"; done < <(grep -E '^(changed|missing): ' <<<"$pending" | head -20)
+	fi
+else
+	problem "backup dry run failed"
+	detail "$pending"
+fi
+[[ -s $dest/manifest.sha256 ]] || problem "no manifest"
+
+# Raw archives of closed years.
+if packs=$(market-data-pack-raw --dry-run 2>&1) &&
+	[[ $(tail -1 <<<"$packs") =~ ([0-9]+)\ to\ pack,.*\ ([0-9]+)\ stale,\ ([0-9]+)\ failed ]]; then
+	unpacked=${BASH_REMATCH[1]} stale=${BASH_REMATCH[2]}
+	unrecorded=$(grep -c '^would record checksum:' <<<"$packs")
+	detail "raw archives: $unpacked to pack, $stale stale, $unrecorded without a checksum"
+	((unpacked == 0)) || problem "$unpacked closed years not packed"
+	((stale == 0)) || problem "$stale raw archives stale"
+	((unrecorded == 0)) || problem "$unrecorded raw archives without a checksum"
+else
+	problem "pack preview failed"
+	detail "$packs"
+fi
+
+# Archive checksums, now and then: they read every archive.
+sums_ok=$state/checksums-ok
+if [[ ! -e $sums_ok ]] || [[ -n $(find "$sums_ok" -mmin +$((every * 1440))) ]]; then
+	good=1 lists=0
+	for sums in "$dest"/raw/*/SHA256SUMS; do
+		[[ -f $sums ]] || continue
+		lists=$((lists + 1))
+		bad=$(cd "$(dirname "$sums")" && sha256sum -c --quiet SHA256SUMS 2>&1) || {
+			good=0
+			detail "$bad"
+		}
+	done
+	if ((good && lists)); then
+		mkdir -p "$state" && touch "$sums_ok"
+		detail "archive checksums: verified now"
+	else
+		rm -f "$sums_ok"
+		problem "archive checksums not verified"
+	fi
+else
+	detail "archive checksums: verified $(date -r "$sums_ok" +%F)"
+fi
+
+# Dropbox, file by file.
+files=()
+owned=()
+for p in files raw manifest.sha256 last-backup.txt; do
+	[[ ! -e $dest/$p ]] || owned+=("$dest/$p")
+done
+if ((${#owned[@]})); then
+	while IFS= read -r -d '' f; do files+=("$f"); done < <(find "${owned[@]}" -type f ! -name .pack-raw.lock -print0)
+fi
+total=${#files[@]}
+deadline=$(($(date +%s) + wait_for))
+pending=("${files[@]}")
+why=""
+((total)) || why="the backup holds no files"
+command -v dropbox >/dev/null || why="no dropbox command"
+while [[ -z $why ]]; do
+	# One answer line per path, "<path>: <status>", in the order asked.
+	# The timeout bounds the whole pass, not each batch.
+	budget=$((deadline - $(date +%s)))
+	((budget >= call_min)) || budget=$call_min
+	if ! answer=$(printf '%s\0' "${pending[@]}" | timeout "$budget" xargs -0 -n 2000 dropbox filestatus 2>&1); then
+		why="dropbox filestatus failed or ran out of time"
+		break
+	fi
+	mapfile -t lines <<<"$answer"
+	if ((${#lines[@]} != ${#pending[@]})); then
+		why="unexpected answer from dropbox: ${lines[0]}"
+		break
+	fi
+	left=()
+	for i in "${!lines[@]}"; do
+		[[ ${lines[i]} =~ :[[:space:]]+up\ to\ date[[:space:]]*$ ]] || left+=("${pending[i]}")
+	done
+	pending=("${left[@]}")
+	((${#pending[@]} == 0)) && break
+	left_s=$((deadline - $(date +%s)))
+	((left_s > 0)) || break
+	sleep $((poll < left_s ? poll : left_s))
+done
+if [[ -n $why ]]; then
+	detail "Dropbox: $why"
+	problem "cannot tell whether Dropbox uploaded the backup"
+elif ((${#pending[@]})); then
+	detail "Dropbox: ${#pending[@]} of $total files not up to date, for example:"
+	for f in "${pending[@]:0:5}"; do detail "  ${f#"$dest/"}"; done
+	problem "Dropbox has not uploaded ${#pending[@]} files"
+else
+	detail "Dropbox: all $total files up to date"
+fi
+
+if ((${#problems[@]} == 0)); then
+	headline=ok
+else
+	headline="${#problems[@]} problem(s): $(printf '%s; ' "${problems[@]}")"
+	headline=${headline%; }
+fi
+report() {
+	echo "market data backup check $(date '+%F %T %Z'): $headline"
+	echo "backup run ${run:--}"
+	printf '%s\n' "${details[@]}"
+}
+mkdir -p "$(dirname "$status")" && report >"$status.tmp" && mv "$status.tmp" "$status" || {
+	echo "market-data-backup-check: cannot write $status" >&2
+	report
+	exit 1
+}
+cat "$status"
+((${#problems[@]} == 0))
