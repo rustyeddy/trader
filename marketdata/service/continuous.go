@@ -57,11 +57,25 @@ type ContinuousResult struct {
 	// Judged counts the contract months the coverage looked at, and Loaded those
 	// that loaded clean.
 	Judged, Loaded int
-	Qualification  marketdata.Qualification
+	// NotYetDue is true when a contract of the range was left unread because no
+	// bar of it was due by AsOf.
+	NotYetDue     bool
+	Qualification marketdata.Qualification
 	// Complete is true when no month is bad or stale, no due bar is unexplained
 	// and the calendar covers all that was due.
 	Complete bool
 }
+
+// The first contract of every continuous series under expiry-week-monday-v1:
+// that of March 2024, the first whose rolls were checked against data. Rolls
+// before 2024 must be checked before the rule is used for them (ADR-104), so no
+// earlier contract is read and no earlier roll applied, whatever is held. It is
+// also where forward adjustment counts from, so levels do not move when older
+// history is acquired.
+const (
+	continuousFirstYear  = 2024
+	continuousFirstMonth = time.March
+)
 
 // continuousSegment is the time one contract is active: [from, to).
 type continuousSegment struct {
@@ -122,10 +136,13 @@ func continuousSegments(root marketdata.FuturesRoot, calendarFrom, calendarTo ti
 	return out, nil
 }
 
-// dueOpens are the opening times of the bars of c the calendar expects in
-// [from, to) and available at asOf.
-func dueOpens(c canonical.CMEContract, interval canonical.Interval, from, to, asOf time.Time) ([]time.Time, error) {
-	var out []time.Time
+// dueBar is one bar the calendar expects: when it opens and is available.
+type dueBar struct{ open, available time.Time }
+
+// dueBars are the bars of c the calendar expects to open in [from, to) and to be
+// available at asOf.
+func dueBars(c canonical.CMEContract, interval canonical.Interval, from, to, asOf time.Time) ([]dueBar, error) {
+	var out []dueBar
 	if interval == canonical.H1 {
 		h := from.UTC().Truncate(time.Hour)
 		if h.Before(from) {
@@ -137,7 +154,7 @@ func dueOpens(c canonical.CMEContract, interval canonical.Interval, from, to, as
 				return nil, err
 			}
 			if ok {
-				out = append(out, h)
+				out = append(out, dueBar{h, h.Add(time.Hour)})
 			}
 		}
 		return out, nil
@@ -152,8 +169,8 @@ func dueOpens(c canonical.CMEContract, interval canonical.Interval, from, to, as
 		if err != nil {
 			return nil, err
 		}
-		if !s.Open.Before(from) && s.Open.Before(to) && !s.LastHour.Add(time.Hour).After(asOf) {
-			out = append(out, s.Open)
+		if available := s.LastHour.Add(time.Hour); !s.Open.Before(from) && s.Open.Before(to) && !available.After(asOf) {
+			out = append(out, dueBar{s.Open, available})
 		}
 	}
 	return out, nil
@@ -212,6 +229,15 @@ func LoadContinuous(ctx context.Context, req ContinuousRequest) (ContinuousResul
 	if err != nil {
 		return ContinuousResult{}, err
 	}
+	first := slices.IndexFunc(segments, func(s continuousSegment) bool {
+		return s.contract.Year == continuousFirstYear && s.contract.Month == continuousFirstMonth
+	})
+	if first < 0 {
+		return ContinuousResult{}, fmt.Errorf("%w: the calendar does not reach the first contract of a continuous series", ErrOutsideCalendar)
+	}
+	segments = segments[first:]
+	// Before it nothing is judged, as outside the calendar.
+	calendarFrom = segments[0].from
 
 	// Each series is resolved once, so a contract is read from one version.
 	resolved := map[seriesID]canonical.Series{}
@@ -236,7 +262,7 @@ func LoadContinuous(ctx context.Context, req ContinuousRequest) (ContinuousResul
 		}
 		return used[symbol]
 	}
-	firstWithBars, lastWithBars, firstOverlap, lastOverlap := -1, -1, -1, -1
+	lastWithBars, firstOverlap, lastOverlap := -1, -1, -1
 	var q marketdata.Qualification
 	for i, seg := range segments {
 		lo, hi := maxTime(seg.from, from), minTime(seg.to, to)
@@ -247,6 +273,22 @@ func LoadContinuous(ctx context.Context, req ContinuousRequest) (ContinuousResul
 			firstOverlap = i
 		}
 		lastOverlap = i
+		// Nothing is read, described or judged of a contract before a bar of it is
+		// due: what is published of it must not change an earlier replay.
+		due, err := dueBars(cmeContract(seg.contract), interval, lo, hi, asOf)
+		if err != nil {
+			return ContinuousResult{}, err
+		}
+		if len(due) == 0 {
+			all, err := dueBars(cmeContract(seg.contract), interval, lo, hi, allDue)
+			if err != nil {
+				return ContinuousResult{}, err
+			}
+			if len(all) > 0 {
+				out.NotYetDue = true
+				continue
+			}
+		}
 		symbol := seg.contract.Symbol()
 		series, err := current(symbol, interval)
 		if err != nil {
@@ -273,9 +315,6 @@ func LoadContinuous(ctx context.Context, req ContinuousRequest) (ContinuousResul
 			b.Instrument = symbol
 			out.Bars = append(out.Bars, b)
 			lastWithBars = i
-			if firstWithBars < 0 {
-				firstWithBars = i
-			}
 		}
 		if got.Data != nil {
 			if err := out.describe(got.Data); err != nil {
@@ -298,28 +337,12 @@ func LoadContinuous(ctx context.Context, req ContinuousRequest) (ContinuousResul
 	}
 	q.UnknownMonths += len(uncovered)
 
-	// The rolls. Forward adjustment counts from the first contract held, so a
-	// window later in the history has the same levels as a longer read.
+	// The rolls. Forward adjustment counts from the first contract of the series,
+	// so a window later in the history has the same levels as a longer read.
 	anchor := firstOverlap
 	forward := req.Adjustment == marketdata.AdjustForwardAdditiveV1
 	if forward {
-		anchor = -1
-		for i, seg := range segments {
-			s, err := current(seg.contract.Symbol(), canonical.H1)
-			if err != nil {
-				return ContinuousResult{}, err
-			}
-			if s.Version != "" {
-				anchor, out.Continuity.FirstContract = i, seg.contract.Symbol()
-				break
-			}
-		}
-	}
-	// Only a daily series with no hourly one behind it could hold bars from
-	// before the first contract with offsets to count from.
-	if forward && firstWithBars >= 0 && (anchor < 0 || firstWithBars < anchor) {
-		return ContinuousResult{}, fmt.Errorf("%w: %s has bars and no hourly series", ErrNoRollOffset,
-			segments[firstWithBars].contract.Symbol())
+		anchor, out.Continuity.FirstContract = 0, segments[0].contract.Symbol()
 	}
 	var cumulative marketdata.PriceDifference
 	broken := false
@@ -328,7 +351,17 @@ func LoadContinuous(ctx context.Context, req ContinuousRequest) (ContinuousResul
 		roll := marketdata.Roll{TradeDate: seg.tradeDate.Format(time.DateOnly), SwitchAt: seg.from,
 			From: old.contract.Symbol(), To: seg.contract.Symbol()}
 		if forward && !broken {
-			offset, flawed, err := rollOffset(ctx, current, old.contract, seg)
+			session, err := sessionBefore(old.contract, seg)
+			if err != nil {
+				return ContinuousResult{}, err
+			}
+			// An offset not yet available is not looked for: nothing of its
+			// inputs may change the read.
+			if session.LastHour.Add(time.Hour).After(asOf) {
+				out.Continuity.Rolls = append(out.Continuity.Rolls, roll)
+				continue
+			}
+			offset, flawed, err := rollOffset(ctx, current, old.contract, seg.contract, session)
 			switch {
 			case err != nil:
 				return ContinuousResult{}, err
@@ -338,7 +371,7 @@ func LoadContinuous(ctx context.Context, req ContinuousRequest) (ContinuousResul
 					return ContinuousResult{}, fmt.Errorf("%w: %s to %s on %s", ErrNoRollOffset, roll.From, roll.To, roll.TradeDate)
 				}
 				broken = true
-			case !offset.AvailableAt.After(asOf):
+			default:
 				roll.Offset = offset
 				out.judgeOffset(&q, flawed)
 				if cumulative, err = cumulative.Add(offset.Difference); err != nil {
@@ -425,14 +458,14 @@ func (r *ContinuousResult) judge(q *marketdata.Qualification, contract marketdat
 		return nil
 	}
 	symbol := contract.Symbol()
-	due, err := dueOpens(cmeContract(contract), interval, from, to, asOf)
+	due, err := dueBars(cmeContract(contract), interval, from, to, asOf)
 	if err != nil {
 		return err
 	}
 	month := func(t time.Time) [2]int { return [2]int{t.UTC().Year(), int(t.UTC().Month())} }
 	dueIn := map[[2]int]bool{}
-	for _, t := range due {
-		dueIn[month(t)] = true
+	for _, d := range due {
+		dueIn[month(d.open)] = true
 	}
 	stale := map[[2]int]bool{}
 	for _, m := range got.Months {
@@ -468,7 +501,8 @@ func (r *ContinuousResult) judge(q *marketdata.Qualification, contract marketdat
 		held[b.Time.Unix()] = true
 	}
 	run := -1 // the index in r.Gaps of the run the last due bar extended
-	for _, t := range due {
+	for _, d := range due {
+		t := d.open
 		if held[t.Unix()] || stale[month(t)] {
 			if run >= 0 {
 				r.Gaps[run].End = t
@@ -498,29 +532,39 @@ func (r *ContinuousResult) judge(q *marketdata.Qualification, contract marketdat
 		run = len(r.Gaps) - 1
 	}
 	if run >= 0 {
+		// A run still open ends where the selection does, unless later bars are
+		// expected in it and not yet due: then only its last missing bar is known.
+		all, err := dueBars(cmeContract(contract), interval, from, to, allDue)
+		if err != nil {
+			return err
+		}
 		r.Gaps[run].End = to
+		if len(all) > len(due) {
+			r.Gaps[run].End = minTime(to, due[len(due)-1].available)
+		}
 	}
 	return nil
 }
 
-// rollOffset is the offset of the roll into next's contract from old: the closes
-// of the latest hour both have in the trade date before the switch, or nil when
-// they have none. flawed are the months of its two inputs that are bad or stale.
-func rollOffset(ctx context.Context, current func(string, canonical.Interval) (canonical.Series, error),
-	old marketdata.FuturesContract, next continuousSegment) (offset *marketdata.RollOffset, flawed []MonthStatus, err error) {
-	var session canonical.CMESession
+// sessionBefore is the session of the trade date before the switch from old to
+// next's contract.
+func sessionBefore(old marketdata.FuturesContract, next continuousSegment) (canonical.CMESession, error) {
 	for d := next.tradeDate.AddDate(0, 0, -1); ; d = d.AddDate(0, 0, -1) {
-		session, err = canonical.CMEEquityIndexSession(cmeContract(old), d.Year(), d.Month(), d.Day())
-		if err == nil {
-			break
-		}
+		session, err := canonical.CMEEquityIndexSession(cmeContract(old), d.Year(), d.Month(), d.Day())
 		if !errors.Is(err, canonical.ErrNonSession) {
-			return nil, nil, err
+			return session, err
 		}
 	}
+}
+
+// rollOffset is the offset of the roll into next's contract from old: the closes
+// of the latest hour both have in the trade date before the switch, or nil when
+// they have none; session is that trade date's (sessionBefore). flawed are the months of its two inputs that are bad or stale.
+func rollOffset(ctx context.Context, current func(string, canonical.Interval) (canonical.Series, error),
+	old, next marketdata.FuturesContract, session canonical.CMESession) (offset *marketdata.RollOffset, flawed []MonthStatus, err error) {
 	available := session.LastHour.Add(time.Hour)
 	var closes [2]map[int64]num.Price
-	for i, c := range []marketdata.FuturesContract{old, next.contract} {
+	for i, c := range []marketdata.FuturesContract{old, next} {
 		series, err := current(c.Symbol(), canonical.H1)
 		if err != nil {
 			return nil, nil, err
