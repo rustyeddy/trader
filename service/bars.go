@@ -46,7 +46,7 @@ var (
 type BarsRequest struct {
 	// Source names where the bars come from: "oanda" (the default when empty),
 	// "stooq", "alpaca" or "composite", which have d1 only, for SPY and the US funds
-	// of #875.
+	// of #875, or "databento", which has h1 only, for ES and MES contracts.
 	Source     string
 	Instrument string
 	// Interval is the lower-case token, h1 or d1.

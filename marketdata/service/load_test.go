@@ -628,7 +628,7 @@ func TestSeriesFirstExpectedSession_FollowsTheSeriesAvailabilityPolicy(t *testin
 }
 
 func TestLoad_TradeQuestionsAskTheProfilesCalendar(t *testing.T) {
-	setProfileCalendar(t, seriesID{"stooq", "SPY", "d1"}, "cme-equity-index-v1")
+	setProfileCalendar(t, seriesID{"stooq", "SPY", "d1"}, "no-such-calendar")
 	from, to := day(time.March, 1), day(time.March, 12)
 
 	_, _, err := SeriesFirstExpectedSession("stooq", "SPY", "d1", from, to, to)

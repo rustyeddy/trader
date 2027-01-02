@@ -179,8 +179,9 @@ func (f File) Schema() string {
 //
 // canonical-trade-v1 also needs bars with the trade series only, complete
 // TradeMeta, an interval, availability policy, calendar and volume unit that are
-// valid together (today US equity daily bars only), and each bar's opening and
-// availability times as that policy and calendar give them.
+// valid together (US equity daily bars, or CME equity-index futures hourly bars
+// of a symbol that names a contract), and each bar's opening and availability
+// times as that policy and calendar give them.
 func (f File) Validate() error {
 	if err := f.Key.Validate(); err != nil {
 		return err

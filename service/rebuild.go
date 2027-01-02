@@ -6,16 +6,18 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/rustyeddy/trader/marketdata"
 	mdservice "github.com/rustyeddy/trader/marketdata/service"
 	"github.com/rustyeddy/trader/provider/alpaca"
+	"github.com/rustyeddy/trader/provider/databento"
 	"github.com/rustyeddy/trader/provider/stooq"
 )
 
 // RebuildRequest asks for a published trade-price series to be rebuilt from the
 // archived input it was built from (ADR-098).
 type RebuildRequest struct {
-	// Source is SourceStooq, SourceAlpaca or SourceComposite, and Instrument a
-	// series it has (d1).
+	// Source is SourceStooq, SourceAlpaca, SourceComposite or SourceDatabento,
+	// and Instrument a series it has (d1; h1 for databento).
 	Source, Instrument string
 	// Snapshot pins the input: the fingerprint of an archived snapshot of the
 	// series, "sha256:<hex>" or the hex alone. It must be the one every month of
@@ -38,7 +40,7 @@ type Rebuild struct {
 	Version, PreviousVersion string
 }
 
-// RebuildSeries rebuilds a published Stooq, Alpaca or composed series from its pinned,
+// RebuildSeries rebuilds a published Stooq, Alpaca, Databento or composed series from its pinned,
 // archived input under the builder, calendar and availability policy in force,
 // and publishes it as a new version, keeping the previous one
 // (mdservice.Snapshot.Rebuild). It is the way back after an upgrade has made the
@@ -54,11 +56,15 @@ func RebuildSeries(ctx context.Context, log *slog.Logger, req RebuildRequest, re
 		log = slog.New(slog.DiscardHandler)
 	}
 	if !tradeSource(req.Source) {
-		return Rebuild{}, fmt.Errorf("rebuild: source %q (%s, %s or %s)", req.Source, SourceStooq, SourceAlpaca, SourceComposite)
+		return Rebuild{}, fmt.Errorf("rebuild: source %q (%s, %s, %s or %s)", req.Source, SourceStooq, SourceAlpaca, SourceDatabento, SourceComposite)
 	}
-	if !mdservice.SupportsSeries(req.Source, req.Instrument, "d1") {
-		return Rebuild{}, fmt.Errorf("rebuild: %s has only %s d1, not %q", req.Source,
-			supportedList(req.Source), req.Instrument)
+	interval, suffix := "d1", " d1"
+	if req.Source == SourceDatabento {
+		interval, suffix = "h1", ""
+	}
+	if !mdservice.SupportsSeries(req.Source, req.Instrument, interval) {
+		return Rebuild{}, fmt.Errorf("rebuild: %s has only %s%s, not %q", req.Source,
+			supportedList(req.Source), suffix, req.Instrument)
 	}
 	if req.Snapshot == "" {
 		return Rebuild{}, fmt.Errorf("rebuild: no snapshot: name the archived input to rebuild from")
@@ -79,6 +85,11 @@ func RebuildSeries(ctx context.Context, log *slog.Logger, req RebuildRequest, re
 		var h alpaca.Header
 		h, snapshot.Partitions, err = alpaca.Parse(req.Instrument, data)
 		snapshot.Feed = h.Feed
+	case SourceDatabento:
+		var c marketdata.FuturesContract
+		if c, err = marketdata.ParseFuturesContract(req.Instrument); err == nil {
+			_, snapshot.Partitions, err = databento.Parse(c, data)
+		}
 	case SourceComposite:
 		snapshot.Composition, snapshot.Partitions, err = mdservice.ParseComposite(req.Instrument, data)
 	}

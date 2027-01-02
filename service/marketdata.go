@@ -25,6 +25,7 @@ import (
 	"github.com/rustyeddy/trader/marketdata"
 	mdservice "github.com/rustyeddy/trader/marketdata/service"
 	"github.com/rustyeddy/trader/provider/alpaca"
+	"github.com/rustyeddy/trader/provider/databento"
 	"github.com/rustyeddy/trader/provider/oanda"
 	"github.com/rustyeddy/trader/provider/stooq"
 )
@@ -336,12 +337,14 @@ const (
 // could not be loaded as asked. Each failure is in its SeriesResult.
 var ErrNotLoadable = errors.New("service: series not loadable")
 
-// The sources whose canonical data LoadSeries reads: OANDA's quote bars, and
-// Stooq's (ADR-095) and Alpaca's SIP (ADR-098) daily trade bars.
+// The sources whose canonical data LoadSeries reads: OANDA's quote bars,
+// Stooq's (ADR-095) and Alpaca's SIP (ADR-098) daily trade bars, and
+// Databento's hourly trade bars of futures contracts (ADR-103).
 const (
-	SourceOANDA  = "oanda"
-	SourceStooq  = stooq.Source
-	SourceAlpaca = alpaca.Source
+	SourceOANDA     = "oanda"
+	SourceStooq     = stooq.Source
+	SourceAlpaca    = alpaca.Source
+	SourceDatabento = databento.Source
 	// SourceComposite is the series composed from Stooq's history and Alpaca's
 	// SIP bars at a verified cutover (ADR-100).
 	SourceComposite = mdservice.SourceComposite
@@ -368,8 +371,8 @@ func SessionSelection(asRecorded bool) string {
 // transport. By default a month that is missing or has bad records fails the
 // instrument; AllowMissing and AllowBad accept them. A stale month never loads.
 type LoadRequest struct {
-	// Source is SourceOANDA, SourceStooq, SourceAlpaca or SourceComposite; empty
-	// means the instruments' default (DefaultSource).
+	// Source is SourceOANDA, SourceStooq, SourceAlpaca, SourceComposite or
+	// SourceDatabento; empty means the instruments' default (DefaultSource).
 	Source      string
 	Instruments []string
 	// Interval is the lower-case token, h1 or d1.
@@ -400,7 +403,7 @@ type SeriesResult struct {
 	// left out do not count (see marketdata/service.LoadResult, and its
 	// ObservedEnds).
 	FirstBar, LastBar time.Time
-	// Data describes a trade-price series (a Stooq one) from its files: the
+	// Data describes a trade-price series from its files: the
 	// snapshot it was built from, its adjustment and its calendar. Nil for quote
 	// data and when no file was read.
 	Data *DataInfo
@@ -426,7 +429,8 @@ var equityDefaults = []string{SourceComposite, SourceAlpaca, SourceStooq}
 // decided on #821. Alpaca is the primary US equity source and Stooq a historical
 // one: an instrument that a trade-price source has at interval reads from the first
 // of equityDefaults that has it, so an equity moves to Alpaca as soon as Trader
-// supplies it there (#812). Any other instrument, an FX pair, reads from
+// supplies it there (#812). A futures contract at h1 reads from SourceDatabento,
+// the only source with that series. Any other instrument, an FX pair, reads from
 // SourceOANDA. One read is from one source: instruments whose defaults differ are
 // an error that asks for a source. The manifest marks the dataset each series
 // resolves to as its default.
@@ -436,6 +440,8 @@ func DefaultSource(instruments []string, interval string) (string, error) {
 		d := SourceOANDA
 		if i := slices.IndexFunc(equityDefaults, func(s string) bool { return mdservice.SupportsSeries(s, symbol, interval) }); i >= 0 {
 			d = equityDefaults[i]
+		} else if mdservice.SupportsSeries(SourceDatabento, symbol, interval) {
+			d = SourceDatabento
 		}
 		if source != "" && d != source {
 			return "", fmt.Errorf("no one default source for %s: %s reads from %s and %s from %s; name a source",
@@ -451,9 +457,9 @@ func DefaultSource(instruments []string, interval string) (string, error) {
 
 // readableSource is the source a read of the instruments names (empty means
 // DefaultSource), or why they cannot be read from it: instruments with no one
-// default, a source other than
-// SourceOANDA, SourceStooq, SourceAlpaca and SourceComposite, or a trade-price series the source
-// does not have (mdservice.SupportsSeries).
+// default, a source other than SourceOANDA, SourceStooq, SourceAlpaca,
+// SourceDatabento and SourceComposite, or a trade-price series the source does
+// not have (mdservice.SupportsSeries).
 func readableSource(source string, instruments []string, interval string) (string, error) {
 	if source == "" {
 		var err error
@@ -465,31 +471,40 @@ func readableSource(source string, instruments []string, interval string) (strin
 	case source == SourceOANDA:
 		return source, nil
 	case !tradeSource(source):
-		return "", fmt.Errorf("source %q (%s, %s, %s or %s)", source, SourceOANDA, SourceStooq, SourceAlpaca, SourceComposite)
+		return "", fmt.Errorf("source %q (%s, %s, %s, %s or %s)", source, SourceOANDA, SourceStooq, SourceAlpaca, SourceDatabento, SourceComposite)
 	}
 	for _, symbol := range instruments {
 		if !mdservice.SupportsSeries(source, symbol, interval) {
-			return "", fmt.Errorf("%s has only %s d1, not %q %q", source, supportedList(source), symbol, interval)
+			has := supportedList(source)
+			if source != SourceDatabento {
+				has += " d1"
+			}
+			return "", fmt.Errorf("%s has only %s, not %q %q", source, has, symbol, interval)
 		}
 	}
 	return source, nil
 }
 
-// supportedList is the symbols source has at d1, for an error message.
+// supportedList is what source has, for an error message: the symbols at d1, or
+// for databento, whose contracts are not listed, its interval and its contracts.
 func supportedList(source string) string {
+	if source == SourceDatabento {
+		return "h1, for ES and MES contracts, such as ESH2024"
+	}
 	return strings.Join(mdservice.SupportedInstruments(source, "d1"), ", ")
 }
 
 // tradeSource reports whether source is one of trade-price series (Stooq,
-// Alpaca, and the series composed from them): judged on the US equity calendar,
-// published as versions, with no raw partition to cross-check.
+// Alpaca, the series composed from them, and Databento's futures): judged on the
+// calendar of the series' profile, published as versions, with no raw partition
+// to cross-check.
 func tradeSource(source string) bool {
-	return source == SourceStooq || source == SourceAlpaca || source == SourceComposite
+	return source == SourceStooq || source == SourceAlpaca || source == SourceComposite || source == SourceDatabento
 }
 
 // LoadSeries loads the canonical series for req, one instrument at a time, from
-// the source's canonical files, in the regular session unless req.AsRecorded. A Stooq series is judged on the US equity session
-// calendar, so weekends and exchange holidays are not gaps (see
+// the source's canonical files, in the regular session unless req.AsRecorded. A trade-price series is judged on the
+// calendar of its profile, so weekends and exchange holidays are not gaps (see
 // marketdata/service.Load). An instrument that cannot be loaded as asked is
 // reported in its result and the rest carry on; at the end ErrNotLoadable is
 // returned if any failed. Cancellation stops the run at once and returns the

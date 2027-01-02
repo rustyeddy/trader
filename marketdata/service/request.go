@@ -169,7 +169,7 @@ func UnfetchedHistory(k SeriesKey, from string, firstBar, now time.Time) (*Histo
 		return nil, nil
 	}
 	var missing bool
-	if p, trade := profiles[seriesID{k.Source, k.Instrument, k.Interval}]; !trade {
+	if p, trade := profileOf(seriesID{k.Source, k.Instrument, k.Interval}); !trade {
 		i := canonical.Interval(k.Interval)
 		// The latest bar expected and available by the time the first bar opens:
 		// if it opens on or after from, the series lacks it.
@@ -181,7 +181,7 @@ func UnfetchedHistory(k SeriesKey, from string, firstBar, now time.Time) (*Histo
 		}
 		missing = !prev.Before(start)
 	} else {
-		_, ok, err := canonical.FirstTradeSessionIn(p.calendar, canonical.PolicyUSEquityCloseV2, start, firstBar, now)
+		_, ok, err := canonical.FirstTradeSessionIn(p.calendar, k.Instrument, canonical.PolicyUSEquityCloseV2, start, firstBar, now)
 		if err != nil {
 			return nil, err
 		}

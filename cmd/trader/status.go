@@ -67,7 +67,7 @@ only, needs no token and makes no network call. The data root is --data-root, th
 	fl.StringVar(&f.dataRoot, "data-root", "", "data root (default: "+envDataRoot+", then marketdata.root in the config file, then "+store.DefaultRoot+")")
 	fl.StringVar(&f.source, "source", "", sourceFlagUsage)
 	fl.StringSliceVar(&f.instruments, "instrument", nil, "instrument, such as EURUSD or SPY; repeat or separate with commas (default for oanda: marketdata.instruments)")
-	fl.StringVar(&f.interval, "interval", "", "h1 or d1 (default: marketdata.interval for oanda, d1 for stooq, alpaca and composite)")
+	fl.StringVar(&f.interval, "interval", "", "h1 or d1 (default: marketdata.interval for oanda, d1 for stooq, alpaca and composite, h1 for databento)")
 	fl.StringVar(&f.from, "from", "", "first instant, UTC: YYYY-MM-DD or RFC 3339 (required)")
 	fl.StringVar(&f.to, "to", "", "end of the range, exclusive, UTC: YYYY-MM-DD or RFC 3339 (required)")
 	fl.BoolVar(&f.allowBad, "allow-bad", false, "accept months that have bad records (their good bars load)")
@@ -78,9 +78,15 @@ only, needs no token and makes no network call. The data root is --data-root, th
 
 // sourceFlagUsage and sourceHelp describe --source for status and audit.
 const (
-	sourceFlagUsage = "where the data came from: oanda, stooq, alpaca or composite (default: the instruments' default source)"
+	sourceFlagUsage = "where the data came from: oanda, stooq, alpaca, databento or composite (default: the instruments' default source)"
 	sourceHelp      = `With no --source, each instrument reads from its default source (#821):
-composite, then Alpaca, then Stooq for a US equity, and oanda for a pair.
+composite, then Alpaca, then Stooq for a US equity, databento for a futures
+contract at h1, and oanda for a pair.
+--source databento reads the hourly trade bars of an ES or MES contract such as
+ESH2024 (ADR-103), judged on the CME equity-index calendar: closed hours are not
+gaps and a missing open hour is unexplained. --instrument is required,
+--interval defaults to h1, and the config file's instrument list and interval
+are not used.
 --source oanda reads OANDA's quote bars and judges them on the FX
 calendar: weekends are not gaps, year-end holidays are known closures and runs on
 the reviewed list of provider holes are known holes. --source stooq reads Stooq's
@@ -89,7 +95,7 @@ bars of one from its consolidated (SIP) feed (ADR-098), and --source composite t
 composed from the two at a scheduled cutover, published only if they pass its
 overlap and composition checks (ADR-100); all are judged on the US
 equity session calendar: weekends and exchange holidays are not gaps, and a
-missing session is unexplained. A stooq, alpaca or composite series also reports
+missing session is unexplained. A stooq, alpaca, composite or databento series also reports
 what the data is on its data: line: trade prices, the currency, the adjustment
 for corporate actions (total-return: split- and dividend-adjusted, ADR-073), the
 calendar, the feed (sip, for alpaca), the snapshot it was built from (its
@@ -102,12 +108,13 @@ instrument list and interval are not used.`
 
 // resolveSourceRange resolves the options of a read from one source, and the
 // source itself (opts.source). With no --source it is the instruments' default
-// (service.DefaultSource, #821): composite, Alpaca or Stooq for a US equity, OANDA
-// for a pair, judged at --interval, in lower case as resolveRange reads it, or,
-// when that is not set, d1, the only interval an equity has; with no --instrument
-// it is OANDA. For stooq, alpaca and composite the config file's instrument list
-// and interval describe the OANDA data and are not used: --instrument is required
-// and --interval defaults to d1.
+// (service.DefaultSource, #821): composite, Alpaca or Stooq for a US equity,
+// databento for a futures contract, OANDA for a pair, judged at --interval, in
+// lower case as resolveRange reads it, or, when that is not set, d1, the only
+// interval an equity has (so a contract, which has only h1, defaults to databento
+// only with --interval h1); with no --instrument it is OANDA. For stooq, alpaca, composite and databento the config
+// file's instrument list and interval describe the OANDA data and are not used:
+// --instrument is required and --interval defaults to d1, or h1 for databento.
 func (a *app) resolveSourceRange(cmd *cobra.Command, f buildFlags, source string) (rangeOptions, error) {
 	if source == "" {
 		source = service.SourceOANDA
@@ -122,13 +129,20 @@ func (a *app) resolveSourceRange(cmd *cobra.Command, f buildFlags, source string
 			}
 		}
 	}
-	if source == service.SourceStooq || source == service.SourceAlpaca || source == service.SourceComposite {
+	defaultInterval := ""
+	switch source {
+	case service.SourceStooq, service.SourceAlpaca, service.SourceComposite:
+		defaultInterval = "d1"
+	case service.SourceDatabento:
+		defaultInterval = "h1"
+	}
+	if defaultInterval != "" {
 		fl := cmd.Flags()
 		if !fl.Changed("instrument") {
 			return rangeOptions{}, fmt.Errorf("--source %s needs --instrument", source)
 		}
 		if !fl.Changed("interval") {
-			f.interval = "d1"
+			f.interval = defaultInterval
 			if err := fl.Set("interval", f.interval); err != nil {
 				return rangeOptions{}, err
 			}

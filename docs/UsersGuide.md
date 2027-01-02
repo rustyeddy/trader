@@ -203,6 +203,36 @@ databento/snapshots/<contract>/<sha256>.raw          raw bytes that a later down
 `databento/responses/` and `databento/snapshots/` are paid data: **back them up**,
 with the raw files.
 
+Build the hourly bars of one downloaded contract, and read them:
+
+```sh
+trader data build --data-root /srv/data --source databento --instrument ESH2024
+trader data status --data-root /srv/data --source databento --instrument ESH2024 \
+    --from 2023-12-01 --to 2024-03-16
+trader data audit --data-root /srv/data --source databento --instrument ESH2024 \
+    --from 2023-12-01 --to 2024-03-16
+```
+
+- The raw months must be one download. The build takes no `--from` or `--to`: the
+  whole series is published at once, as a new version under
+  `databento/versions/<contract>/h1/`.
+- Bars are `h1` trade prices, **unadjusted**, volume in contracts, and each is
+  available when its hour ends. The CME equity-index calendar covers trade dates
+  to **2024-12-31**; a build with a later row fails.
+- A missing open hour or a bad row does not stop the build, and nothing is filled
+  or estimated: the hour is a recorded gap and the row a bad record with its
+  reason. A strict read then fails; `--allow-missing` accepts the gap and
+  `--allow-bad` the bad record. The build says how many hours have no good bar
+  (`trader data audit` lists them). With bad records it publishes and then fails.
+- A later download that lacks a bar already published publishes nothing.
+- A read names the contract's own range (ADR-103 section 1). A month without a
+  file is reported `missing`, also one after the expiry or before the download
+  starts, as for every source.
+- `trader data rebuild --source databento --instrument ESH2024 --snapshot sha256:<hex>`
+  rebuilds from the archived input.
+- **A futures contract cannot be backtested**: this makes the data readable, no
+  more.
+
 ### trader data build
 
 ```sh

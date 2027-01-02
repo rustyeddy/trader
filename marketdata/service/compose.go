@@ -277,7 +277,7 @@ func Compose(ctx context.Context, instrument, interval string) (Composed, error)
 			out.FromBars++
 		}
 	}
-	gaps, err := canonical.TradeGapsWith(calendar, bars, nil)
+	gaps, err := canonical.TradeGapsWith(calendar, instrument, bars, nil)
 	if err != nil {
 		return Composed{}, err
 	}

@@ -75,8 +75,8 @@ type AuditSuspectSummary struct {
 
 // suspectSkipped says why an audit of source does not judge suspect observations,
 // or is "" when it does: they are judged for OANDA quote series only, where
-// Bar.Volume is OANDA's activity count. A trade-price series (stooq, alpaca or
-// composite) has no bid, ask or quote count.
+// Bar.Volume is OANDA's activity count. A trade-price series (stooq, alpaca,
+// composite or databento) has no bid, ask or quote count.
 func suspectSkipped(source string) string {
 	if source == SourceOANDA {
 		return ""

@@ -200,8 +200,7 @@ func CMEEquityIndexExpected(c CMEContract, open time.Time) (bool, error) {
 	if !aligned {
 		return false, fmt.Errorf("%w: %s is not on the hour", ErrMisaligned, open.UTC().Format(time.RFC3339Nano))
 	}
-	from := time.Date(cmeFirstDate.Year(), cmeFirstDate.Month(), cmeFirstDate.Day()-1, cmeOpenHour, 0, 0, 0, ny)
-	to := time.Date(cmeLastDate.Year(), cmeLastDate.Month(), cmeLastDate.Day(), cmeOpenHour, 0, 0, 0, ny)
+	from, to := cmeBounds(ny)
 	if open.Before(from) || !open.Before(to) {
 		return false, fmt.Errorf("%w: %s, %s covers [%s, %s)", ErrOutsideCalendar, open.UTC().Format(time.RFC3339),
 			CalendarCMEEquityIndexV1, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
@@ -227,6 +226,147 @@ func CMEEquityIndexExpected(c CMEContract, open time.Time) (bool, error) {
 		}
 		return cmeTrades(days, date) && h < limit, nil
 	}
+}
+
+// cmeBounds is the span [from, to) of opening times the calendar can judge.
+func cmeBounds(ny *time.Location) (from, to time.Time) {
+	from = time.Date(cmeFirstDate.Year(), cmeFirstDate.Month(), cmeFirstDate.Day()-1, cmeOpenHour, 0, 0, 0, ny).UTC()
+	to = time.Date(cmeLastDate.Year(), cmeLastDate.Month(), cmeLastDate.Day(), cmeOpenHour, 0, 0, 0, ny).UTC()
+	return from, to
+}
+
+// cmeContractOf is the contract month a Trader symbol such as ESH2024 names, or
+// ErrMalformedData.
+func cmeContractOf(symbol string) (CMEContract, error) {
+	c, err := marketdata.ParseFuturesContract(symbol)
+	if err != nil {
+		return CMEContract{}, fmt.Errorf("%w: %w", ErrMalformedData, err)
+	}
+	return CMEContract{Year: c.Year, Month: c.Month}, nil
+}
+
+// cmeFarFuture stands for "never": no bar opens at or after it.
+var cmeFarFuture = time.Date(9999, time.January, 1, 0, 0, 0, 0, time.UTC)
+
+// cmeDispatch is what the calendar dispatch needs of an instrument: its contract,
+// the pinned zone and when its trading ends. A contract year that lastTrade holds
+// at an earlier one has not ended within any time the calendar can judge, so
+// nothing is cut for it: its end is cmeFarFuture.
+func cmeDispatch(instrument string) (c CMEContract, ny *time.Location, last time.Time, err error) {
+	if c, err = cmeContractOf(instrument); err != nil {
+		return c, nil, time.Time{}, err
+	}
+	if ny, last, _, err = cmeLoad(c); err != nil {
+		return c, nil, time.Time{}, err
+	}
+	if c.Year > cmeLastDate.Year()+1 {
+		last = cmeFarFuture
+	}
+	return c, ny, last, nil
+}
+
+// ceilHour is the first whole hour at or after t, in UTC.
+func ceilHour(t time.Time) time.Time {
+	h := t.UTC().Truncate(time.Hour)
+	if h.Before(t) {
+		h = h.Add(time.Hour)
+	}
+	return h
+}
+
+// cmeExpectedIn calls visit, in order, with each hour h of instrument that a bar
+// is expected at, with from <= h < to, h before the contract's last trade and the
+// hour over by now, until visit returns false.
+func cmeExpectedIn(instrument string, from, to, now time.Time, visit func(h time.Time) (bool, error)) error {
+	c, _, last, err := cmeDispatch(instrument)
+	if err != nil {
+		return err
+	}
+	to = minTime(to, last)
+	for h := ceilHour(from); h.Before(to) && !h.Add(time.Hour).After(now); h = h.Add(time.Hour) {
+		expected, err := CMEEquityIndexExpected(c, h)
+		if err != nil {
+			return err
+		}
+		if !expected {
+			continue
+		}
+		more, err := visit(h)
+		if err != nil || !more {
+			return err
+		}
+	}
+	return nil
+}
+
+// cmeSessionOfHour is the Session of the hourly bar opening at h: it closes, and
+// is available, when the hour ends.
+func cmeSessionOfHour(h time.Time) Session {
+	end := h.Add(time.Hour)
+	return Session{Open: h, Close: end, Available: end}
+}
+
+// latestCMEHour is LatestTradeSession for the CME calendar.
+func latestCMEHour(instrument string, now time.Time) (Session, error) {
+	c, _, last, err := cmeDispatch(instrument)
+	if err != nil {
+		return Session{}, err
+	}
+	h := now.UTC().Add(-time.Hour).Truncate(time.Hour)
+	// The last hour that opens before the contract's last trade.
+	h = minTime(h, last.Add(-time.Nanosecond).UTC().Truncate(time.Hour))
+	// Before the calendar's first hour CMEEquityIndexExpected fails, so the walk
+	// ends.
+	for ; ; h = h.Add(-time.Hour) {
+		expected, err := CMEEquityIndexExpected(c, h)
+		if err != nil {
+			return Session{}, err
+		}
+		if expected {
+			return cmeSessionOfHour(h), nil
+		}
+	}
+}
+
+// nextCMEOpening is NextTradeOpening for the CME calendar.
+func nextCMEOpening(instrument string, t time.Time) (time.Time, error) {
+	c, ny, last, err := cmeDispatch(instrument)
+	if err != nil {
+		return time.Time{}, err
+	}
+	from, to := cmeBounds(ny)
+	for h := ceilHour(t); h.Before(last); h = h.Add(time.Hour) {
+		if !h.Before(from) && h.Before(to) {
+			expected, err := CMEEquityIndexExpected(c, h)
+			if err != nil {
+				return time.Time{}, err
+			}
+			if expected {
+				return h, nil
+			}
+			continue
+		}
+		if cmeRegularHour(h.In(ny)) {
+			return h, nil
+		}
+	}
+	return cmeFarFuture, nil
+}
+
+// cmeRegularHour reports whether the New York wall time local is in the regular
+// week: Sunday 18:00 to Friday 17:00, without the daily 17:00 hour. It is for
+// times the calendar does not cover.
+func cmeRegularHour(local time.Time) bool {
+	h := local.Hour()
+	switch local.Weekday() {
+	case time.Saturday:
+		return false
+	case time.Sunday:
+		return h >= cmeOpenHour
+	case time.Friday:
+		return h < cmeCloseHour
+	}
+	return h != cmeCloseHour
 }
 
 // CMEEquityIndexSession returns the session of the CME trade date year-month-day

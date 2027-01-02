@@ -157,7 +157,7 @@ func TestBuildSeries_WritesSessionTimesProvenanceAndTheArchive(t *testing.T) {
 
 func TestBuildSeries_AnUnknownCalendarPublishesNothing(t *testing.T) {
 	storetest.Root(t)
-	setProfileCalendar(t, seriesID{"stooq", "SPY", "d1"}, "cme-equity-index-v1")
+	setProfileCalendar(t, seriesID{"stooq", "SPY", "d1"}, "no-such-calendar")
 
 	_, err := BuildSeries(context.Background(), days("one", day(time.March, 8)), builtAt)
 
