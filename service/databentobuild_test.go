@@ -138,6 +138,60 @@ func TestBuildDatabento_PublishesWithABadRow(t *testing.T) {
 	assert.Len(t, allowed[0].Series.Bars, 16)
 }
 
+// esFetcher serves ESH2024's definition and the bars body.
+type esFetcher struct{ bars string }
+
+func (f esFetcher) Cost(context.Context, databento.Request) (string, error) { return "0.1", nil }
+
+func (f esFetcher) Fetch(_ context.Context, req databento.Request) (databento.Response, error) {
+	body := f.bars
+	if req.Schema == databento.SchemaDefinition {
+		body = "raw_symbol,min_price_increment,unit_of_measure_qty,currency,expiration,symbol\n" +
+			"ESH4,0.250000000,50.000000000,USD,2024-03-15T13:30:00.000000000Z,ESH4\n"
+	}
+	return databento.Response{Body: []byte(body), Status: 200}, nil
+}
+
+func TestBuildDatabento_ADownloadWithWrongRowsPublishesTheGoodOnes(t *testing.T) {
+	storetest.Root(t)
+	var rows []string
+	for i, h := range esHours() {
+		high := "5102.00"
+		if i == 3 {
+			high = "5100.00" // below the open
+		}
+		rows = append(rows, fmt.Sprintf("%s,5100.25,%s,5099.50,5101.75,100,ESH4\n", h.Format(time.RFC3339), high))
+	}
+	rows[8], rows[9] = rows[9], rows[8]
+	rows = slices.Insert(rows, 6, rows[5])
+	fetcher := esFetcher{bars: "ts_event,open,high,low,close,volume,symbol\n" + strings.Join(rows, "")}
+	var files []DatabentoEvent
+
+	err := DownloadDatabentoFrom(context.Background(), nil, fetcher,
+		DatabentoRequest{Instrument: "ESH2024", MaxCost: "1", Now: esRetrieved},
+		func(e DatabentoEvent) {
+			if e.Kind == DatabentoFile && e.Schema == databento.SchemaBars {
+				files = append(files, e)
+			}
+		})
+
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	assert.Equal(t, 17, files[0].Rows)
+	assert.Equal(t, 3, files[0].Bad)
+	got, err := esBuild(t)
+	require.NoError(t, err)
+	assert.Equal(t, 3, got.Bad)
+	assert.Equal(t, 2, got.Missing)
+	strict, err := esLoad(false, false)
+	require.ErrorIs(t, err, ErrNotLoadable)
+	require.Len(t, strict[0].Months, 1)
+	assert.Equal(t, map[string]int{"invalid": 1, "duplicate": 1, "out-of-order": 1}, strict[0].Months[0].BadReasons)
+	allowed, err := esLoad(true, true)
+	require.NoError(t, err)
+	assert.Len(t, allowed[0].Series.Bars, 14)
+}
+
 func TestBuildDatabento_ALaterDownloadThatLosesABarPublishesNothing(t *testing.T) {
 	storetest.Root(t)
 	esDownload(t, esRetrieved, esHours())

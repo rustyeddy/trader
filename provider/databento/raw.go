@@ -2,6 +2,7 @@ package databento
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -260,6 +261,12 @@ type RawFile struct {
 	Path   string
 	Rows   int
 	Action RawAction
+	// Bad counts the bar rows kept although wrong in themselves: contradictory
+	// prices, or a time not after that of every row before it in the file. It is a
+	// notice to the operator only: the build decides what each row is, and also
+	// finds rows at closed hours, which need the calendar. It is 0 for a
+	// definition or status file.
+	Bad int
 }
 
 // rawFile is one file a download is to leave behind.
@@ -271,12 +278,25 @@ type rawFile struct {
 	year      int
 	month     time.Month
 	lines     []string
+	// latest is the latest bar time among lines, and bad counts the rows of
+	// RawFile.Bad.
+	latest time.Time
+	bad    int
 }
 
 // WriteRaw writes the raw files of one stored response: a month of bars per file,
 // or one file of definitions or status messages in the contract month. The rows
 // are Databento's, unchanged. The response is parsed and checked first, so one
-// that cannot be used writes nothing. Bytes that are replaced are first archived
+// with a row that cannot be read or trusted writes nothing. Rows that can be read
+// but are wrong (contradictory prices, a repeated or out-of-order hour) are kept
+// unchanged and counted (RawFile.Bad).
+//
+// Bar rows are filed by their UTC month, in the response's order within it. A row
+// displaced across a month boundary therefore goes to its own month's file and is
+// judged by its position within that month; the stored response keeps the
+// original order.
+//
+// Bytes that are replaced are first archived
 // as a snapshot (all bar months joined, or the one file), and if that fails
 // nothing is replaced. A bar month on disk that the response lacks is refused
 // (ErrRawConflict).
@@ -295,16 +315,28 @@ func WriteRaw(ctx context.Context, r Record, response []byte) ([]RawFile, error)
 	if r.Schema == SchemaBars {
 		for _, row := range parsed.rows {
 			year, month := row.time.Year(), row.time.Month()
-			if n := len(files); n == 0 || files[n-1].year != year || files[n-1].month != month {
+			i := slices.IndexFunc(files, func(f *rawFile) bool { return f.year == year && f.month == month })
+			if i < 0 {
 				partition.Year, partition.Month = year, month
 				path, err := partition.Path()
 				if err != nil {
 					return nil, fmt.Errorf("databento: %w", err)
 				}
+				i = len(files)
 				files = append(files, &rawFile{path: path, year: year, month: month})
 			}
-			files[len(files)-1].lines = append(files[len(files)-1].lines, row.text)
+			f := files[i]
+			f.lines = append(f.lines, row.text)
+			if row.invalid || !row.time.After(f.latest) {
+				f.bad++
+			}
+			if row.time.After(f.latest) {
+				f.latest = row.time
+			}
 		}
+		slices.SortFunc(files, func(a, b *rawFile) int {
+			return cmp.Or(cmp.Compare(a.year, b.year), cmp.Compare(a.month, b.month))
+		})
 	} else {
 		variant := SchemaDefinition
 		if r.Schema == SchemaStatus {
@@ -385,7 +417,7 @@ func WriteRaw(ctx context.Context, r Record, response []byte) ([]RawFile, error)
 				return out, fmt.Errorf("databento: %w", err)
 			}
 		}
-		out = append(out, RawFile{Path: f.path, Rows: f.rows, Action: action})
+		out = append(out, RawFile{Path: f.path, Rows: f.rows, Action: action, Bad: f.bad})
 	}
 	return out, nil
 }

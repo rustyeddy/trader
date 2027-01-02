@@ -57,7 +57,7 @@ Historical data for backtesting only; ES and MES first. ADR-103 (Accepted) has t
 - [X] Download code with a cost check ([[https://github.com/rustyeddy/trader/issues/895][#895]]).
 - [X] First real ES/MES data bought, and the calendar checked against CME's status messages, before any bar is built with it ([[https://github.com/rustyeddy/trader/issues/909][#909]]).
 - [X] Hourly bars for ES and MES: code ([[https://github.com/rustyeddy/trader/issues/900][#900]]), and the four contracts of March and June 2024 built and checked ([[https://github.com/rustyeddy/trader/issues/915][#915]]).
-- [ ] A readable but invalid Databento row becomes a bad record instead of stopping the contract ([[https://github.com/rustyeddy/trader/issues/917][#917]]).
+- [X] A readable but invalid Databento row becomes a bad record instead of stopping the contract ([[https://github.com/rustyeddy/trader/issues/917][#917]]).
 - [ ] Daily bars built from hourly ones, checked against one year of Databento's daily bars.
 - [ ] Afterwards: tighten the data inventory and the backups, with the paid Databento files included (backup process: [[https://github.com/rustyeddy/strategies/issues/53][strategies #53]]).
 

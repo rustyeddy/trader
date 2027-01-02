@@ -251,6 +251,53 @@ func TestWriteRaw_SplitsTheBarsByMonthWithTheRowsUnchanged(t *testing.T) {
 	assert.Empty(t, list(t, "databento/snapshots"), "nothing was replaced")
 }
 
+// rawHeader is the first line of a raw bar file of month, as retrieved.
+func rawHeader(month string) string {
+	return "# schema=databento-csv-v1 source=databento dataset=GLBX.MDP3 databento_schema=ohlcv-1h symbol=ESH2024 raw_symbol=ESH4 month=" +
+		month + " retrieved=2024-04-01T12:00:00Z\n"
+}
+
+func TestWriteRaw_KeepsAndCountsWrongRows(t *testing.T) {
+	storetest.Root(t)
+	at := func(hour, row string) string { return strings.Replace(row, "T00:", "T"+hour+":", 1) }
+	contradictory := strings.Replace(barDec, "4586.000000000", "4584.500000000", 1)
+	// A contradictory row, its next hour twice, then hours 3 and 2.
+	rows := contradictory + at("01", barDec) + at("01", barDec) + at("03", barDec) + at("02", barDec)
+	body := barsHeader + barNov + rows
+	r := save(t, SchemaBars, body, retrieved)
+
+	got, err := WriteRaw(context.Background(), r, []byte(body))
+
+	require.NoError(t, err)
+	assert.Equal(t, []RawFile{{Path: novPath, Rows: 1, Action: RawAdded}, {Path: decPath, Rows: 5, Action: RawAdded, Bad: 3}}, got)
+	assert.Equal(t, rawHeader("2023-12")+barsHeader+rows, read(t, decPath))
+
+	data, err := ReadRaw(context.Background(), contract(t, "ESH2024"))
+	require.NoError(t, err)
+	_, parts, err := Parse(contract(t, "ESH2024"), data)
+	require.NoError(t, err)
+	require.Len(t, parts, 2)
+	var hours []int
+	for _, p := range parts[1].Rows {
+		hours = append(hours, p.Bar.Time.Hour())
+	}
+	assert.Equal(t, []int{0, 1, 1, 3, 2}, hours)
+}
+
+func TestWriteRaw_InterleavedMonthsAreOneFileEach(t *testing.T) {
+	storetest.Root(t)
+	laterNov := strings.Replace(barNov, "T23:", "T22:", 1)
+	body := barsHeader + barNov + barDec + laterNov
+	r := save(t, SchemaBars, body, retrieved)
+
+	got, err := WriteRaw(context.Background(), r, []byte(body))
+
+	require.NoError(t, err)
+	assert.Equal(t, []RawFile{{Path: novPath, Rows: 2, Action: RawAdded, Bad: 1}, {Path: decPath, Rows: 1, Action: RawAdded}}, got)
+	assert.Equal(t, rawHeader("2023-11")+barsHeader+barNov+laterNov, read(t, novPath))
+	assert.Equal(t, rawHeader("2023-12")+barsHeader+barDec, read(t, decPath))
+}
+
 func TestWriteRaw_ArchivesTheOldBytesBeforeReplacingThem(t *testing.T) {
 	storetest.Root(t)
 	_, err := WriteRaw(context.Background(), save(t, SchemaBars, barsBody, retrieved), []byte(barsBody))

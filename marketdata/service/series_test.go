@@ -122,6 +122,26 @@ func rewrite(t *testing.T, k canonical.Key, data []byte) {
 	require.NoError(t, store.Write(ctx, manifest, text))
 }
 
+func TestBuildSeries_EveryRowBehindTheLastGoodBarIsOutOfOrder(t *testing.T) {
+	storetest.Root(t)
+	var rows []marketdata.SourceRow
+	for i, d := range []int{4, 7, 5, 6} {
+		rows = append(rows, tradeRow(i+1, day(time.March, d)))
+	}
+
+	got, err := BuildSeries(context.Background(), snapshotOf("misplaced", rows...), builtAt)
+
+	require.NoError(t, err)
+	require.Len(t, got.Months, 1)
+	assert.Equal(t, 2, got.Months[0].Good)
+	f := spyFile(t, time.March)
+	assert.Len(t, f.Bars, 2)
+	assert.Equal(t, []canonical.BadRecord{
+		{Time: day(time.March, 5), Reason: canonical.ReasonOutOfOrder, RawRow: 3},
+		{Time: day(time.March, 6), Reason: canonical.ReasonOutOfOrder, RawRow: 4},
+	}, f.Bad)
+}
+
 func TestBuildSeries_WritesSessionTimesProvenanceAndTheArchive(t *testing.T) {
 	storetest.Root(t)
 	s := days("one", day(time.March, 8), day(time.March, 11), day(time.November, 29))

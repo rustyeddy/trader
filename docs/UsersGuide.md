@@ -224,6 +224,11 @@ trader data audit --data-root /srv/data --source databento --instrument ESH2024 
   reason. A strict read then fails; `--allow-missing` accepts the gap and
   `--allow-bad` the bad record. The build says how many hours have no good bar
   (`trader data audit --allow-missing --allow-bad` lists them). With bad records it publishes and then fails.
+- A high or low that contradicts the other prices, and a duplicate or
+  out-of-order hour, is also kept by the download, which reports how many such
+  rows it kept, and is recorded by the build as a bad record. A response that
+  cannot be read or trusted is still refused: another symbol, a time outside the
+  range, a malformed price, time or volume, or a cut-off file.
 - A later download that lacks a bar already published publishes nothing.
 - A read names the contract's own range (ADR-103 section 1). A month without a
   file is reported `missing`, also one after the expiry or before the download

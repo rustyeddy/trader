@@ -81,8 +81,6 @@ func TestParse_RefusesMalformedBars(t *testing.T) {
 		"bad price":           change("4586.000000000", "abc"),
 		"negative price":      change("4583.250000000", "-1"),
 		"excess precision":    change("4586.000000000", "4586.000000001"),
-		"high below close":    change("4586.000000000", "4584.500000000"),
-		"low above open":      change("4583.250000000", "4584.500000000"),
 		"fractional volume":   change(",900", ",9.5"),
 		"negative volume":     change(",900", ",-9"),
 		"huge volume":         change(",900", ",99999999999999999999"),
@@ -97,8 +95,8 @@ func TestParse_RefusesMalformedBars(t *testing.T) {
 		"one-digit hour":      change("T00:", "T0:"),
 		"before the range":    change("2023-12-01T00", "2023-11-30T21"),
 		"after the range":     change("2023-12-01T00", "2024-03-16T00"),
-		"out of order":        barsHeader + barDec + barNov,
-		"repeated":            barsHeader + barDec + barDec,
+		"contradictory prices and a bad volume": barsHeader + strings.Replace(
+			strings.Replace(barDec, "4586.000000000", "4584.500000000", 1), ",900", ",9.5", 1),
 		"wrong symbol":        change("ESH4", "ESM4"),
 		"an unclosed quote":   change("ESH4", `"ESH4`),
 		"a quoted first line": `"` + barsBody,
@@ -119,6 +117,31 @@ func TestParse_RefusesMalformedBars(t *testing.T) {
 	assert.ErrorContains(t, err, "line 2")
 	_, err = parseBody(t, SchemaDefinition, definitionHeader)
 	assert.ErrorContains(t, err, "line 2")
+}
+
+func TestParse_KeepsReadableButWrongRows(t *testing.T) {
+	highBelowClose := strings.Replace(barDec, "4586.000000000", "4584.500000000", 1)
+	lowAboveOpen := strings.Replace(barDec, "4583.250000000", "4584.500000000", 1)
+	for name, tc := range map[string]struct {
+		rows    []string
+		invalid []bool
+	}{
+		"high below close": {[]string{highBelowClose}, []bool{true}},
+		"low above open":   {[]string{lowAboveOpen}, []bool{true}},
+		"out of order":     {[]string{barDec, barNov}, []bool{false, false}},
+		"repeated":         {[]string{barDec, barDec}, []bool{false, false}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := parseBody(t, SchemaBars, barsHeader+strings.Join(tc.rows, ""))
+
+			require.NoError(t, err)
+			require.Len(t, got.rows, len(tc.rows))
+			for i, r := range got.rows {
+				assert.Equal(t, strings.TrimSuffix(tc.rows[i], "\n"), r.text)
+				assert.Equal(t, tc.invalid[i], r.invalid)
+			}
+		})
+	}
 }
 
 func TestParse_NormalizesATimeToUTC(t *testing.T) {

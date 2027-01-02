@@ -312,7 +312,10 @@ type SeriesBuild struct {
 // non-session (no bar is expected then: a weekend, a listed closure, the daily
 // break or after the contract's last trade), invalid (unrepresentable, quoted
 // prices where there should be none, or a bar that fails marketdata.Bar.Validate),
-// duplicate or out of order, judged over the whole history. A time outside the
+// duplicate or out of order, judged over the whole history. A row is out of order
+// when it is earlier than the row before it or than the last bar kept, so the
+// bars are ascending; rows are never re-sorted, and a row far ahead of its place
+// makes the earlier ones after it out of order. A time outside the
 // calendar, or a calendar Trader does not know (canonical.ErrUnknownCalendar),
 // fails the build. The files record the profile's calendar and volume unit.
 //
@@ -501,7 +504,8 @@ func convertSeries(ctx context.Context, id seriesID, profile seriesProfile, part
 		step, unit, classify = time.Hour, "hour", classifyFutures
 	}
 
-	var prev, last time.Time
+	// prev is the time of the row before, and lastGood that of the last bar kept.
+	var prev, lastGood, last time.Time
 	seen := make(map[int64]bool, len(rows))
 	for n, r := range rows {
 		if err := ctx.Err(); err != nil {
@@ -524,7 +528,7 @@ func convertSeries(ctx context.Context, id seriesID, profile seriesProfile, part
 			switch {
 			case seen[date.Unix()]:
 				reason = canonical.ReasonDuplicate
-			case date.Before(prev):
+			case date.Before(prev) || date.Before(lastGood):
 				reason = canonical.ReasonOutOfOrder
 			}
 		}
@@ -537,6 +541,7 @@ func convertSeries(ctx context.Context, id seriesID, profile seriesProfile, part
 			continue
 		}
 		seen[date.Unix()] = true
+		lastGood = date
 		f.Bars = append(f.Bars, bar)
 	}
 	// The as-of date is compared with the last row's date, not its hour.
