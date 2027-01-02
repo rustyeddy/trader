@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	mdservice "github.com/rustyeddy/trader/marketdata/service"
 	"go/parser"
 	"go/token"
 	"net/http"
@@ -1222,15 +1223,86 @@ func counts(q marketdata.Qualification) marketdata.Qualification {
 	return q
 }
 
-func TestBars_RefusesAContinuousFuturesSeriesUntilItCanDescribeIt(t *testing.T) {
-	h := NewHandler(Config{ReadBars: func(context.Context, service.BarsRequest) (service.BarsPage, error) {
-		t.Fatal("the request was read")
-		return service.BarsPage{}, nil
-	}})
-	for _, query := range []string{"instrument=es", "instrument=MES&source=databento"} {
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, BarsPath+"?interval=h1&from=2024-03-01&to=2024-03-02&"+query, nil))
-		assert.Equal(t, http.StatusBadRequest, w.Code, query)
-		assert.Contains(t, w.Body.String(), "not served here yet")
+// publishRollPair publishes a made-up ESH2024 near 5100 and ESM2024 60 points
+// above it over the sessions of Friday 2024-03-08 and Monday 03-11, the first of
+// ESM2024.
+func publishRollPair(t *testing.T) {
+	t.Helper()
+	for symbol, price := range map[string]num.Price{"ESH2024": px("5100"), "ESM2024": px("5160")} {
+		p := marketdata.SourcePartition{Source: "databento", Instrument: symbol, Interval: "h1", Year: 2024, Month: time.March,
+			Fingerprint: "sha256:" + symbol}
+		for _, open := range []time.Time{utc(2024, 3, 7, 23), utc(2024, 3, 10, 22)} {
+			for i := range 23 {
+				p.Rows = append(p.Rows, marketdata.SourceRow{Row: len(p.Rows) + 1, Complete: true, Bar: marketdata.Bar{Instrument: symbol,
+					Time: open.Add(time.Duration(i) * time.Hour), Volume: 10, Trade: marketdata.OHLC{Open: price, High: price, Low: price, Close: price}}})
+			}
+		}
+		_, err := mdservice.BuildSeries(context.Background(), mdservice.Snapshot{Data: []byte(symbol), AsOf: "2024-12-01", File: symbol,
+			Partitions: []marketdata.SourcePartition{p}}, utc(2025, 1, 1, 0))
+		require.NoError(t, err)
 	}
+}
+
+func TestEndToEnd_AContinuousSeriesReadsThroughBarclient(t *testing.T) {
+	storetest.Root(t)
+	publishRollPair(t)
+	srv := httptest.NewServer(realHandler())
+	defer srv.Close()
+	c := barclient.Client{BaseURL: srv.URL}
+	ask := barclient.Request{Instrument: "ES", Interval: "h1", From: utc(2024, 3, 7, 23), To: utc(2024, 3, 11, 21), Strict: true}
+	direct, err := service.ReadBars(context.Background(), nil, service.BarsRequest{Instrument: "ES", Interval: "h1", From: ask.From, To: ask.To})
+	require.NoError(t, err)
+
+	got, err := c.Bars(context.Background(), ask)
+
+	require.NoError(t, err)
+	require.Len(t, got.Bars, 46)
+	require.NotNil(t, got.Continuity)
+	assert.Equal(t, *direct.Continuity, *got.Continuity)
+	assert.Equal(t, marketdata.AdjustForwardAdditiveV1, got.Continuity.Adjustment)
+	assert.Equal(t, got.Continuity.Fingerprint, got.Fingerprint)
+	assert.Equal(t, []string{"ESH2024", "ESM2024"}, []string{got.Contracts[22], got.Contracts[23]})
+	assert.Equal(t, px("5160"), got.Bars[23].Trade.Close, "the contract's actual price")
+	assert.Equal(t, px("5100"), got.Adjusted[23].Close)
+	assert.True(t, got.Complete)
+
+	ask.Adjustment = marketdata.AdjustNone
+	none, err := c.Bars(context.Background(), ask)
+	require.NoError(t, err)
+	assert.Equal(t, marketdata.AdjustNone, none.Continuity.Adjustment)
+	assert.Equal(t, px("5160"), none.Adjusted[23].Close)
+	assert.NotEqual(t, got.Fingerprint, none.Fingerprint)
+
+	ask.Switch = "volume-crossover-v1"
+	_, err = c.Bars(context.Background(), ask)
+	assert.ErrorContains(t, err, "invalid_request")
+}
+
+func TestBars_AContinuousSeriesPagesAndItsCursorKeepsTheChoices(t *testing.T) {
+	storetest.Root(t)
+	publishRollPair(t)
+	h := realHandler()
+	query := BarsPath + "?instrument=es&interval=h1&from=2024-03-07T23:00:00Z&to=2024-03-11T21:00:00Z&limit=30"
+
+	first := get(t, h, query+"&adjustment=none")
+
+	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
+	var page barsJSON
+	require.NoError(t, json.Unmarshal(first.Body.Bytes(), &page))
+	require.NotEmpty(t, page.NextCursor)
+	assert.Equal(t, http.StatusOK, get(t, h, query+"&adjustment=none&cursor="+page.NextCursor).Code)
+	for _, other := range []string{"", "&adjustment=forward-additive-v1", "&adjustment=none&switch=expiry-week-monday-v1"} {
+		rec := get(t, h, query+other+"&cursor="+page.NextCursor)
+		assert.Equal(t, http.StatusBadRequest, rec.Code, other)
+		assert.Contains(t, rec.Body.String(), "invalid_cursor", other)
+	}
+	rec := get(t, h, BarsPath+"?instrument=EURUSD&interval=h1&from=2024-03-01&to=2024-03-02&adjustment=none")
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+func TestBars_ARollOffsetThatCannotBeTakenIs422(t *testing.T) {
+	f := &fake{err: fmt.Errorf("%w: ESH2024 to ESM2024", service.ErrNoRollOffset)}
+	rec := serve(t, Config{ReadBars: f.read}, BarsPath+"?instrument=ES&interval=h1&from=2024-03-01&to=2024-03-02")
+	assert.Equal(t, http.StatusUnprocessableEntity, rec.Code)
+	assert.Contains(t, rec.Body.String(), `"no_roll_offset"`)
 }
