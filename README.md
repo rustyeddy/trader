@@ -110,6 +110,9 @@ The dependency rules and their tests are in
   [Testing](docs/workflows/testing.org))
 - `make fmt`, `make fmt-check`, `make tidy-check`, `make vet`, `make lint`
   (pinned `golangci-lint`), `make test`, `make race`, `make cover`
+- `make lint-offline`: the same lint without the network, using an installed
+  `golangci-lint` of the pinned version (`GOLANGCI_LINT` names another binary);
+  agency runs use it
 - `make build`, `make run` (the EMAX backtest), `make clean`
 - `make emax-check`: only the test that pins the EMAX summaries; `make test`
   includes it

@@ -1,6 +1,6 @@
 {
   "version": 1,
   "default_branch": "main",
-  "checks": ["make tidy-check", "make fmt-check", "make vet", "make test", "make race", "make emax-check"],
+  "checks": ["make tidy-check", "make fmt-check", "make vet", "make lint-offline", "make test", "make race", "make emax-check", "make backup-test"],
   "format": ["gofmt -w ."]
 }
