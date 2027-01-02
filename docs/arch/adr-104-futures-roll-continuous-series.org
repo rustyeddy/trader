@@ -4,7 +4,12 @@
 * Status
 
 Proposed (2027-01-01, #925). Nothing is implemented, and nothing may be until the
-owner accepts it. The decisions asked for are at the end.
+owner accepts it.
+
+Owner direction, 2027-01-01: start with the fixed calendar switch and forward
+additive adjustment, and let studies, strategies and charts select other policies
+as they need them. This revision records that direction. It does not accept the
+ADR; the choices still open are at the end.
 
 If accepted it amends ADR-103 in part: a /read/ may join contracts of one root. A
 build still never does, and stored files, schema and backtest results do not
@@ -23,7 +28,44 @@ examined: ESH2025 is not held and its hours run past the calendar.
 
 * Decision
 
-** 1. When the active contract changes
+** Two choices, made per request
+
+A continuous read has two separate choices:
+
+| Choice           | What it decides                     | Default                   | Also in the first implementation |
+|------------------+-------------------------------------+---------------------------+----------------------------------|
+| Switch timing    | which contract is active, and when  | =expiry-week-monday-v1=   | nothing else                     |
+| Price adjustment | the prices given for indicators     | =forward-additive-v1=     | =none= (actual prices)           |
+
+The names are provisional until the API is designed.
+
+- *Selectability is required now.* The request carries both choices separately, so
+  a study, a strategy run or a chart can pick its own. Choosing one does not fix
+  the other.
+- *Alternatives are not.* Only the values in the table are to be built. =none=
+  adds no calculation: every bar keeps its actual prices anyway. Volume crossover,
+  back adjustment, ratio adjustment and any other policy are added when a consumer
+  needs one, each reviewed and checked against data first. Nothing here shows that
+  they work.
+- Each choice is a closed set of values handled by ordinary code. There is no
+  policy registry, plug-in or interface. A value not built is an error, never a
+  silent fall back to the default.
+- The default is reproducible: the same request, choices and input versions give
+  the same result. A name always means the same rule; a changed rule gets a new
+  name, and changing which name is the default does not change what a recorded
+  result used.
+- The result's provenance names the values actually used, also when the caller
+  left them to the default, with the first contract, the input versions and the
+  roll table. A strategy run or study records the same in its own output.
+- A choice applies to its request alone. It is not a global or data-root setting,
+  changes no stored dated bar and no other consumer's result, and anything cached
+  from a read is keyed by both choices and the input versions.
+
+Whatever the choices, every bar is a whole bar of one dated contract, no switch is
+decided with information not yet available, and fills and profit are on actual
+contracts (section 4).
+
+** 1. Switch timing: =expiry-week-monday-v1=
 
 Let =R= be the Monday of the week of the expiring contract's third Friday. The
 expiring contract is active for trade dates before =R=; the next quarterly
@@ -39,19 +81,27 @@ search excerpt of the archived copy; fetching it directly returned nothing).
 
 ** 2. What is known when
 
-The rule needs only the calendar, so the date is known long before the switch, and
-no volume, price or later observation chooses it.
+The default rule needs only the calendar, so the date is known long before the
+switch, and no volume, price or later observation chooses it.
 
-The price difference of a roll, the /offset/, is new close minus old close of the
-latest hourly bar that both contracts have within trade date =R-1= (the last trade
-date before =R=). It is available at that bar's =AvailableAt=: in all six observed
-rolls 17:00 New York on the Friday, before the Sunday 18:00 switch. With no common
-hour in =R-1= there is no offset and the read fails; no older or later price is
-substituted.
+Forward adjustment also needs the price difference of each roll, the /offset/: new
+close minus old close of the latest hourly bar that both contracts have within
+trade date =R-1= (the last trade date before =R=). Two times are kept apart:
+
+- the *measured hour*, the bar the two closes come from;
+- the offset's =AvailableAt=, which is that of the *last expected hour* of =R-1=
+  by the calendar, whether or not that hour is present. Only then is it known that
+  no later common hour will be used.
+
+In all six observed rolls the measured hour was the last expected one, and the
+offset was available at 17:00 New York on the Friday, before the Sunday 18:00
+switch. With no common hour in =R-1= there is no offset and a forward-adjusted
+read that needs it fails; no older or later price is substituted. A read with
+adjustment =none= needs no offset.
 
 =AvailableAt= is Trader's modeled time (=scheduled-close-v1=,
-=cme-session-close-v1=), not an observed delivery time. A read with =as_of= sees a
-roll only if its offset was available by then.
+=cme-session-close-v1=), not an observed delivery time. A read with =as_of= sees
+an offset only if it was available by then.
 
 ** 3. The continuous series
 
@@ -60,9 +110,11 @@ published and no adjusted price is stored.
 
 - Every bar is a whole bar of one contract, with that contract's symbol, actual
   prices, volume and =AvailableAt=. No bar mixes contracts.
-- The read also gives the roll table: =R=, old and new contract, the measured hour,
-  both prices, the offset and its =AvailableAt=, and the input versions.
-- Indicators take *forward-adjusted* prices: =actual - cumulative offset=, where
+- The read also gives both choices and the roll table: =R=, old and new contract
+  and, when adjusted, the measured hour, both prices, the offset and its
+  =AvailableAt=.
+- With =none=, indicators take the actual prices and see each switch as a step.
+- With =forward-additive-v1=, they take =actual - cumulative offset=, where
   the cumulative offset is the sum of the offsets of all rolls from the series'
   first contract to the bar's contract. Offsets are quarter points, subtracted
   exactly in =num=. Volume is not adjusted.
@@ -70,27 +122,29 @@ published and no adjusted price is stored.
   result, so a series starting elsewhere has different levels and says so. A
   window later in the history is computed from the same first contract.
 
-Forward adjustment never changes a value once given, so a replay at any =as_of=
-sees the prefix of the full series. Back adjustment rewrites all history at every
-roll, with offsets not yet known at the time.
+With the same choices and input versions, forward adjustment never changes a value
+once given, so a replay at any =as_of= sees the prefix of the full series. Back
+adjustment rewrites history at every roll; if it is added, it must say what a read
+at =as_of= gives, using no offset not yet available.
 
 A level taken from adjusted prices, such as a stop, is turned into the contract's
-price by adding the bar's cumulative offset.
+price by adding the bar's cumulative offset (zero with =none=).
 
 ** 4. Profit is counted per contract, never from adjusted prices
 
 A position held across a switch is two trades: close the old contract at its own
-price and open the new one at its own price, each with its costs, at the first
-opening of session =R=. The difference between those two prices is neither profit
-nor loss. How the engine does this belongs to the ADR that lets it value futures,
-including what happens to orders pending at a switch.
+price and open the new one at its own price, each with its costs, at the switch
+the selected rule gives (by default the first opening of session =R=). No
+adjustment choice changes a fill or a profit. The difference between those two
+prices is neither profit nor loss. How the engine does this belongs to the ADR
+that lets it value futures, including what happens to orders pending at a switch.
 
 ** 5. Missing data
 
 - A missing hour or daily bar of the active contract is a gap of the continuous
   series. It is never filled from the other contract.
-- Completeness judges each contract only over its active dates, plus the measured
-  hour. Gaps outside them do not disqualify the read.
+- Completeness judges each contract only over its active dates, plus, when
+  adjusted, the measured hour. Gaps outside them do not disqualify the read.
 - A trade date whose active contract is not held is missing. The series does not
   stay on the old contract after =R-1=.
 
@@ -108,7 +162,8 @@ those from 2024-12-16 to ESH2025.
 
 Read on 2027-01-01 from =/srv/data= with =service.ReadBars= (read-only) by a
 throwaway program that is not committed. Prices and offsets are observed. The
-choice of =R= and of the fill at the next opening is the proposal.
+choice of =R= and of the fill at the next opening is the proposal. Only the
+default switch and forward offsets were worked through.
 
 ** Volume
 
@@ -124,8 +179,8 @@ On every trade date where both have a daily bar, in all six pairs, the old
 contract traded more before =R= and the new one from =R= on. The one date that
 could not be compared is ES trade date 2024-09-03.
 
-A rule of "switch the session after the new contract first trades more" would have
-switched one session later than proposed, in all six.
+A volume rule of "switch the session after the new contract first trades more"
+would have switched one session later than proposed, in all six.
 
 ** Offsets
 
@@ -170,46 +225,60 @@ on Sunday evening. That is why section 4 forbids taking profit from it.
 
 * Consequences
 
-- One rule, known in advance, with no dependency on data being complete.
+- The default switch is known in advance and does not depend on data being
+  complete. The forward offset does.
+- Results made with different choices are different results. Compare them only
+  with the choices stated.
 - It rests on three rolls of one year. Volume agreeing in 2024 does not show that
   it does in other years. CME is reported to have published a rule of eight
   calendar days before expiry until 2022, so earlier history needs its own check.
 - A switch moved by a holiday needs the calendar of that year. Trader takes expiry
   as the third Friday; a year in which that is a holiday needs that looked at
   before it is built.
-- Differences between adjusted prices (moving averages, ATR, breakouts in points)
-  are free of the step. Ratios are not: percent and log returns, percentage stops
-  and sizing by notional must use actual prices of one contract.
-- Adjusted levels are not traded prices, and drift from them by the cumulative
-  offset (190 points after three rolls).
+- Forward adjustment removes the difference measured on Friday, not every effect
+  of a roll. The spread moves until the switch (fill step minus offset, -1.25 to
+  +0.75 points here), so differences between adjusted prices that span a switch
+  (moving averages, ATR, breakouts in points) keep that residue. Ratios are
+  distorted too: percent and log returns,
+  percentage stops and sizing by notional must use actual prices of one contract.
+- Forward-adjusted levels are not traded prices, and drift from them by the
+  cumulative offset (190 points after three rolls).
 
 * Alternatives considered
 
+Not the default. Any of the first four may be added later as a selectable value.
+
 - *Switch by volume.* It follows the market if habits change, but switches a
   session late in all six observed cases, needs both contracts' daily bars (ES
-  2024-09-03 has only one), differs in principle between ES and MES, and cannot be
-  known in advance.
+  2024-09-03 has only one), can differ between ES and MES, and cannot be known in
+  advance.
 - *A fixed count of days before expiry* (for example eight). It agrees with no
   current CME statement and was not better supported by the data.
 - *Back adjustment.* The latest levels would be real, but every roll rewrites
   history.
 - *Ratio adjustment.* It keeps percent returns but needs division and rounding of
   prices.
-- *No adjustment.* Indicators would see each step as a market move.
+
+Rejected:
+
+- *One fixed policy for every consumer.* Charts and studies have different needs
+  (owner direction).
 - *A published, stored continuous series*, as ADR-100's composite. It gives a file
-  identity, but adds a series, a schema question and a rebuild chain for something
-  cheap to compute.
+  identity, but adds a series per combination of choices, a schema question and a
+  rebuild chain for something cheap to compute.
 - *CME settlement prices for the offset.* Held only as evidence, not a series
   (ADR-103 section 9).
 - *Databento's continuous symbols.* Already rejected by ADR-103.
 
 * Decisions for the owner
 
-1. *Roll date:* the Monday of expiry week, by calendar (recommended), or volume.
-2. *Adjustment:* forward, additive (recommended), back adjustment, or none with
-   each study handling the step.
-3. *Form:* computed when read (recommended) or a published series.
-4. *Offset:* latest common hourly close of =R-1=, failing if there is none
+Given (2027-01-01): =expiry-week-monday-v1= and =forward-additive-v1= as defaults,
+both selectable by the consumer.
+
+Still open, with the ADR's acceptance:
+
+1. *Form:* computed when read (recommended) or a published series.
+2. *Offset:* latest common hourly close of =R-1=, failing if there is none
    (recommended).
-5. *Scope:* rolls before 2024 are to be checked against data when that history is
-   acquired, before this rule is used for it (recommended).
+3. *Scope:* rolls before 2024 are to be checked against data when that history is
+   acquired, before the default is used for it (recommended).
