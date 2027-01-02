@@ -40,11 +40,23 @@ while (($#)); do
 	shift
 done
 
+# outside <path>...: none may resolve into the data root, or hold it.
+outside() {
+	local p at root
+	root=$(realpath -m -- "$src")
+	for p; do
+		at=$(realpath -m -- "$p")
+		case $at/ in "$root"/*) echo "market-data-pack-raw: $p is inside the data root $src" >&2; exit 1 ;; esac
+		case $root/ in "$at"/*) echo "market-data-pack-raw: the data root $src is inside $p" >&2; exit 1 ;; esac
+	done
+}
 # The backup may only read the data root (ADR-089): nothing it writes may be in it.
-for p in "$dest" "$cache/market-data-pack" "${TMPDIR:-/tmp}/market-data-pack"; do
-	at=$(realpath -m -- "$p") root=$(realpath -m -- "$src")
-	case $at/ in "$root"/*) echo "market-data-pack-raw: $p is inside the data root $src" >&2; exit 1 ;; esac
-	case $root/ in "$at"/*) echo "market-data-pack-raw: the data root $src is inside $p" >&2; exit 1 ;; esac
+outside "$dest" "$dest/oanda" "$dest/dukascopy" "$cache/market-data-pack" "${TMPDIR:-/tmp}/market-data-pack"
+# A link below a place it writes to could lead back there, and it makes none.
+for p in "$dest"/*; do
+	[[ -e $p || -L $p ]] || continue
+	links=$(find "$p" -type l -print -quit) || exit 1
+	[[ -z $links ]] || { echo "market-data-pack-raw: $links is a symbolic link; refusing to write" >&2; exit 1; }
 done
 
 [[ -d $(dirname "$dest") ]] || { echo "market-data-pack-raw: $(dirname "$dest") not found; is Dropbox running?" >&2; exit 1; }

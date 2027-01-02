@@ -70,12 +70,18 @@ problem() { problems+=("$1"); }
 detail() { details+=("$1"); }
 show() { systemctl --user show "$1" -p "$2" --value; }
 
-# The check may only read the data root (ADR-089): its report goes elsewhere.
-for p in "$status" "$state/checksums-ok"; do
-	case $(realpath -m -- "$p")/ in "$(realpath -m -- "$MARKET_DATA_SRC")"/*)
-		echo "market-data-backup-check: $p is inside the data root $MARKET_DATA_SRC" >&2; exit 1 ;;
-	esac
-done
+# outside <path>...: none may resolve into the data root, or hold it.
+outside() {
+	local p at root
+	root=$(realpath -m -- "$MARKET_DATA_SRC")
+	for p; do
+		at=$(realpath -m -- "$p")
+		case $at/ in "$root"/*) echo "market-data-backup-check: $p is inside the data root $MARKET_DATA_SRC" >&2; exit 1 ;; esac
+		case $root/ in "$at"/*) echo "market-data-backup-check: the data root $MARKET_DATA_SRC is inside $p" >&2; exit 1 ;; esac
+	done
+}
+# The backup may only read the data root (ADR-089): nothing it writes may be in it.
+outside "$status" "$status.tmp" "$state/checksums-ok" "${TMPDIR:-/tmp}/market-data-backup-check"
 
 # The backup run.
 unit=market-data-backup.service

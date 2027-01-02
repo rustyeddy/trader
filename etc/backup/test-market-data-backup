@@ -294,7 +294,11 @@ cat >"$H/bin/systemctl" <<'F'
 #!/bin/sh
 echo "$*" >>"$CALLS"
 case "$*" in
+*LoadState*) case "$*" in *predictions*) echo not-found ;; *) echo loaded ;; esac ;;
+"--user stop ${FAIL_STOP:-none}.timer") exit 1 ;;
 *ActiveState*) # a job is still running the first time it is asked about
+	[ -z "${FAIL_STATE:-}" ] || exit 1
+	case "$*" in *".timer "*) echo "${TIMER_STATE:-inactive}"; exit ;; esac
 	if [ -e "$CALLS.busy" ]; then rm "$CALLS.busy"; echo activating; else echo inactive; fi ;;
 *InvocationID*) echo run1 ;;
 "--user start market-data-backup.service") printf '%s\n' "market data backup check x: ok" "backup run run1" >"$BACKUP_CHECK_STATUS" ;;
@@ -364,8 +368,58 @@ run market-data-restore "$D" "$S/restored"
 check "restore into the root is refused" test $rc -eq 1
 run env TRADER_DATA_ROOT="$tmp/new-root" MARKET_DATA_SRC= market-data-restore "$D" "$tmp/new-root"
 check "restore as the root is refused" test $rc -eq 1 -a ! -e "$tmp/new-root"
+# The places actually written may be links leading back into the root.
+mkdir -p "$S/empty"
+before=$(snapshot)
+export MARKET_DATA_BACKUP=$tmp/dropbox/linked
+linked() { # linked <name> <link> <target> <command>...
+	rm -rf "$MARKET_DATA_BACKUP" "$tmp/linkcache"
+	mkdir -p "$(dirname "$2")"
+	ln -s "$3" "$2"
+	XDG_CACHE_HOME=$tmp/linkcache run "${@:4}"
+	check "$1 is refused" test $rc -eq 1
+	check "$1: root unchanged" test "$before" = "$(snapshot)"
+}
+d=$MARKET_DATA_BACKUP
+linked "linked files/" "$d/files" "$S/empty" market-data-backup
+linked "link below files/" "$d/files/databento" "$S/empty" market-data-backup
+linked "link outside the root below files/" "$d/files/alpaca" "$tmp" market-data-backup
+linked "linked time stamp" "$d/last-backup.txt" "$S/empty/stamp" market-data-backup
+linked "linked manifest" "$d/manifest.sha256" "$S/empty/manifest" market-data-backup
+linked "link in the stage" "$tmp/linkcache-b/market-data-backup/manifest.sha256" "$S/empty/staged" env XDG_CACHE_HOME="$tmp/linkcache-b" market-data-backup
+linked "linked raw/" "$d/raw" "$S/empty" market-data-pack-raw
+linked "linked raw source folder" "$d/raw/oanda" "$S/empty" market-data-pack-raw
+linked "linked checksum list" "$d/raw/oanda/SHA256SUMS" "$S/empty/sums" market-data-pack-raw
+linked "linked report staging" "$tmp/linked-report/status.tmp" "$S/empty/report" env BACKUP_CHECK_STATUS="$tmp/linked-report/status" market-data-backup-check
+export MARKET_DATA_BACKUP=$D
+ln -s "$S/empty" "$tmp/linked-tmp"
+for t in "$S" "$tmp/linked-tmp"; do
+	TMPDIR=$t run market-data-restore "$D" "$tmp/restore-tmp"
+	check "restore with temporary files in the root is refused" test $rc -eq 1 -a ! -e "$tmp/restore-tmp"
+	TMPDIR=$t backup
+	check "backup with temporary files in the root is refused" test $rc -eq 1
+done
+check "temporary files: root unchanged" test "$before" = "$(snapshot)"
+rmdir "$S/empty"
+before=$(snapshot)
 check "refusals left the root unchanged" test "$before" = "$(snapshot)"
 export MARKET_DATA_BACKUP=$D
+
+# A loaded timer that does not stop, or a state that cannot be read, stops both
+# before anything is swapped.
+for fault in FAIL_STOP=market-data-backup TIMER_STATE=active FAIL_STATE=1; do
+	echo "old market-data-backup" >"$H/.local/bin/market-data-backup"
+	rm -rf "$H/.local/state/market-data-backup/rollback"
+	export "${fault?}"
+	rehearse quiesce cutover-save cutover-swap cutover-start
+	check "cutover stops on $fault" test $rc -ne 0
+	check "cutover with $fault swaps nothing" is "$H/.local/bin/market-data-backup" "old market-data-backup"
+	echo "new writer" >"$H/.local/bin/market-data-backup"
+	rehearse quiesce rollback
+	check "rollback stops on $fault" test $rc -ne 0
+	check "rollback with $fault swaps nothing" is "$H/.local/bin/market-data-backup" "new writer"
+	unset "${fault%%=*}"
+done
 
 echo "$fails failed"
 ((fails == 0))

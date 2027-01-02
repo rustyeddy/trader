@@ -12,7 +12,8 @@ root directly, outside =store=, to copy and verify exact bytes. It creates,
 changes and deletes nothing there: destinations, manifests, locks, reports and
 scratch restores stay outside, and the scripts refuse a path that overlaps it.
 This is the owner's narrow exception in ADR-089 and AGENTS.md; it covers nothing
-else.
+else. The scripts also refuse to write where they find a symbolic link under
+=files/=, =raw/=, the manifest, the stamp or their staging directory.
 
 * Contract
 - *Scope:* the data root (=TRADER_DATA_ROOT= from =~/.config/trader/root.env=)
@@ -176,24 +177,40 @@ pull requests merged, and one interactive shell. Until the last step, start none
 of these scripts or units by hand, and let no one else do so. Stop at the first
 error.
 
-1. Quiesce: stop the timers, then wait for every job to end (a running oneshot
-   unit is =activating=, which =is-active= does not report):
+1. Quiesce: stop every loaded timer, then wait for every job to end (a running
+   oneshot unit is =activating=, which =is-active= does not report). Go on only
+   if the last line says =quiesced=; any failure to stop or to read a state ends
+   the block without it:
    #+name: quiesce
    #+begin_src sh
-   for t in market-data-backup market-data-pack-raw predictions-backup; do
-     systemctl --user stop "$t.timer" 2>/dev/null || true   # not every unit exists yet
-   done
-   for s in market-data-backup market-data-backup-check market-data-pack-raw predictions-backup; do
-     while :; do
-       state=$(systemctl --user show "$s.service" -p ActiveState --value)
-       case $state in inactive | failed | "") break ;; esac
-       sleep "${IDLE_POLL:-10}"
+   (
+     set -eu
+     for t in market-data-backup market-data-pack-raw predictions-backup; do
+       load=$(systemctl --user show "$t.timer" -p LoadState --value)
+       case $load in
+         not-found) continue ;;   # not every unit exists yet
+         "") echo "cannot read $t.timer"; exit 1 ;;
+       esac
+       systemctl --user stop "$t.timer"
+       state=$(systemctl --user show "$t.timer" -p ActiveState --value)
+       case $state in inactive | failed) ;; *) echo "$t.timer is not stopped: $state"; exit 1 ;; esac
      done
-   done
-   # No run by hand either.
-   if pgrep -af '/(market-data-backup|market-data-backup-check|market-data-pack-raw|predictions-backup)( |$)'; then
-     echo "still running: wait, then repeat this step"; false
-   fi
+     for s in market-data-backup market-data-backup-check market-data-pack-raw predictions-backup; do
+       while :; do
+         state=$(systemctl --user show "$s.service" -p ActiveState --value)
+         case $state in
+           inactive | failed) break ;;
+           activating | active | deactivating | reloading) sleep "${IDLE_POLL:-10}" ;;
+           *) echo "cannot read $s.service: $state"; exit 1 ;;
+         esac
+       done
+     done
+     # No run by hand either. pgrep exits 1 when nothing matches.
+     found=0
+     pgrep -af '/(market-data-backup|market-data-backup-check|market-data-pack-raw|predictions-backup)( |$)' || found=$?
+     [ "$found" -eq 1 ] || { echo "still running, or cannot tell: repeat this step later"; exit 1; }
+     echo quiesced
+   )
    #+end_src
 2. Keep what is installed, for rollback. It refuses to overwrite an earlier copy:
    #+name: cutover-save
@@ -245,9 +262,14 @@ above), then:
 
 #+name: rollback
 #+begin_src sh
+(
+set -eu
 k=~/.local/state/market-data-backup/rollback
 u=~/.config/systemd/user
-systemctl --user disable market-data-pack-raw.timer predictions-backup.timer 2>/dev/null || true
+for t in market-data-pack-raw predictions-backup; do
+  load=$(systemctl --user show "$t.timer" -p LoadState --value)
+  [ "$load" = not-found ] || systemctl --user disable "$t.timer"
+done
 install -m 0755 "$k/market-data-backup" "$k/market-data-pack-raw" ~/.local/bin/
 cp "$k/market-data-backup.service" "$k/market-data-backup.timer" "$u/"
 rm -f "$u/market-data-backup-check.service" "$u/market-data-pack-raw.service" "$u/market-data-pack-raw.timer" \
@@ -257,6 +279,7 @@ rm -f ~/.local/state/market-data-backup/check-status.txt
 systemctl --user daemon-reload
 systemctl --user enable --now market-data-backup.timer
 systemctl --user start market-data-backup.service
+)
 #+end_src
 
 Removing the status file tells Strategies' morning report to go back to its own

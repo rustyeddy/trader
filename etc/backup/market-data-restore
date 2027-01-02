@@ -27,7 +27,10 @@ fi
 (($# == 2)) || usage
 from=$1 to=$2
 root=$(realpath -m -- "${MARKET_DATA_SRC:-${TRADER_DATA_ROOT:-/srv/data}}")
-case $(realpath -m -- "$to")/ in "$root"/*) die "$to is inside the data root $root" ;; esac
+# Neither the target nor the temporary files may resolve into the data root.
+for p in "$to" "${TMPDIR:-/tmp}/market-data-restore"; do
+	case $(realpath -m -- "$p")/ in "$root"/*) die "$p is inside the data root $root" ;; esac
+done
 [[ -s $from/manifest.sha256 ]] || die "$from/manifest.sha256 not found"
 [[ ! -e $to || (-d $to && -z $(ls -A "$to")) ]] || die "$to is not empty"
 

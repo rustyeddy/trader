@@ -40,11 +40,23 @@ case "${1:-}" in
 *) echo "usage: market-data-backup [--dry-run]" >&2; exit 2 ;;
 esac
 
+# outside <path>...: none may resolve into the data root, or hold it.
+outside() {
+	local p at root
+	root=$(realpath -m -- "$src")
+	for p; do
+		at=$(realpath -m -- "$p")
+		case $at/ in "$root"/*) echo "market-data-backup: $p is inside the data root $src" >&2; exit 1 ;; esac
+		case $root/ in "$at"/*) echo "market-data-backup: the data root $src is inside $p" >&2; exit 1 ;; esac
+	done
+}
 # The backup may only read the data root (ADR-089): nothing it writes may be in it.
-for p in "$dest" "$stage" "${TMPDIR:-/tmp}/market-data-backup"; do
-	at=$(realpath -m -- "$p") root=$(realpath -m -- "$src")
-	case $at/ in "$root"/*) echo "market-data-backup: $p is inside the data root $src" >&2; exit 1 ;; esac
-	case $root/ in "$at"/*) echo "market-data-backup: the data root $src is inside $p" >&2; exit 1 ;; esac
+outside "$dest" "$dest/files" "$dest/manifest.sha256" "$dest/last-backup.txt" "$stage" "${TMPDIR:-/tmp}/market-data-backup"
+# A link below a place it writes to could lead back there, and it makes none.
+for p in "$dest/files" "$dest/manifest.sha256" "$dest/last-backup.txt" "$stage"; do
+	[[ -e $p || -L $p ]] || continue
+	links=$(find "$p" -type l -print -quit) || exit 1
+	[[ -z $links ]] || { echo "market-data-backup: $links is a symbolic link; refusing to write" >&2; exit 1; }
 done
 
 # Refuse rather than copy nothing or into a folder Dropbox is not syncing.
