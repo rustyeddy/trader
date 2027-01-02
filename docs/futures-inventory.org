@@ -10,14 +10,14 @@ costs only. Issue #923; the build and its checks are #919 (and #901, #900, #915)
 
 - The eight contracts are built and current: 14,303 hourly bars and 609 daily
   bars. One series is not clean: ESZ2024 h1 has one unexplained hour, which is not
-  classified (section 3). ESZ2024 d1 loads strictly and is complete from its first
-  stored bar; it is one trade date short of MESZ2024 (section 2).
+  classified (see Known gap). ESZ2024 d1 loads strictly and is complete from its first
+  stored bar; it is one trade date short of MESZ2024 (see Contracts).
 - Every copy confirmed so far is on this host. The Dropbox upload of =databento/=
-  is not confirmed, and the backup check ran and failed on it (section 5). No
+  is not confirmed, and the backup check ran and failed on it (see Backup status). No
   off-machine copy or restore has been verified. An unconfirmed upload is not
   evidence that a remote copy is absent.
 - Command evidence below was produced by a binary built from revision 73d8074
-  (section 6). The =trader= on the PATH does not accept =--source databento= for
+  (see How this was checked). The =trader= on the PATH does not accept =--source databento= for
   =status= and =audit=, so it is not used.
 
 * Contracts
@@ -42,7 +42,7 @@ match the expected table in [[file:market-data-backup.org][market-data-backup.or
 Every series has 0 bad records and 0 missing or stale months. The d1 series are
 built from the h1 version named in each instrument's data line. ESZ2024 d1
 has 77 bars, one fewer than MESZ2024 (78), because trade date 2024-09-03 is
-absent (section 3). MESZ2024 has no gap.
+absent (see Known gap). MESZ2024 has no gap.
 
 Current versions (=versions/<contract>/<interval>/current.json=), published
 2027-01-01 to 2027-01-02 UTC:
@@ -60,9 +60,10 @@ Current versions (=versions/<contract>/<interval>/current.json=), published
 
 ** Download windows and in-range counts
 
-Each contract was read with its ADR-103 section 1 download window. The windows
-clip one bar at the start only for the March and June contracts, whose windows
-open before the first stored bar. The September and December windows do not clip.
+Each contract was read with its ADR-103 section 1 download window. For the March
+and June contracts (ESH and ESM, with their MES pairs) the query window starts
+after the first stored bar, so that bar falls outside the query. The September
+and December windows start before their first stored bar and exclude nothing.
 
 | Contract | Window (--from, --to exclusive) | Effect |
 |---|---|---|
@@ -85,7 +86,8 @@ open before the first stored bar. The September and December windows do not clip
   exits 0 with 77 bars, but reports =incomplete, 1 unexplained bars=: the missing
   trade date 2024-09-03 lies before the first stored daily bar (2024-09-03 22:00Z,
   which is trade date 2024-09-04). Both statements describe the same missing trade date.
-- *Size:* one trade date of 610 in the ESZ2024 series (#919). On that UTC day
+- *Size:* across the eight contracts, 1 trade date of 610 is missing (609 stored,
+  #919). ESZ2024 alone misses 1 of 78 trade dates (77 stored). On that UTC day
   Databento's volume equals the sum of our other hours, so nothing traded in the
   missing hour (#919 check 1). This is a measurement, not a classification.
 - *What would change the result* (ADR-103 section 7): a reviewed known hole, with its
@@ -102,7 +104,7 @@ open before the first stored bar. The September and December windows do not clip
 * Inputs: billed responses, raw files, snapshots and versions
 
 Counts and sizes of =/srv/data/databento=. Each category is compared with the two
-other copies on this host (section 4).
+other copies on this host (see Where the inputs are held).
 
 | Tree | Files | Bytes | Notes |
 |---|---:|---:|---|
@@ -158,7 +160,7 @@ Three copies, all on one filesystem on this machine (device 10302):
 | Copy | Location | Holds | Checked |
 |---|---|---|---|
 | Source | =/srv/data/databento/= | all four trees (219 files) | n/a |
-| Dropbox mirror | =~/Dropbox/Trading/market-data/files/databento/= | all four trees | =diff -rq= identical to the source; the client reported the folder =syncing= (section 5) |
+| Dropbox mirror | =~/Dropbox/Trading/market-data/files/databento/= | all four trees | =diff -rq= identical to the source; the client reported the folder =syncing= (see Backup status) |
 | Second directory | =~/databento-backup/databento/= | =raw/= (57) and =responses/= (42) only | =diff -rq= identical for those two trees; no snapshots or versions |
 
 Confirmed copies are on this host only. The Dropbox upload is not confirmed, and
@@ -206,7 +208,7 @@ $T data status --data-root /srv/data --source databento --instrument <C> --inter
 $T data audit  --data-root /srv/data --source databento --instrument <C> --interval <h1|d1> --from <a> --to <b>
 #+end_src
 
-The windows are each contract's download window from ADR-103 section 1 (section 2
-above). Payload checks hashed the bytes after the header line of each evidence
+The windows are each contract's download window from ADR-103 section 1 (see
+Download windows). Payload checks hashed the bytes after the header line of each evidence
 file. Copy checks used =diff -rq=; hash checks used =sha256sum=. Nothing was bought,
 downloaded, uploaded, restored or deployed for this inventory.
