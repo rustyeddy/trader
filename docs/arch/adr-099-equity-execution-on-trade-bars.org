@@ -16,6 +16,10 @@ valuation contract", which valued currency pairs only. ADR-093, ADR-096 and
 ADR-097 are unchanged. Nothing about an FX run changes: its markets, settings,
 fills and the EMAX scenario checksum are as before.
 
+Partially amended by ADR-105 (Accepted, not implemented, #924): dated ES and MES
+futures, refused here along with every multiplier other than 1, may be valued
+under its research model. Shares are unchanged.
+
 * Context
 
 ADR-095 accepted dividend-adjusted Stooq SPY daily bars for a first backtest, as

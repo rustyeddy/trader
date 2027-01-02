@@ -55,6 +55,8 @@ Historical data for backtesting only; ES and MES first. ADR-103 (Accepted) has t
 - [X] Roll rule and continuous series: [[file:arch/adr-104-futures-roll-continuous-series.org][ADR-104]] accepted 2027-01-01 ([[https://github.com/rustyeddy/trader/issues/925][#925]]).
 - [X] ADR-104 read: the continuous ES/MES series through =service.ReadBars= ([[https://github.com/rustyeddy/trader/issues/930][#930]]).
 - [X] ADR-104 transports: served over REST and read with =barclient= ([[https://github.com/rustyeddy/trader/issues/931][#931]]).
+- [X] ES/MES valuation for the simulated broker and account: [[file:arch/adr-105-futures-valuation.org][ADR-105]] accepted 2027-01-02 as the initial research model ([[https://github.com/rustyeddy/trader/issues/924][#924]]).
+- [ ] Implement ADR-105 under its seven ordered follow-up issues, [[https://github.com/rustyeddy/trader/issues/935][#935]] to [[https://github.com/rustyeddy/trader/issues/941][#941]] (listed on [[https://github.com/rustyeddy/trader/issues/924][#924]]), each as approved. The entry buffer is measured and approved before orders are enabled; until then simulated futures orders stay refused.
 - [X] Calendar and volume unit per series, and the wider trade schema, with no change to existing data.
 - [X] CME equity-index calendar for the first years.
 - [X] Download code with a cost check ([[https://github.com/rustyeddy/trader/issues/895][#895]]).
