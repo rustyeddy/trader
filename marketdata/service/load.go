@@ -314,13 +314,19 @@ func Load(ctx context.Context, req LoadRequest) (LoadResult, error) {
 // loadFrom is Load from a series already resolved (canonical.Current), so a
 // caller that resolved it reads exactly that version. req has been checked.
 func loadFrom(ctx context.Context, req LoadRequest, series canonical.Series) (LoadResult, error) {
+	return loadDerived(ctx, req, series, derivedCheck{source: req.Source, instrument: req.Instrument})
+}
+
+// loadDerived is loadFrom with the versions a derived series is checked against
+// already resolved in derived, for a caller that reads those series too and must
+// see one version of each. An interval it does not hold is resolved when needed.
+func loadDerived(ctx context.Context, req LoadRequest, series canonical.Series, derived derivedCheck) (LoadResult, error) {
 	from, to := req.From.UTC(), req.To.UTC()
 	interval := series.Interval
 	result := LoadResult{Series: marketdata.Series{Source: req.Source, Instrument: req.Instrument, Interval: req.Interval}}
 	var bars []marketdata.Bar
 	var stopped []MonthStatus
 	var first *canonical.File // the first file read: the series the others must be
-	derived := derivedCheck{source: req.Source, instrument: req.Instrument}
 	for ms := time.Date(from.Year(), from.Month(), 1, 0, 0, 0, 0, time.UTC); ms.Before(to); ms = ms.AddDate(0, 1, 0) {
 		if err := ctx.Err(); err != nil {
 			return LoadResult{}, err

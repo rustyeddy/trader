@@ -3,12 +3,14 @@ package service
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/rustyeddy/trader/internal/store"
 	"github.com/rustyeddy/trader/internal/store/storetest"
 	"github.com/rustyeddy/trader/marketdata"
 	mdservice "github.com/rustyeddy/trader/marketdata/service"
@@ -148,4 +150,27 @@ func TestReadBars_ContinuousRefusals(t *testing.T) {
 		_, err = ReadBars(context.Background(), nil, contRequest())
 		assert.ErrorIs(t, err, ErrNoRollOffset)
 	})
+}
+
+func TestReadBars_ContinuousFilesThatCannotBeReadAreIncompleteNotNoData(t *testing.T) {
+	storetest.Root(t)
+	publishContinuous(t, "ESH2024", "ESM2024")
+	files, err := store.List("databento/versions")
+	require.NoError(t, err)
+	for _, f := range files {
+		if strings.HasSuffix(f, "-h1.csv") {
+			require.NoError(t, store.Write(context.Background(), f, []byte("not canonical")))
+		}
+	}
+	req := contRequest()
+
+	page, err := ReadBars(context.Background(), nil, req)
+
+	require.NoError(t, err)
+	assert.Empty(t, page.Bars)
+	assert.False(t, page.Coverage.Complete)
+	assert.Equal(t, 2, page.Coverage.Summary.Stale)
+	req.Strict = true
+	_, err = ReadBars(context.Background(), nil, req)
+	assert.ErrorIs(t, err, ErrBarsIncomplete)
 }
