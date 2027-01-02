@@ -127,7 +127,8 @@ func TestBuildDaily_ANormalSession(t *testing.T) {
 	require.Len(t, got.Months, 1)
 	assert.Equal(t, "d1", got.Months[0].Interval)
 	assert.Equal(t, 1, got.Months[0].Good)
-	loaded, err := Load(context.Background(), dailyRequest("ESH2024", day(time.March, 1), day(time.April, 1)))
+	req := dailyRequest("ESH2024", day(time.March, 1), day(time.April, 1))
+	loaded, err := Load(context.Background(), req)
 	require.NoError(t, err)
 	// 18:00 New York on 4 March to 17:00 on 5 March; 23 hours of volume 10 to 32.
 	assert.Equal(t, []marketdata.Bar{{Instrument: "ESH2024", Time: utc(2024, 3, 4, 23), AvailableAt: utc(2024, 3, 5, 22), Volume: 483,
@@ -137,6 +138,7 @@ func TestBuildDaily_ANormalSession(t *testing.T) {
 	assert.Equal(t, Derivation{Interval: "h1", Version: hourly.Version}, loaded.Data.DerivedFrom)
 	assert.Equal(t, hourly.Fingerprint, loaded.Data.SnapshotFingerprint)
 	assert.Equal(t, hourly.AsOf, loaded.Data.SnapshotAsOf)
+	assertFromHours(t, req, loaded.Series.Bars)
 }
 
 func TestBuildDaily_SessionTimes(t *testing.T) {
