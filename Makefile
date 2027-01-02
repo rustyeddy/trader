@@ -10,7 +10,7 @@ VERSION := $(shell git describe --tags --match 'v[0-9]*.[0-9]*.[0-9]*' --always 
 # new golangci-lint release adds or reconfigures linters.
 LINT_VERSION := v2.13.0
 
-.PHONY: all check backup-test install-backup tidy-check fmt-check test emax-check race cover vet lint smoke build install run clean
+.PHONY: all check backup-test install-backup tidy-check fmt-check test emax-check race cover vet lint smoke build install run clean lint-offline
 
 all: check build
 
@@ -59,6 +59,18 @@ vet:
 
 lint:
 	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(LINT_VERSION) run ./...
+
+# lint-offline is lint for where there is no network, as in an agency run
+# (.agency.json): it runs an installed golangci-lint, and only one at
+# LINT_VERSION. Nothing is downloaded, neither a module nor a Go toolchain.
+GOLANGCI_LINT ?= golangci-lint
+
+lint-offline:
+	@got=$$($(GOLANGCI_LINT) version --short) || \
+	{ echo "lint-offline: cannot run $(GOLANGCI_LINT); it needs golangci-lint $(LINT_VERSION)"; exit 1; }; \
+	if [ "$$got" != "$(LINT_VERSION:v%=%)" ]; then \
+	echo "lint-offline: $(GOLANGCI_LINT) is version $$got, want $(LINT_VERSION)"; exit 1; fi
+	GOPROXY=off GOTOOLCHAIN=local $(GOLANGCI_LINT) run ./...
 
 # smoke runs the opt-in live OANDA check (not part of `make check`). It needs
 # TRADER_OANDA_TOKEN in your shell (never on a command line) and writes only to a
