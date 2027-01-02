@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/rustyeddy/trader/marketdata"
@@ -159,10 +160,15 @@ func dueOpens(c canonical.CMEContract, interval canonical.Interval, from, to, as
 }
 
 // continuousLoad reads one contract's published series, leaving nothing out for
-// being incomplete.
-func continuousLoad(ctx context.Context, symbol string, series canonical.Series, from, to time.Time) (LoadResult, error) {
-	return loadFrom(ctx, LoadRequest{Source: sourceDatabento, Instrument: symbol, Interval: string(series.Interval),
-		From: from, To: to, AllowBad: true, AllowMissing: true, SkipStale: true}, series)
+// being incomplete. hourly, when not nil, is the hourly series a daily one must
+// have been derived from.
+func continuousLoad(ctx context.Context, symbol string, series canonical.Series, from, to time.Time, hourly *canonical.Series) (LoadResult, error) {
+	derived := derivedCheck{source: sourceDatabento, instrument: symbol}
+	if hourly != nil {
+		derived.current = map[string]string{string(canonical.H1): hourly.Version}
+	}
+	return loadDerived(ctx, LoadRequest{Source: sourceDatabento, Instrument: symbol, Interval: string(series.Interval),
+		From: from, To: to, AllowBad: true, AllowMissing: true, SkipStale: true}, series, derived)
 }
 
 // LoadContinuous reads the continuous series of a futures root (ADR-104): the
@@ -246,7 +252,17 @@ func LoadContinuous(ctx context.Context, req ContinuousRequest) (ContinuousResul
 		if err != nil {
 			return ContinuousResult{}, err
 		}
-		got, err := continuousLoad(ctx, symbol, series, lo, hi)
+		// A daily series is checked against the same hourly version its offsets
+		// are taken from.
+		var hourly *canonical.Series
+		if interval == canonical.D1 {
+			h, err := current(symbol, canonical.H1)
+			if err != nil {
+				return ContinuousResult{}, err
+			}
+			hourly = &h
+		}
+		got, err := continuousLoad(ctx, symbol, series, lo, hi, hourly)
 		if err != nil {
 			return ContinuousResult{}, err
 		}
@@ -281,8 +297,6 @@ func LoadContinuous(ctx context.Context, req ContinuousRequest) (ContinuousResul
 		}
 	}
 	q.UnknownMonths += len(uncovered)
-	out.Qualification = q.Classify()
-	out.Complete = q.InvalidMonths == 0 && q.UnknownMonths == 0 && q.UnexplainedBars == 0
 
 	// The rolls. Forward adjustment counts from the first contract held, so a
 	// window later in the history has the same levels as a longer read.
@@ -314,7 +328,7 @@ func LoadContinuous(ctx context.Context, req ContinuousRequest) (ContinuousResul
 		roll := marketdata.Roll{TradeDate: seg.tradeDate.Format(time.DateOnly), SwitchAt: seg.from,
 			From: old.contract.Symbol(), To: seg.contract.Symbol()}
 		if forward && !broken {
-			offset, err := rollOffset(ctx, current, old.contract, seg)
+			offset, flawed, err := rollOffset(ctx, current, old.contract, seg)
 			switch {
 			case err != nil:
 				return ContinuousResult{}, err
@@ -326,6 +340,7 @@ func LoadContinuous(ctx context.Context, req ContinuousRequest) (ContinuousResul
 				broken = true
 			case !offset.AvailableAt.After(asOf):
 				roll.Offset = offset
+				out.judgeOffset(&q, flawed)
 				if cumulative, err = cumulative.Add(offset.Difference); err != nil {
 					return ContinuousResult{}, err
 				}
@@ -343,6 +358,8 @@ func LoadContinuous(ctx context.Context, req ContinuousRequest) (ContinuousResul
 		}
 		out.Continuity.Rolls = append(out.Continuity.Rolls, roll)
 	}
+	out.Qualification = q.Classify()
+	out.Complete = q.InvalidMonths == 0 && q.UnknownMonths == 0 && q.UnexplainedBars == 0
 	for _, seg := range segments {
 		if c := used[seg.contract.Symbol()]; c != nil {
 			out.Continuity.Contracts = append(out.Continuity.Contracts, *c)
@@ -379,6 +396,26 @@ func (r *ContinuousResult) describe(d *DataInfo) error {
 	}
 	r.Data.SnapshotAsOf = asOf
 	return nil
+}
+
+// judgeOffset adds to the read the flawed months an offset in use was taken
+// from: a bad month is not complete data (ADR-090), also when the contract is
+// not active in it. A month already counted is not counted again.
+func (r *ContinuousResult) judgeOffset(q *marketdata.Qualification, flawed []MonthStatus) {
+	for _, m := range flawed {
+		if slices.ContainsFunc(r.Months, func(o MonthStatus) bool {
+			return o.Instrument == m.Instrument && o.Year == m.Year && o.Month == m.Month && o.State == m.State
+		}) {
+			continue
+		}
+		r.Judged++
+		r.Months = append(r.Months, m)
+		if m.State == Bad || m.Unreadable || m.Bad > 0 {
+			q.InvalidMonths++
+		} else {
+			q.UnknownMonths++
+		}
+	}
 }
 
 // judge adds to the read what one contract's load says of [from, to).
@@ -468,18 +505,17 @@ func (r *ContinuousResult) judge(q *marketdata.Qualification, contract marketdat
 
 // rollOffset is the offset of the roll into next's contract from old: the closes
 // of the latest hour both have in the trade date before the switch, or nil when
-// they have none.
+// they have none. flawed are the months of its two inputs that are bad or stale.
 func rollOffset(ctx context.Context, current func(string, canonical.Interval) (canonical.Series, error),
-	old marketdata.FuturesContract, next continuousSegment) (*marketdata.RollOffset, error) {
+	old marketdata.FuturesContract, next continuousSegment) (offset *marketdata.RollOffset, flawed []MonthStatus, err error) {
 	var session canonical.CMESession
-	var err error
 	for d := next.tradeDate.AddDate(0, 0, -1); ; d = d.AddDate(0, 0, -1) {
 		session, err = canonical.CMEEquityIndexSession(cmeContract(old), d.Year(), d.Month(), d.Day())
 		if err == nil {
 			break
 		}
 		if !errors.Is(err, canonical.ErrNonSession) {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	available := session.LastHour.Add(time.Hour)
@@ -487,11 +523,17 @@ func rollOffset(ctx context.Context, current func(string, canonical.Interval) (c
 	for i, c := range []marketdata.FuturesContract{old, next.contract} {
 		series, err := current(c.Symbol(), canonical.H1)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		got, err := continuousLoad(ctx, c.Symbol(), series, session.Open, available)
+		got, err := continuousLoad(ctx, c.Symbol(), series, session.Open, available, nil)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		for _, m := range got.Months {
+			if m.State == Bad || m.State == Stale {
+				m.Instrument = c.Symbol()
+				flawed = append(flawed, m)
+			}
 		}
 		closes[i] = map[int64]num.Price{}
 		for _, b := range got.Series.Bars {
@@ -506,9 +548,9 @@ func rollOffset(ctx context.Context, current func(string, canonical.Interval) (c
 		}
 		diff, err := marketdata.DifferenceOf(from, to)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return &marketdata.RollOffset{MeasuredAt: h.UTC(), FromClose: from, ToClose: to, Difference: diff, AvailableAt: available.UTC()}, nil
+		return &marketdata.RollOffset{MeasuredAt: h.UTC(), FromClose: from, ToClose: to, Difference: diff, AvailableAt: available.UTC()}, flawed, nil
 	}
-	return nil, nil
+	return nil, flawed, nil
 }

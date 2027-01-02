@@ -371,3 +371,56 @@ func TestLoadContinuous_RefusesWhatItCannotDo(t *testing.T) {
 	_, err := LoadContinuous(ctx, ContinuousRequest{})
 	assert.ErrorIs(t, err, context.Canceled)
 }
+
+func TestLoadContinuous_ABadMonthAnOffsetComesFromIsNotCompleteData(t *testing.T) {
+	storetest.Root(t)
+	saturday := time.Date(2024, 3, 9, 12, 0, 0, 0, time.UTC)
+	old := append(expectedHours(t, "ESH2024", rollFrom, rollSwitch), saturday)
+	publishRollHours(t, "ESH2024", 5100, old)
+	publishRollHours(t, "ESM2024", 5160, expectedHours(t, "ESM2024", rollFrom, rollTo))
+	after := func(r *ContinuousRequest) { r.From = rollSwitch }
+
+	got := readRoll(t, after)
+
+	require.NotNil(t, got.Continuity.Rolls[0].Offset)
+	assert.False(t, got.Complete, "ESH2024 is not active, but the offset comes from it")
+	assert.Equal(t, marketdata.CoverageInvalid, got.Qualification.State)
+	assert.Equal(t, 1, got.Qualification.InvalidMonths)
+	require.Len(t, got.Months, 1)
+	assert.Equal(t, "ESH2024", got.Months[0].Instrument)
+	assert.Equal(t, Bad, got.Months[0].State)
+
+	both := readRoll(t, nil)
+	assert.Equal(t, 1, both.Qualification.InvalidMonths, "a month is counted once")
+
+	none := readRoll(t, func(r *ContinuousRequest) { after(r); r.Adjustment = marketdata.AdjustNone })
+	assert.True(t, none.Complete, "no offset is used")
+}
+
+func TestLoadContinuous_DailyBarsAndOffsetsSeeOneHourlyVersion(t *testing.T) {
+	storetest.Root(t)
+	publishRoll(t)
+	for _, symbol := range []string{"ESH2024", "ESM2024"} {
+		_, err := BuildDaily(context.Background(), symbol, rollAsOf)
+		require.NoError(t, err)
+	}
+	before, err := canonical.Current("databento", "ESM2024", canonical.H1)
+	require.NoError(t, err)
+	published := false
+	read := readMonth
+	t.Cleanup(func() { readMonth = read })
+	readMonth = func(ctx context.Context, s canonical.Series, k canonical.Key) (canonical.File, error) {
+		if !published && k.Symbol == "ESM2024" && k.Interval == canonical.D1 {
+			published = true // the hourly series changes while the daily one is read
+			publishRollHours(t, "ESM2024", 5170, expectedHours(t, "ESM2024", rollFrom, rollTo))
+		}
+		return read(ctx, s, k)
+	}
+
+	got := readRoll(t, func(r *ContinuousRequest) { r.Interval = "d1" })
+
+	require.True(t, published)
+	assert.True(t, got.Complete, got.Months)
+	assert.Equal(t, "60", got.Continuity.Rolls[0].Offset.Difference.String())
+	assert.Equal(t, before.Version, got.Continuity.Contracts[1].HourlyVersion)
+}
