@@ -12,8 +12,14 @@ its contract multiplier becomes a supported valuation. Currency pairs, shares,
 their runs and the EMAX checksum do not change. ADR-093 (Trader sizes and admits
 every order) is unchanged.
 
-ADR-104 (roll rule and continuous series) is a separate proposal, #925, PR #929.
-This ADR does not depend on it; section 7 says where the two meet.
+ADR-104 (roll rule and continuous series, #925) is a separate decision: the owner
+accepted it on 2027-01-01, but its PR #929 is not yet merged and nothing of it is
+implemented. This ADR is still Proposed and does not depend on it; section 7 says
+where the two meet.
+
+Accepting this ADR would approve the research model below. Implementing it is a
+separate approval. A caller's research-only acknowledgement of a run (section 8)
+is neither.
 
 * Context
 
@@ -30,28 +36,64 @@ A future differs from what it values now:
 Terms already in Trader (=marketdata.FuturesRootOf=): USD, tick 0.25, multiplier
 50 (ES) and 5 (MES), quarterly months, last trade date the third Friday.
 
-Read-only checks on 2027-01-01, by a throwaway program that is not committed, of
-the held =statistics= evidence (ADR-103 section 9) for ESH2024, ESM2024, ESU2024
-and ESZ2024, settlement rows only (=stat_type= 3). It holds no MES rows:
+** Settlement observations
 
-- No trade date had two different prices across its messages. All dates but five
-  had a message flagged final; the five are the four expiry dates and, for
-  ESZ2024, 2024-11-25.
-- The first final flag arrived about 23 to 69 hours after 00:00 UTC of the trade
-  date. In ESH2024 it is usually the same evening, New York; a Friday's is
-  usually on Sunday.
+Read on 2027-01-02, read-only, by [[file:adr-105-settlement-check.py][adr-105-settlement-check.py]]
+(=python3 -I adr-105-settlement-check.py /srv/data/databento=). It pins the SHA-256
+of the four ES =statistics= evidence files and the four =d1= versions below, checks
+each version's files against its manifest, and states the matching, difference and
+median rules. The evidence is held locally, not in the repository, and its
+provenance gap (=docs/futures-inventory.org=, PR #928) applies. It holds no MES
+rows.
+
+| Contract | Evidence SHA-256 (first 12) | =d1= version                              |
+|----------+-----------------------------+------------------------------------------|
+| ESH2024  | 49922aa5a6c2                | 20270102T030354.269805211Z-4adc098d77ff  |
+| ESM2024  | fdca796d3a11                | 20270102T030354.293598026Z-3a5eb2ec5156  |
+| ESU2024  | 14907624a14b                | 20270102T030354.323475844Z-59a0f8b99274  |
+| ESZ2024  | 7e6e98163042                | 20270102T030354.352894356Z-a375f91b357e  |
+
+Absolute difference in points between the =d1= close (last trade) and the
+settlement of the same trade date. The sample *leaves out the four expiry dates*,
+whose settlement value has not been identified, and =d1= bars spanning more than 24
+hours.
+
+| Contract | Matched dates | Median | Equal | Largest              | With expiry date: n, median |
+|----------+---------------+--------+-------+----------------------+-----------------------------|
+| ESH2024  |            69 |   3.00 |     1 | 30.50 (2024-02-01)   | 70, 3.00                    |
+| ESM2024  |            75 |   2.25 |     3 | 49.50 (2024-04-25)   | 76, 2.375                   |
+| ESU2024  |            73 |   3.25 |     1 | 30.75 (2024-08-05)   | 74, 3.125                   |
+| ESZ2024  |            75 |   3.50 |     2 | 17.50 (2024-09-06)   | 76, 3.50                    |
+| All      |           292 |   3.00 |     7 | 49.50 (ESM2024)      | 296, 3.00                   |
+
+49.50 points is 2,475 USD on one ES contract.
+
+Also, over all settlement rows:
+
+- No trade date had two different prices across its messages.
+- All dates but five had a message flagged final; the five are the four expiry
+  dates and, for ESZ2024, 2024-11-25.
+- The first final-flagged message *received in this capture* (smallest =ts_recv=)
+  came 22.7 to 68.9 hours after 00:00 UTC of the =ts_ref= date. This is not
+  necessarily when CME first published it.
 - On the four expiry dates the price is not a multiple of 0.25.
-- The daily bar's close (last trade) differed from the settlement by a median of
-  2.50 to 3.50 points by contract, and at most 49.50 points (2,475 USD on one ES
-  contract). They were equal on 7 of 296 matched dates. Bars spanning more than
-  a day were left out.
 
-CME settles ES daily on the volume-weighted average price of 14:59:30 to 15:00:00
-Central (with fallbacks), and MES at the ES price rounded to its tick
-([[https://cmegroupclientsite.atlassian.net/wiki/display/EPICSANDBOX/E-Mini+Standard+and+Poors+500+Futures][CME client wiki]]). At expiry the contracts are cash settled to the
-Special Opening Quotation of the S&P 500 on the third Friday, trading ending at
-09:30 New York ([[https://www.cmegroup.com/markets/equities/sp/e-mini-sandp500.contractSpecs.html][CME contract specifications]], read only through a search summary; Chapter
-358 of the rulebook was not checked).
+** Exchange rules
+
+CME's [[https://cmegroupclientsite.atlassian.net/wiki/spaces/EPICSANDBOX/pages/457418067/E-Mini+Standard+and+Poors+500+Futures][daily settlement procedure]] uses the volume-weighted average price of outright
+trades from 14:59:30 to 15:00:00 Central as the *lead month's* first tier, with
+fallbacks. Other months are settled from the lead month and spreads, not by that
+window. MES takes the matching ES month's settlement, rounded to its tick. At
+expiry the contracts are cash settled to a Special Opening Quotation of the S&P
+500 on the third Friday, trading ending at 09:30 New York
+([[https://www.cmegroup.com/markets/equities/sp/e-mini-sandp500.contractSpecs.html][contract specifications]], seen only as a search summary).
+
+The governing texts are [[https://cmegroup.com/rulebook/CME/IV/350/358/358.pdf][Chapter 358]] (ES) and [[https://cmegroup.com/rulebook/CME/IV/350/353/353.pdf][Chapter 353]] (MES). Neither was
+read here. Reading them, and a verified calendar of each contract's last trade
+(holiday cases included), is a prerequisite of supporting a year.
+
+The Monday cut-off, the 10% margin rate, the 100% and 50% levels, and the example
+fees and buffer below are this research model's, not the exchange's.
 
 * Decision
 
@@ -107,9 +149,9 @@ ES and for MES. There is no silent zero: a stated zero is allowed and recorded.
 
 - Charged to the balance at each fill, entry and exit, forced exits included.
 - A trade records price profit and fees separately; net is their difference.
-- Sizing, planned risk and excess loss are on price distance only, as today with
-  every cost left out. A stopped-out trade therefore loses its fees beyond the
-  planned risk.
+- Sizing, planned risk and excess loss are on price distance only: fees are
+  outside the risk policy. A stopped-out trade can lose more than its planned
+  risk by its fees, and also by a gap through the stop.
 
 ** 4. Margin
 
@@ -129,17 +171,34 @@ The rate and closeout level are recorded in the run's settings.
 
 Two different daily prices:
 
-| Price               | What it is                                  | Held as                  |
-|---------------------+---------------------------------------------+--------------------------|
-| Last trade          | Close of the session's last bar (17:00 New York) | The =h1= and =d1= series |
-| Official settlement | CME's price around 16:00 New York           | ES evidence only, 2024   |
+| Price               | What it is                                   | Held as                  |
+|---------------------+----------------------------------------------+--------------------------|
+| Last trade          | Close of the session's last bar (17:00 New York in a normal session; earlier on early closes and at expiry) | The =h1= and =d1= series |
+| Official settlement | CME's price, set around 16:00 New York in a normal session | ES evidence only, 2024 |
 
-The first implementation marks a position at the last bar's close and moves cash
-only when it closes. It neither reads nor claims a settlement price. A closed
-trade's profit is the same either way, since daily variation amounts add up to
-exit minus entry. What differs is the day-by-day cash and equity, and so equity
-curve, drawdown, sizing of later orders, margin admission and closeout timing. A
-run can be liquidated, or escape liquidation, where a real account would not.
+The first implementation marks a position at the last bar's close. Fees move cash
+at every fill (section 3); *price* profit or loss moves cash only when the
+position closes. It neither reads nor claims a settlement price.
+
+Keep two things apart:
+
+- *Cash settlement alone does not change equity.* Daily variation settlement moves
+  unrealized profit into cash and resets the price it is measured from. With the
+  same marks, fills and fees, cash differs and total equity does not.
+- *A different mark does.* Marking at settlement and not last trade changes
+  day-by-day equity, and so drawdown, sizing of later orders, margin admission and
+  closeout. Separate funding or margin-call rules would too.
+
+A closed trade's price profit is the same under both only when the fills are the
+same. A liquidation or other exit that happens under one mark and not the other
+changes the exit price. A run can be liquidated, or escape liquidation, where a
+real account would not.
+
+The closeout of section 4 is the engine's existing convention: it judges a frame
+at its bars' closes and fills at that observed close, with cash, account and order
+effects published at the frame's =AvailableAt=. As for every fill, the recorded
+trade time is the bar's opening time. It is a simulator rule, not an exchange or
+broker one.
 
 *Inputs needed to add settlement later* (its own decision; none is built here):
 
@@ -156,29 +215,66 @@ The evidence's provenance gap (=docs/futures-inventory.org=, PR #928) would have
 to be settled before it is built into a series. A bar close is never used under
 the name of a settlement.
 
-** 6. Expiry
+** 6. Expiry: a calendar exit committed in advance
 
-No position reaches expiry. Let =R= be the Monday of the week of the third
-Friday (the first trade date after it if =R= is not one). Both are calendar
-facts known when the run starts.
+No position is held into trade date =R= where a price exists to close it. =R= is
+the Monday of the week of the third Friday, or the first trade date after it if
+that Monday is not one.
 
-- An open that would fill in trade date =R= or later is a recorded rejection, and
-  a resting one is cancelled when =R= opens.
-- A position still open when trade date =R= opens is closed at the first trade
-  price of =R=, with reason =expiry-exit=, its fee charged and its resting stop and
-  target cancelled. This is an ordinary fill at an observed price, not a cash
-  settlement. It precedes any stop or target on that bar.
-- If that bar is missing, the next bar of the contract before its last trade is
-  used. With none, the run fails; no price is invented.
-- A run that ends before =R= leaves the position open and marked, as any run does.
+*Causality.* A bar's values, its open included, are usable only from its
+=AvailableAt=. The exit does not depend on them. It is committed from the calendar
+before =R='s first bar opens: "close at the first price of trade date =R=". The
+simulator later applies it to the first eligible bar, in that frame's at-open
+phase, at the open. Two times are recorded apart:
+
+- *effective time*: the bar's opening time, and the price is its open;
+- *availability*: the bar's =AvailableAt=. Cash, account, order and journal
+  effects are published then, never earlier. No strategy decision before then
+  sees the fill.
+
+With =h1= the first bar of =R= is available an hour after it opens; with =d1=, only
+at the session's close, although the fill is effective at the evening opening.
+
+*Eligible bar:* the first observed bar of the same contract whose trade date is
+=R= or later, opening before the contract's last trade and inside the run's range.
+
+- A strict run fails to load on an unexplained gap, as today, so it does not skip
+  one.
+- A run that allows missing data, or meets a known hole, uses the next eligible
+  bar. Nothing is filled or carried forward.
+
+*Priority in that frame,* for that contract:
+
+1. order expiry and the gap rule's cancellations, as today;
+2. the expiry exit, at the open, with its fee, reason =expiry-exit=;
+3. with that fill, its resting stop, target and stop close, and any pending close,
+   are cancelled. The expiry exit wins even if the open is through the stop or
+   target (the price is the same);
+4. every unfilled open is cancelled, recorded as a rejection.
+
+Margin is judged later, at the close, so no closeout precedes the exit. Resting
+protection is cancelled *only with the exit's fill*, not by the calendar alone: if
+=R='s bar is missing it stays, and the next eligible bar applies the exit before
+it could trigger.
+
+*Opens.* An open that would fill in trade date =R= or later is rejected when
+submitted if that is already known from the calendar, and otherwise cancelled in
+the first frame of =R=. It never fills.
+
+*End of run,* without reading past the run's range:
+
+| The run's range                                                 | A position still open                 |
+|-----------------------------------------------------------------+---------------------------------------|
+| ends before =R='s first expected bar is available               | left open and marked, as any run does |
+| reaches that time, and no eligible bar was observed in range    | the run fails; no price is invented   |
 
 A run is over dated contracts, so with this rule one ES contract offers about one
 quarter of tradable time.
 
 ** 7. Rolls
 
-ADR-104 (Proposed) leaves what the engine does at a switch to this ADR. The
-proposal is that the first implementation *does not roll*: section 6 ends the old
+ADR-104 (accepted, not yet merged or implemented) leaves what the engine does at a
+switch to this ADR. The proposal is that the first implementation *does not roll*: section 6 ends the old
 position, and no order is moved to the next contract. =R= equals ADR-104's
 default switch date, but is fixed here as an expiry rule and does not follow a
 consumer's switch choice.
@@ -192,7 +288,8 @@ orders need that design.
 
 A futures run is research-only and needs the existing explicit acceptance
 (ADR-099 section 8), with reasons =no-bid-or-ask=, =assumed-margin= and
-=no-daily-settlement=, plus =costs-none= when both fees are zero. Slippage and
+=no-daily-settlement=, plus =costs-none= when both fees are zero, and
+=buffer-in-sample= where section 9 says so. Slippage and
 spread are not charged. Its settings record multiplier, tick, margin rate, fees,
 marking basis and the expiry rule.
 
@@ -200,8 +297,12 @@ marking basis and the expiry rule.
 
 A market or stop entry needs an entry buffer (#754). ES and MES get one measured
 on the held next-bar openings, per bar interval, and approved by the owner before
-orders are enabled. Until then it is unset and such entries are refused, as today.
-The 1.00 point used below is only an example.
+orders are enabled. The proposal is that a replay uses a buffer calibrated only on
+bars available before the run's start (for example calibrated on the March and
+June 2024 contracts and used from September). A run that overlaps its calibration
+window is allowed and records =buffer-in-sample=. Until a buffer is approved it is
+unset and such entries are refused, as today. The 1.00 point used below is only an
+example.
 
 * Worked examples
 
@@ -228,19 +329,25 @@ short give the same sizes. The price bound is 5001.00 for the long and 4999.00
 for the short; the leverage caps are judged at price plus buffer (5001.00) for
 both, as today.
 
-| Equity  | Root | Risk per contract | Contracts    | Planned risk | Margin at entry | Notional at cap price |
-|---------+------+-------------------+--------------+--------------+-----------------+-----------------------|
-| 100,000 | ES   |               550 | 1 (of 1.81)  |          500 |          25,000 |               250,050 |
-| 100,000 | MES  |                55 | 18 (of 18.18)|          900 |          45,000 |               450,090 |
-| 10,000  | ES   |               550 | 0: rejected  |            - |               - |                     - |
-| 10,000  | MES  |                55 | 1 (of 1.81)  |           50 |           2,500 |                25,005 |
+| Equity  | Root | Buffered price risk, USD/contract | Contracts            | Planned risk | Margin at the 5000.00 reference price | Notional at cap price |
+|---------+------+-----------------------------------+----------------------+--------------+---------------------------------------+-----------------------|
+| 100,000 | ES   |                               550 | 1 (of 20/11, ~1.82)  |          500 |                                25,000 |               250,050 |
+| 100,000 | MES  |                                55 | 18 (of 200/11, ~18.18) |        900 |                                45,000 |               450,090 |
+| 10,000  | ES   |                               550 | 0: rejected          |            - |                                     - |                     - |
+| 10,000  | MES  |                                55 | 1 (of 20/11, ~1.82)  |           50 |                                 2,500 |                25,005 |
 
-If the multiplier were left out, the first line would size 90 contracts: 49,500 USD at
-risk instead of 550.
+A fill's margin is judged at its own price: at the price bounds, 25,005 (long) and
+24,995 (short) for the one ES, 45,009 and 44,991 for the 18 MES.
+
+If the multiplier were left out, the first line would size 90 contracts: 49,500 USD
+at risk instead of 550. That a 10,000 account cannot take one ES contract holds for
+this price, stop and caps: one contract at 5000.00 is 25 times its equity.
 
 ** Margin closeout
 
-18 MES long at 5000.00, balance 100,000, 10% rate, no fees. Equity is
+A stand-alone test of the mark: assume no protective exit has triggered. (In the
+sizing example the 10-point stop would fire long before.) 18 MES long at 5000.00,
+balance 100,000, 10% rate, no fees. Equity is
 =100,000 + (p - 5000) x 90=; half the margin in use is =4.5 x p=.
 
 | Close   | Equity    | Half of margin | Result                 |
@@ -252,7 +359,11 @@ risk instead of 550.
 
 One ES contract entered at 5000.00 and closed at 5006.00 on day 3.
 
-| Day   | Last trade | Settlement | Long equity change: this ADR | Long cash: with settlement | Short: this ADR | Short: with settlement |
+Every money column is that *day's change*, not a balance. "Last trade" is equity
+marked as this ADR proposes; "settlement" is the daily variation cash of a model
+that is not built, which is also its equity change at settlement marks. No fees.
+
+| Day   | Last trade | Settlement | Long, last trade | Long, settlement | Short, last trade | Short, settlement |
 |-------+------------+------------+------------------------------+----------------------------+-----------------+------------------------|
 | 1     |    4999.00 |    4996.00 |                          -50 |                       -200 |             +50 |                   +200 |
 | 2     |    5010.00 |    5008.00 |                         +550 |                       +600 |            -550 |                   -600 |
@@ -267,14 +378,19 @@ and still open then closes at that bar's open. At an example open of 5012.00 a
 long makes +600.00 and a short -600.00 on ES, +60.00 and -60.00 on MES, before
 fees. The price of 2024-03-15 plays no part.
 
+| Run   | Fill effective (bar opens)  | Effects published (=AvailableAt=) |
+|-------+-----------------------------+---------------------------------|
+| =h1=  | 2024-03-10 22:00 UTC        | 2024-03-10 23:00 UTC            |
+| =d1=  | 2024-03-10 22:00 UTC        | 2024-03-11 21:00 UTC            |
+
 * Consequences
 
 - Futures can be backtested one dated contract at a time. A long study across
   quarters needs the later roll design.
 - Results have no spread or slippage and an invented margin rule: research only.
 - A 10,000 USD account cannot trade one ES contract under these caps.
-- Daily equity differs from a broker statement, possibly by thousands of dollars
-  a contract on one day.
+- Daily equity differs from one marked at settlement: on the held dates by up to
+  2,475 USD a contract.
 - The third Friday being a holiday (2026-06-19) moves the exchange's last trade.
   =R= is unaffected, but =FuturesContract.LastTradeDate= and the calendar need that
   checked before such a year is built.
@@ -300,12 +416,17 @@ fees. The price of 2024-03-15 plays no part.
 
 * Decisions for the owner
 
-| # | Question          | Recommendation                                           | Other choices                                  |
-|---+-------------------+----------------------------------------------------------+------------------------------------------------|
-| 1 | Scope             | Section 1: dated contracts, no roll                      | Include a roll in the first implementation     |
-| 2 | Marking           | Last trade, no variation settlement                      | Daily settlement first, with its series        |
-| 3 | Margin            | 10% of notional, existing 100%/50% policy                | Another rate; dollars per contract; close at maintenance |
-| 4 | Fees              | Per contract per side, stated by each run; values yours  | Fixed defaults in the catalog; none            |
-| 5 | Expiry            | No opens from =R=; forced exit at =R='s first price      | Later cut-off; cash settlement                 |
-| 6 | Evidence class    | Research-only, explicit acceptance                       | Ordinary run                                   |
-| 7 | Entry buffer      | Measure on held data, approve before enabling            | State a value now                              |
+| #  | Question                  | Recommendation                                                      | Other choices                                          |
+|----+---------------------------+---------------------------------------------------------------------+--------------------------------------------------------|
+|  1 | Scope                     | Section 1: dated contracts, no roll                                 | Include a roll in the first implementation             |
+|  2 | Mark                      | Last trade, no variation settlement                                 | Daily settlement first, with its series                |
+|  3 | Margin rate               | 10% of notional                                                     | Another rate; dollars per contract                     |
+|  4 | Margin levels             | Existing: warn below 100%, liquidate below 50% at the close         | Liquidate at a maintenance level                       |
+|  5 | Fees                      | Per contract per side, stated by each run; a stated zero is recorded | Fixed defaults; refuse zero; no fees                   |
+|  6 | Risk basis                | Price distance and buffer only                                      | Include fees in sizing                                 |
+|  7 | Spread and slippage       | Not modelled; run is research-only                                  | An assumed allowance                                   |
+|  8 | Expiry cut-off            | No opens from =R=; calendar exit at =R='s first price               | Later cut-off; cash settlement                         |
+|  9 | Expiry priority           | The exit beats stops, targets, closes and opens                     | Protection first                                       |
+| 10 | Expiry with no price      | Next eligible bar in a gap-tolerant run; none in range fails the run | Leave open and report it                               |
+| 11 | Entry buffer              | Calibrate before the run's start; overlap recorded =buffer-in-sample= | Refuse an overlapping run; state a value now          |
+| 12 | Evidence class            | Research-only, explicit acceptance per run                          | Ordinary run                                           |
