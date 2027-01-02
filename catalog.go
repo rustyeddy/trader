@@ -4,19 +4,28 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 
 	instr "github.com/rustyeddy/trader/instrument"
 	"github.com/rustyeddy/trader/marketdata"
 	"github.com/rustyeddy/trader/num"
 )
 
-// errUnsupportedInstrument reports a catalog entry the engine cannot value yet: a
-// kind other than a currency pair, an equity or an ETF; a pair whose settlement
-// currency is not its quote currency; or a contract multiplier other than 1
-// (ADR-088, ADR-099). An account values only a market priced in its own currency
-// or, converting at the pair's own quotes, a pair whose base is its currency
-// (ADR-096); account.size refuses others.
+// errUnsupportedInstrument reports a catalog entry the engine cannot value: a
+// kind other than a currency pair, an equity, an ETF or a dated ES or MES
+// contract; a pair whose settlement currency is not its quote currency; a
+// contract multiplier other than 1 on anything but a future; or a future whose
+// terms are not its root's (ADR-088, ADR-099, ADR-105). An account values only a
+// market priced in its own currency or, converting at the pair's own quotes, a
+// pair whose base is its currency (ADR-096); account.size refuses others. It
+// also reports an order for a future: dated ES and MES positions are valued, but
+// their orders are refused (ADR-105).
 var errUnsupportedInstrument = errors.New("instrument not supported")
+
+// errInvalidHolding reports a futures position or price that cannot be valued
+// (ADR-105): a zero price, or a size that is zero or not a whole number of
+// contracts.
+var errInvalidHolding = errors.New("invalid holding")
 
 // errNotTradable reports an order for a market whose listing is not tradable.
 // It is a configuration error, not a trading outcome.
@@ -79,6 +88,8 @@ type market struct {
 	quote    num.Currency // the currency prices and profit are denominated in: an equity's settlement currency
 	tick     num.Price    // from the listing's Spec
 	unitStep num.Quantity // from the listing's Spec
+
+	multiplier num.Rate // money per unit of price and quantity: 1 except for a future
 }
 
 // catalog is the per-run set of markets, built once and never changed. It has
@@ -136,11 +147,14 @@ func newMarket(e marketConfig) (*market, error) {
 		return nil, fmt.Errorf("%w: %q lists %s, not its instrument %s", errCatalog, e.key, e.listing.InstrumentID(), id)
 	}
 
-	// The supported valuation contract (ADR-088, ADR-099): a currency pair
-	// settling in its quote currency, or an equity or an ETF priced in its
-	// settlement currency, with a multiplier of 1.
+	// The supported valuation contract (ADR-088, ADR-099, ADR-105): a currency
+	// pair settling in its quote currency, or an equity or an ETF priced in its
+	// settlement currency, with a multiplier of 1; or a dated ES or MES contract
+	// on its root's terms, with its root's multiplier. A future is valued only:
+	// account.size and account.applyFill refuse its orders.
 	spec := e.listing.Spec()
 	var base, quote num.Currency
+	multiplier := rateOne
 	switch k := e.instrument.Kind(); k {
 	case instr.KindCurrencyPair:
 		base, _ = e.instrument.Base() // a pair has both
@@ -150,10 +164,16 @@ func newMarket(e marketConfig) (*market, error) {
 		}
 	case instr.KindEquity, instr.KindETF:
 		quote = spec.SettlementCurrency() // a share has no base currency
+	case instr.KindFuture:
+		terms, err := futureTerms(e.instrument, spec)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %q: %w", errUnsupportedInstrument, e.key, err)
+		}
+		quote, multiplier = terms.Currency, spec.Multiplier()
 	default:
-		return nil, fmt.Errorf("%w: %q is a %s; only currency pairs, equities and ETFs are valued", errUnsupportedInstrument, e.key, k)
+		return nil, fmt.Errorf("%w: %q is a %s; only currency pairs, equities, ETFs and ES and MES futures are valued", errUnsupportedInstrument, e.key, k)
 	}
-	if spec.Multiplier().Cmp(rateOne) != 0 {
+	if e.instrument.Kind() != instr.KindFuture && spec.Multiplier().Cmp(rateOne) != 0 {
 		return nil, fmt.Errorf("%w: %q has a contract multiplier of %s; only 1 is valued", errUnsupportedInstrument, e.key, spec.Multiplier())
 	}
 
@@ -201,7 +221,75 @@ func newMarket(e marketConfig) (*market, error) {
 	return &market{
 		key: e.key, instrument: e.instrument, listing: e.listing, rules: r,
 		base: base, quote: quote, tick: spec.TickSize(), unitStep: spec.QuantityIncrement(),
+		multiplier: multiplier,
 	}, nil
+}
+
+// futureTerms is the terms of ins's root, or an error unless ins is a contract
+// Trader knows (a quarterly ES or MES month, from the root's first) and spec
+// has its root's tick, multiplier and currency, in whole contracts.
+func futureTerms(ins instr.Instrument, spec instr.Spec) (marketdata.FuturesRoot, error) {
+	var none marketdata.FuturesRoot
+	root, _ := ins.Root() // a future has both
+	exp, _ := ins.Expiration()
+	r, ok := marketdata.FuturesRootOf(root)
+	if !ok {
+		return none, fmt.Errorf("unknown futures root %q", root)
+	}
+	contract := marketdata.FuturesContract{Root: r, Year: exp.Year(), Month: exp.Month()}
+	if _, err := marketdata.ParseFuturesContract(contract.Symbol()); err != nil {
+		return none, fmt.Errorf("no %s contract of %s %d: %w", root, exp.Month(), exp.Year(), err)
+	}
+	multiplier := num.MustParseRate(strconv.Itoa(r.Multiplier))
+	switch {
+	case spec.TickSize().Cmp(r.Tick) != 0:
+		return none, fmt.Errorf("tick %s, want %s", spec.TickSize(), r.Tick)
+	case spec.Multiplier().Cmp(multiplier) != 0:
+		return none, fmt.Errorf("contract multiplier %s, want %s", spec.Multiplier(), multiplier)
+	case !spec.SettlementCurrency().Equal(r.Currency):
+		return none, fmt.Errorf("settles in %s, want %s", spec.SettlementCurrency(), r.Currency)
+	case spec.QuantityIncrement().Cmp(oneUnit) != 0:
+		return none, fmt.Errorf("quantity increment %s, want %s", spec.QuantityIncrement(), oneUnit)
+	}
+	return r, nil
+}
+
+// isFuture reports whether m is a dated futures contract.
+func (m *market) isFuture() bool {
+	return m.instrument.Kind() == instr.KindFuture
+}
+
+// checkHolding reports an error unless units of m can be valued at p. Only a
+// future is checked: p and units must not be zero, and units must be a whole
+// number of contracts. p need not be on tick: a valuation price is an
+// observation (ADR-105).
+func (m *market) checkHolding(p num.Price, units num.Quantity) error {
+	if !m.isFuture() {
+		return nil
+	}
+	if p.IsZero() {
+		return fmt.Errorf("%w: %s has a zero price", errInvalidHolding, m.key)
+	}
+	if units.IsZero() {
+		return fmt.Errorf("%w: %s has no contracts", errInvalidHolding, m.key)
+	}
+	if ok, err := units.DivisibleBy(m.unitStep); err != nil || !ok {
+		return fmt.Errorf("%w: %s contracts of %s are not a multiple of %s", errInvalidHolding, units, m.key, m.unitStep)
+	}
+	return nil
+}
+
+// notional is the notional of units of m at p, in currency: p times units (units
+// alone for a pair whose base is currency, ADR-096) times m's multiplier.
+func (m *market) notional(p num.Price, units num.Quantity, currency num.Currency) (num.Money, error) {
+	if err := m.checkHolding(p, units); err != nil {
+		return num.Money{}, err
+	}
+	n, err := m.unitNotional(p, currency).MulQuantity(units, currency)
+	if err != nil {
+		return num.Money{}, err
+	}
+	return n.MulRate(m.multiplier)
 }
 
 // isEquity reports whether m is an equity or an ETF: a share, not a currency pair.
@@ -330,16 +418,16 @@ func (c *catalog) keys() []string {
 }
 
 // marginFor is the margin units of the market under key need at price p, in
-// currency: notional * marginRate, where the notional is p * units, or units for
-// a pair whose base is currency (ADR-096). The whole-unit product is exact, so
-// the only rounding is the one at the end, on a value of account size (ADR-087).
-// Sizing refuses an unknown market, so only a bug can reach here with one.
+// currency: notional * marginRate, with the notional of market.notional. The
+// whole-unit product is exact, so the only rounding is the one at the end, on a
+// value of account size (ADR-087). Sizing refuses an unknown market, so only a
+// bug can reach here with one.
 func (c *catalog) marginFor(key string, units num.Quantity, p num.Price, currency num.Currency) (num.Money, error) {
 	m, ok := c.byKey[key]
 	if !ok {
 		panic(fmt.Sprintf("margin for %q: %v", key, errUnknownInstrument))
 	}
-	notional, err := m.unitNotional(p, currency).MulQuantity(units, currency)
+	notional, err := m.notional(p, units, currency)
 	if err != nil {
 		return num.Money{}, fmt.Errorf("margin for %s: %w", key, err)
 	}

@@ -20,6 +20,83 @@ func TestRate_Constants(t *testing.T) {
 	assert.Equal(t, rt(500_000), num.Half, "50%")
 }
 
+// rawFuture is a dated ES or MES contract on its root's terms, at 10% margin.
+func rawFuture(key, root string, year int, month time.Month) rawMarket {
+	r := goodRaw(key)
+	r.other = must1(instr.NewFuture(root, time.Date(year, month, 1, 0, 0, 0, 0, time.UTC)))
+	r.tick, r.multiplier = "0.25", rt(50_000_000)
+	if root == "MES" {
+		r.multiplier = rt(5_000_000)
+	}
+	r.rules.marginRate = rt(100_000)
+	return r
+}
+
+func TestNewCatalog_ValuesADatedESOrMESContract(t *testing.T) {
+	for _, tc := range []struct {
+		r          rawMarket
+		multiplier rate
+	}{
+		{rawFuture("ESH2024", "ES", 2024, time.March), rt(50_000_000)},
+		{rawFuture("ESM2010", "ES", 2010, time.June), rt(50_000_000)},
+		{rawFuture("MESH2024", "MES", 2024, time.March), rt(5_000_000)},
+		{rawFuture("MESM2019", "MES", 2019, time.June), rt(5_000_000)},
+	} {
+		t.Run(tc.r.key, func(t *testing.T) {
+			c, err := newCatalog(tc.r.config(t))
+
+			require.NoError(t, err)
+			m := c.byKey[tc.r.key]
+			assert.True(t, m.isFuture())
+			assert.Equal(t, tc.multiplier, m.multiplier)
+			assert.Equal(t, num.MustParsePrice("0.25"), m.tick)
+			assert.Equal(t, oneUnit, m.unitStep)
+			assert.Equal(t, usdCurrency, m.quote)
+			assert.Equal(t, num.Currency{}, m.base)
+		})
+	}
+	for key, m := range testMarkets().byKey {
+		assert.Equal(t, rateOne, m.multiplier, key)
+		assert.False(t, m.isFuture(), key)
+	}
+}
+
+func TestNewCatalog_RefusesAFutureOffItsRootsTerms(t *testing.T) {
+	es := func(mutate func(*rawMarket)) rawMarket {
+		r := rawFuture("ESH2024", "ES", 2024, time.March)
+		mutate(&r)
+		return r
+	}
+	for name, r := range map[string]rawMarket{
+		"a multiplier of 1":            es(func(r *rawMarket) { r.multiplier = rateOne }),
+		"the other root's multiplier":  es(func(r *rawMarket) { r.multiplier = rt(5_000_000) }),
+		"another tick":                 es(func(r *rawMarket) { r.tick = "0.01" }),
+		"settled in another currency":  es(func(r *rawMarket) { r.settle = "EUR" }),
+		"a unit step of ten":           es(func(r *rawMarket) { r.step = qty(10) }),
+		"a fractional unit step":       es(func(r *rawMarket) { r.step = num.MustParseQuantity("0.5") }),
+		"an unknown root":              rawFuture("CLH2024", "CL", 2024, time.March),
+		"a month that is not listed":   rawFuture("ESF2024", "ES", 2024, time.January),
+		"before the first ES contract": rawFuture("ESH2010", "ES", 2010, time.March),
+		"before the first MES one":     rawFuture("MESH2019", "MES", 2019, time.March),
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, err := newCatalog(r.config(t))
+
+			require.ErrorIs(t, err, errUnsupportedInstrument)
+			assert.Nil(t, c)
+		})
+	}
+}
+
+func TestMarket_CheckOrderPrices_AtTheFuturesTick(t *testing.T) {
+	c, err := newCatalog(rawFuture("ESH2024", "ES", 2024, time.March).config(t))
+	require.NoError(t, err)
+	m := c.byKey["ESH2024"]
+
+	require.NoError(t, m.checkOrderPrices(&order{price: num.MustParsePrice("5000.25")}))
+	require.ErrorIs(t, m.checkOrderPrices(&order{price: num.MustParsePrice("5000.10")}), errInvalidOrder)
+}
+
 // rawMarket builds one catalog entry with every part adjustable, so a test can
 // break exactly one rule.
 type rawMarket struct {
