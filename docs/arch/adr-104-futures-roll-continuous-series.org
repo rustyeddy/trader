@@ -3,15 +3,17 @@
 
 * Status
 
-Proposed (2027-01-01, #925). Nothing is implemented, and nothing may be until the
-owner accepts it.
+Accepted (owner approval 2027-01-01, #925). Implementation has its own issues;
+nothing described here is in the code until they are merged.
 
-Owner direction, 2027-01-01: start with the fixed calendar switch and forward
-additive adjustment, and let studies, strategies and charts select other policies
-as they need them. This revision records that direction. It does not accept the
-ADR; the choices still open are at the end.
+The owner gave the direction first (fixed calendar switch and forward additive
+adjustment as defaults, with studies, strategies and charts able to select other
+policies), and then agreed the three points left open: the series is computed when
+read, a forward-adjusted read fails when the two contracts share no hour to take
+the offset from, and rolls before 2024 are checked against data before the
+default is used for them.
 
-If accepted it amends ADR-103 in part: a /read/ may join contracts of one root. A
+It amends ADR-103 in part: a /read/ may join contracts of one root. A
 build still never does, and stored files, schema and backtest results do not
 change. It does not let the engine trade a future (ADR-103, Consequences).
 
@@ -162,7 +164,7 @@ those from 2024-12-16 to ESH2025.
 
 Read on 2027-01-01 from =/srv/data= with =service.ReadBars= (read-only) by a
 throwaway program that is not committed. Prices and offsets are observed. The
-choice of =R= and of the fill at the next opening is the proposal. Only the
+choice of =R= and of the fill at the next opening is the decision above. Only the
 default switch and forward offsets were worked through.
 
 ** Volume
@@ -270,15 +272,12 @@ Rejected:
   (ADR-103 section 9).
 - *Databento's continuous symbols.* Already rejected by ADR-103.
 
-* Decisions for the owner
+* Decided by the owner (2027-01-01)
 
-Given (2027-01-01): =expiry-week-monday-v1= and =forward-additive-v1= as defaults,
-both selectable by the consumer.
-
-Still open, with the ADR's acceptance:
-
-1. *Form:* computed when read (recommended) or a published series.
-2. *Offset:* latest common hourly close of =R-1=, failing if there is none
-   (recommended).
-3. *Scope:* rolls before 2024 are to be checked against data when that history is
-   acquired, before the default is used for it (recommended).
+- Defaults: =expiry-week-monday-v1= and =forward-additive-v1=, each selectable by
+  the consumer.
+- The series is computed when read. It is not published.
+- The offset is the latest common hourly close of =R-1=; with none, a
+  forward-adjusted read fails.
+- Rolls before 2024 are checked against data, when that history is acquired,
+  before the default is used for them.

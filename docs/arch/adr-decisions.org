@@ -254,8 +254,8 @@ ADR-103 (Accepted) partially amends ADR-090 and ADR-095: a series' profile names
 calendar and volume unit, and =canonical-trade-v1= may hold CME futures bars at =h1=
 and =d1=. Their remaining decisions are unchanged.
 
-ADR-104 (Proposed, not in force) would partially amend ADR-103: a read, never a
-build, could join the contracts of one futures root into a continuous series,
+ADR-104 (Accepted) partially amends ADR-103: a read, never a
+build, may join the contracts of one futures root into a continuous series,
 with switch timing and price adjustment chosen per request
 ([[file:adr-104-futures-roll-continuous-series.org][adr-104]]).
 
