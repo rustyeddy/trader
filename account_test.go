@@ -820,12 +820,16 @@ func TestAccount_FuturesContractMonthsAreSeparatePositions(t *testing.T) {
 	assert.Equal(t, usd(831650), must1(act.grossNotional()), "no netting")
 	assert.Equal(t, usd(83165), must1(act.usedMargin()))
 
+	marchBefore, microBefore := *march, *micro
+
 	require.NoError(t, fillOn(act, &order{instrument: "ESM2024", action: close, fillPrice: num.MustParsePrice("5060")}))
 
 	assert.Equal(t, usd(99000), act.balance)
-	assert.Equal(t, map[string]*position{"ESH2024": march, "MESH2024": micro}, act.positions)
-	assert.Equal(t, num.MustParsePrice("5010"), march.markPrice)
-	assert.Equal(t, num.MustParsePrice("5010"), micro.markPrice)
+	require.Len(t, act.positions, 2)
+	require.Contains(t, act.positions, "ESH2024")
+	require.Contains(t, act.positions, "MESH2024")
+	assert.Equal(t, marchBefore, *act.positions["ESH2024"])
+	assert.Equal(t, microBefore, *act.positions["MESH2024"])
 	assert.Equal(t, usd(99650), must1(act.equity()))
 }
 
@@ -859,13 +863,15 @@ func TestAccount_FuturesInvalidHoldingIsAnError(t *testing.T) {
 
 func TestAccount_ApplyFill_AFutureCloseAtAZeroPriceChangesNothing(t *testing.T) {
 	act := newAccount("a", usd(100000), futuresMarkets(t))
-	pos := hold(act, "ESH2024", long, qty(1), "5000")
+	before := *hold(act, "ESH2024", long, qty(1), "5000")
 
 	err := fillOn(act, &order{instrument: "ESH2024", action: close})
 
 	require.ErrorIs(t, err, errInvalidHolding)
 	assert.Equal(t, usd(100000), act.balance)
-	assert.Equal(t, map[string]*position{"ESH2024": pos}, act.positions)
+	require.Len(t, act.positions, 1)
+	require.Contains(t, act.positions, "ESH2024")
+	assert.Equal(t, before, *act.positions["ESH2024"])
 	assert.Empty(t, act.trades)
 }
 
