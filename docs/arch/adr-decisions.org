@@ -241,6 +241,10 @@ ADR-096 partially amends ADR-087: a pair whose base is the account currency is
 valued at its own quotes, where ADR-087 required the quote currency to be the
 account's. ADR-087's remaining decisions are unchanged.
 
+ADR-105 (Proposed, not in force) would partially amend ADR-088 and ADR-099: the
+simulator could value dated ES and MES contracts with their multipliers
+([[file:adr-105-futures-valuation.org][adr-105]]).
+
 ADR-099 (Accepted) partially amends ADR-088: an equity or an ETF with a multiplier
 of 1 is valued in its settlement currency, and a market's entry buffer may be a
 fraction of its price. ADR-088's remaining decisions are unchanged.
