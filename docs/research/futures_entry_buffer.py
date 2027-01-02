@@ -225,6 +225,13 @@ def rate(count, n):
     return f"{count} ({hundredths // 100}.{hundredths % 100:02d}%)"
 
 
+def points(value):
+    """A price distance to two decimals, without a negative zero; "-" for none."""
+    if value is None:
+        return "-"
+    return f"{value + 0:.2f}"
+
+
 def table(header, rows):
     out = ["| " + " | ".join(header) + " |", "|" + "+".join("---" for _ in header) + "|"]
     out += ["| " + " | ".join(str(v) for v in row) + " |" for row in rows]
@@ -273,8 +280,9 @@ def report(stage):
                 continue
             both = [max(s * v, Decimal(0)) for v in m for s in (1, -1)]
             positive = [v for v in both if v > 0]
-            rows.append((*key, seg or "every", len(m), *(quantile(both, p) for p in (50, 95, 99)),
-                         max(both), len(positive), *(quantile(positive, p) for p in (50, 95, 99))))
+            rows.append((*key, seg or "every", len(m),
+                         *(points(quantile(both, p)) for p in (50, 95, 99)), points(max(both)),
+                         len(positive), *(points(quantile(positive, p)) for p in (50, 95, 99))))
     table(("Root", "Interval", "Segment", "Pairs", "Side p50", "Side p95", "Side p99", "Max",
            "Adverse n", "Adverse p50", "Adverse p95", "Adverse p99"), rows)
 

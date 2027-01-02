@@ -8,12 +8,14 @@ import importlib.util
 import io
 import json
 import pathlib
+import sys
 import tempfile
 import unittest
 from decimal import Decimal as D
 from fractions import Fraction
 from unittest import mock
 
+sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location(
     "feb", pathlib.Path(__file__).with_name("futures_entry_buffer.py"))
 feb = importlib.util.module_from_spec(spec)
@@ -118,6 +120,11 @@ class Rule(unittest.TestCase):
         self.assertEqual(feb.quantile(values, 99), D(99))
         self.assertEqual(feb.quantile([D(1), D(2)], 50), D(1))
         self.assertIsNone(feb.quantile([], 50))
+
+    def test_points_has_no_negative_zero(self):
+        self.assertEqual(feb.points(D("-0.00")), "0.00")
+        self.assertEqual(feb.points(D("1.25000")), "1.25")
+        self.assertEqual(feb.points(None), "-")
 
     def test_rate_rounds_down(self):
         self.assertEqual(feb.rate(2, 3), "2 (66.66%)")
