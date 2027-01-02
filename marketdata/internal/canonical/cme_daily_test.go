@@ -36,6 +36,9 @@ func TestCMEDailyDispatch_Gaps(t *testing.T) {
 
 	_, err = TradeGapsWith(cal, "ESM2024", D1, cmeBars(cmeHour(t, time.March, 5, 9)), nil)
 	assert.ErrorIs(t, err, ErrNonSession, "an hour that opens no session")
+
+	_, err = TradeGapsWith(cal, "ESM2024", D1, cmeBars(esOpen(t, 3).Add(time.Minute)), nil)
+	assert.ErrorIs(t, err, ErrNonSession, "a time off the hour opens no session")
 }
 
 func TestCMEDailyDispatch_Latest(t *testing.T) {

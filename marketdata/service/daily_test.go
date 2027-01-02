@@ -90,6 +90,12 @@ func assertFromHours(t *testing.T, req LoadRequest, daily []marketdata.Bar) {
 	t.Helper()
 	req.Interval, req.AllowMissing, req.AllowBad = "h1", true, true
 	req.From = req.From.AddDate(0, -1, 0)
+	// A bar that opens before req.To can have hours after it.
+	for _, d := range daily {
+		if d.AvailableAt.After(req.To) {
+			req.To = d.AvailableAt
+		}
+	}
 	hourly, err := Load(context.Background(), req)
 	require.NoError(t, err)
 	for _, d := range daily {
@@ -256,6 +262,8 @@ func TestBuildDaily_ABarIsInTheMonthItOpensIn(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, february.Series.Bars, 1)
 	assert.Equal(t, utc(2024, 2, 29, 23), february.Series.Bars[0].Time)
+	assertFromHours(t, dailyRequest("ESH2024", day(time.February, 1), day(time.March, 1)), february.Series.Bars)
+	assertFromHours(t, dailyRequest("ESH2024", day(time.March, 1), day(time.April, 1)), march.Series.Bars)
 }
 
 func TestBuildDaily_AMonthWithNoBarStillHasAFile(t *testing.T) {
@@ -267,6 +275,12 @@ func TestBuildDaily_AMonthWithNoBarStillHasAFile(t *testing.T) {
 	require.Len(t, got.Months, 2)
 	assert.Equal(t, 1, got.Months[0].Good)
 	assert.Zero(t, got.Months[1].Good)
+	// The one bar opens in February; March's file has none.
+	req := dailyRequest("ESH2024", day(time.February, 1), day(time.April, 1))
+	loaded, err := Load(context.Background(), req)
+	require.NoError(t, err)
+	require.Len(t, loaded.Series.Bars, 1)
+	assertFromHours(t, req, loaded.Series.Bars)
 }
 
 func TestBuildDaily_IsStaleOnceTheHourlySeriesChanges(t *testing.T) {
@@ -305,6 +319,7 @@ func TestBuildDaily_IsStaleOnceTheHourlySeriesChanges(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, got.Series.Bars, 2)
 	assert.Equal(t, second.Version, got.Data.DerivedFrom.Version)
+	assertFromHours(t, req, got.Series.Bars)
 }
 
 func TestBuildDaily_AnUnchangedBuildPublishesNothingNew(t *testing.T) {
@@ -318,6 +333,11 @@ func TestBuildDaily_AnUnchangedBuildPublishesNothingNew(t *testing.T) {
 	assert.Equal(t, first.Version, second.PreviousVersion)
 	require.Len(t, second.Months, 1)
 	assert.Equal(t, Unchanged, second.Months[0].Action)
+	req := dailyRequest("ESH2024", day(time.March, 1), day(time.April, 1))
+	loaded, err := Load(context.Background(), req)
+	require.NoError(t, err)
+	require.Len(t, loaded.Series.Bars, 1)
+	assertFromHours(t, req, loaded.Series.Bars)
 }
 
 func TestBuildDaily_Refusals(t *testing.T) {

@@ -86,8 +86,9 @@ contract, and oanda for a pair. A contract named with neither --source nor
 --source databento reads the trade bars of an ES or MES contract such as
 ESH2024 (ADR-103), hourly (h1) or daily (d1), judged on the CME equity-index
 calendar: closed hours are not gaps, and a missing open hour, or for d1 a
-missing trade date, is unexplained. A d1 series is stale once the h1 series it
-was built from is published again. --instrument is required,
+missing trade date, between two stored bars is unexplained (the d1 build also
+lists trade dates missing before the first bar or after the last). A d1 series
+is stale once the h1 series changes. --instrument is required,
 --interval defaults to h1, and the config file's instrument list and interval
 are not used.
 --source oanda reads OANDA's quote bars and judges them on the FX

@@ -257,8 +257,10 @@ trader data audit --data-root /srv/data --source databento --instrument ESH2024 
   2024-03-01 opens 2024-02-29 23:00 UTC, so its bar is in February's file, and
   `--from 2024-03-01` does not include it.
 - A trade date missing any expected hour gets **no** bar. The build lists it and
-  publishes the other days; a read reports it as a gap, which `--allow-missing`
-  accepts.
+  publishes the other days. A read reports it as a gap, which `--allow-missing`
+  accepts, only when it lies **between** two stored daily bars. One before the
+  first bar or after the last is not a gap between bars, so check the build's
+  list for those.
 - The files are under `databento/versions/<contract>/d1/`. They record the `h1`
   version they were built from. **Once the `h1` series changes, the daily months
   are stale and are not read: build `d1` again.** `trader data rebuild` does not

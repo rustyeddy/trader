@@ -23,10 +23,13 @@ func cmeDailySession(s CMESession) Session {
 }
 
 // cmeSessionAt is the session of contract c that opens at open. A time at which
-// no session opens is ErrNonSession; the errors of CMEEquityIndexExpected pass
-// through.
+// no session opens is ErrNonSession, one off the hour included (it is
+// ErrMisaligned too); the other errors of CMEEquityIndexExpected pass through.
 func cmeSessionAt(c CMEContract, open time.Time) (Session, error) {
 	date, err := CMEEquityIndexTradeDate(c, open)
+	if errors.Is(err, ErrMisaligned) {
+		return Session{}, fmt.Errorf("%w: no session opens off the hour: %w", ErrNonSession, err)
+	}
 	if err != nil {
 		return Session{}, err
 	}
