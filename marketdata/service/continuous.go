@@ -274,17 +274,22 @@ func LoadContinuous(ctx context.Context, req ContinuousRequest) (ContinuousResul
 		}
 		lastOverlap = i
 		// Nothing is read, described or judged of a contract before a bar of it is
-		// due: what is published of it must not change an earlier replay.
+		// due: what is published of it must not change an earlier replay. A range
+		// that schedules no bar and is not yet past is the same.
 		due, err := dueBars(cmeContract(seg.contract), interval, lo, hi, asOf)
 		if err != nil {
 			return ContinuousResult{}, err
 		}
 		if len(due) == 0 {
-			all, err := dueBars(cmeContract(seg.contract), interval, lo, hi, allDue)
-			if err != nil {
-				return ContinuousResult{}, err
+			notYet := hi.After(asOf)
+			if !notYet {
+				all, err := dueBars(cmeContract(seg.contract), interval, lo, hi, allDue)
+				if err != nil {
+					return ContinuousResult{}, err
+				}
+				notYet = len(all) > 0
 			}
-			if len(all) > 0 {
+			if notYet {
 				out.NotYetDue = true
 				continue
 			}
