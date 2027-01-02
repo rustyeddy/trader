@@ -90,6 +90,8 @@ type DatabentoEvent struct {
 	Path   string
 	Rows   int
 	Action string
+	// Bad counts the rows of a file kept although wrong in themselves (file).
+	Bad int
 }
 
 // DatabentoFetcher is what DownloadDatabentoFrom needs from Databento's client.
@@ -255,9 +257,9 @@ func downloadDatabentoItem(ctx context.Context, log *slog.Logger, f DatabentoFet
 	}
 	files, err := databento.WriteRaw(ctx, stored.Record, stored.Body)
 	for _, file := range files {
-		log.Info("raw file", "path", file.Path, "action", string(file.Action), "rows", file.Rows)
+		log.Info("raw file", "path", file.Path, "action", string(file.Action), "rows", file.Rows, "bad", file.Bad)
 		e := it.event(DatabentoFile)
-		e.Path, e.Rows, e.Action = file.Path, file.Rows, string(file.Action)
+		e.Path, e.Rows, e.Action, e.Bad = file.Path, file.Rows, string(file.Action), file.Bad
 		report(e)
 	}
 	switch {

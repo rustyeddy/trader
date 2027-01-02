@@ -75,10 +75,12 @@ type data struct {
 	rows    []row
 }
 
-// row is one data row. time is the bar's, and zero for the other schemas.
+// row is one data row. time is the bar's, and zero for the other schemas. invalid
+// reports a bar whose high and low do not bound its open and close.
 type row struct {
-	time time.Time
-	text string
+	time    time.Time
+	invalid bool
+	text    string
 }
 
 // wanted are the columns each schema is read by, by name.
@@ -89,7 +91,9 @@ var wanted = map[string][]string{
 }
 
 // parse reads the response to a request of schema for c over [start, end) and
-// checks it. Errors name the line.
+// checks that its rows can be read and trusted. It does not judge them: a bar
+// with contradictory prices, a repeated hour or an hour out of order is kept, and
+// BuildSeries records it as a bad record. Errors name the line.
 func parse(c marketdata.FuturesContract, schema string, start, end time.Time, body []byte) (data, error) {
 	names, ok := wanted[schema]
 	if !ok {
@@ -122,7 +126,6 @@ func parse(c marketdata.FuturesContract, schema string, start, end time.Time, bo
 	}
 	raw := RawSymbol(c)
 	out := data{columns: lines[0]}
-	var previous time.Time
 	for i, line := range lines[1:] {
 		n := i + 2
 		values, err := fields(line)
@@ -139,15 +142,10 @@ func parse(c marketdata.FuturesContract, schema string, start, end time.Time, bo
 		r := row{text: line}
 		switch schema {
 		case SchemaBars:
-			r.time, err = checkBar(get)
-			switch {
-			case err != nil:
-			case r.time.Before(start) || !r.time.Before(end):
+			r.time, r.invalid, err = checkBar(get)
+			if err == nil && (r.time.Before(start) || !r.time.Before(end)) {
 				err = fmt.Errorf("%w: %s is outside the requested range", ErrMalformedData, r.time.Format(time.RFC3339))
-			case !r.time.After(previous):
-				err = fmt.Errorf("%w: %s does not follow %s", ErrMalformedData, r.time.Format(time.RFC3339), previous.Format(time.RFC3339))
 			}
-			previous = r.time
 		case SchemaDefinition:
 			err = checkDefinition(c, raw, get)
 		case SchemaStatus:
@@ -192,33 +190,33 @@ func stamp(s string) (t time.Time, finer bool, err error) {
 	return t.UTC(), finer, nil
 }
 
-// checkBar checks one hourly bar and returns its time.
-func checkBar(get func(string) string) (time.Time, error) {
+// checkBar reads one hourly bar and returns its time. invalid reports a high or
+// low that contradicts the other prices, which is not an error: the row can be
+// read.
+func checkBar(get func(string) string) (t time.Time, invalid bool, err error) {
 	t, finer, err := stamp(get("ts_event"))
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, false, err
 	}
 	if finer || !t.Equal(t.Truncate(time.Hour)) {
-		return time.Time{}, fmt.Errorf("%w: %s is not on the hour", ErrMalformedData, get("ts_event"))
+		return time.Time{}, false, fmt.Errorf("%w: %s is not on the hour", ErrMalformedData, get("ts_event"))
 	}
 	var prices [4]num.Price
 	for i, name := range []string{"open", "high", "low", "close"} {
 		if prices[i], err = num.ParsePrice(get(name)); err != nil {
-			return time.Time{}, fmt.Errorf("%w: %s %q: %w", ErrMalformedData, name, get(name), err)
+			return time.Time{}, false, fmt.Errorf("%w: %s %q: %w", ErrMalformedData, name, get(name), err)
 		}
 	}
 	open, high, low, closing := prices[0], prices[1], prices[2], prices[3]
-	if high.Cmp(open) < 0 || high.Cmp(closing) < 0 || low.Cmp(open) > 0 || low.Cmp(closing) > 0 {
-		return time.Time{}, fmt.Errorf("%w: high %s and low %s do not bound open %s and close %s", ErrMalformedData, high, low, open, closing)
-	}
+	invalid = high.Cmp(open) < 0 || high.Cmp(closing) < 0 || low.Cmp(open) > 0 || low.Cmp(closing) > 0
 	volume := get("volume")
 	if volume == "" || strings.Trim(volume, "0123456789") != "" {
-		return time.Time{}, fmt.Errorf("%w: volume %q is not a non-negative integer", ErrMalformedData, volume)
+		return time.Time{}, false, fmt.Errorf("%w: volume %q is not a non-negative integer", ErrMalformedData, volume)
 	}
 	if _, err := strconv.ParseInt(volume, 10, 64); err != nil {
-		return time.Time{}, fmt.Errorf("%w: volume %q is out of range", ErrMalformedData, volume)
+		return time.Time{}, false, fmt.Errorf("%w: volume %q is out of range", ErrMalformedData, volume)
 	}
-	return t, nil
+	return t, invalid, nil
 }
 
 var decimal = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)

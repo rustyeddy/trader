@@ -66,7 +66,9 @@ type rawSection struct {
 // (ErrMalformedData). Databento's symbol repeats every ten years, and the Trader
 // symbol and the range keep two such contracts apart. A row's time is its
 // ts_event and its prices are the trade series; it is complete when its hour had
-// ended at the retrieval time. No session or availability rule is applied. A
+// ended at the retrieval time. No session or availability rule is applied, and
+// rows that are wrong (contradictory prices, a repeated or out-of-order hour) are
+// passed on in the partitions for BuildSeries to classify. A
 // partition's fingerprint is its month's bytes; row numbers count data rows
 // across the snapshot.
 func Parse(c marketdata.FuturesContract, data []byte) (Header, []marketdata.SourcePartition, error) {

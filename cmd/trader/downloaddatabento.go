@@ -91,7 +91,11 @@ func (a *app) runDownloadDatabento(cmd *cobra.Command, f downloadFlags) error {
 			case service.DatabentoWarning:
 				say("%s: warning: %s\n", item, e.Warning)
 			case service.DatabentoFile:
-				say("%s: %s, rows %d\n", filepath.Join(store.Root(), e.Path), e.Action, e.Rows)
+				kept := ""
+				if e.Bad > 0 {
+					kept = fmt.Sprintf(", bad rows kept %d", e.Bad)
+				}
+				say("%s: %s, rows %d%s\n", filepath.Join(store.Root(), e.Path), e.Action, e.Rows, kept)
 			}
 		})
 	return errors.Join(err, writeErr)

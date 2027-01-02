@@ -113,6 +113,27 @@ func TestDataDatabento_QuoteAndDownload(t *testing.T) {
 	assert.NoError(t, err, "data status still works on the root")
 }
 
+func TestDataDatabento_ReportsTheBadRowsKept(t *testing.T) {
+	root := storetest.Root(t)
+	inner := databentoServer(t).Config.Handler
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v0/metadata.get_cost" && r.PostFormValue("schema") == "ohlcv-1h" {
+			const row = "2023-11-30T23:00:00.000000000Z,4580,4585,4579,4584,10,ESH4\n"
+			_, _ = io.WriteString(w, "ts_event,open,high,low,close,volume,symbol\n"+row+row)
+			return
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	out, _, err := runApp(t, databentoApp(), "data", "download", "--data-root", root, "--source", "databento",
+		"--instrument", "ESH2024", "--max-cost", "1", "--base-url", srv.URL)
+
+	require.NoError(t, err)
+	raw := filepath.Join(root, "databento/raw/ESH2024/2023/11/ESH2024-2023-11-h1.csv")
+	assert.Contains(t, out, raw+": added, rows 2, bad rows kept 1\n")
+}
+
 // The output is two quotes, the total, then a line for each step of each purchase.
 func TestDataDatabento_NothingMoreIsBoughtOnceTheOutputFails(t *testing.T) {
 	for okWrites, bought := range map[int]int{0: 0, 1: 0, 2: 0, 3: 1} {
