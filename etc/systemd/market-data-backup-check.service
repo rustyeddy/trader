@@ -1,0 +1,12 @@
+[Unit]
+Description=Check the market data backup: copy, raw archives and Dropbox upload
+
+[Service]
+Type=oneshot
+# The same data root as the backup (no secrets).
+EnvironmentFile=%h/.config/trader/root.env
+# ~/.local/bin holds the backup and pack scripts, for their dry runs.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/market-data-backup-check
+Nice=10
+IOSchedulingClass=idle

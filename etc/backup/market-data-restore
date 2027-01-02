@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# market-data-restore: restores, from a copy of the market data backup, only the
+# files its manifest lists, into an empty directory, and verifies each by
+# SHA-256. Files the backup keeps but the manifest does not list (removed or
+# replaced at the source) are not restored. It only reads the copy.
+#
+#   market-data-restore [--only PREFIX] <market-data directory> <target>
+#
+# <market-data directory> holds manifest.sha256 and files/ (a download of the
+# backup, see docs/market-data-backup.org). --only restores the entries under a
+# prefix of the data root, such as databento/. The target must not exist or be
+# empty and outside the data root (MARKET_DATA_SRC, else TRADER_DATA_ROOT, else
+# /srv/data): no script here writes there (ADR-089). The target holds the data
+# root's layout without the raw archives.
+# Exit: 0 restored and verified; 1 error or a file did not verify; 2 usage.
+set -euo pipefail
+
+usage() { echo "usage: market-data-restore [--only PREFIX] <market-data directory> <target>" >&2; exit 2; }
+die() { echo "market-data-restore: $*" >&2; exit 1; }
+
+only=""
+if [[ ${1:-} == --only ]]; then
+	only=${2:-}
+	[[ -n $only ]] || usage
+	shift 2
+fi
+(($# == 2)) || usage
+from=$1 to=$2
+root=$(realpath -m -- "${MARKET_DATA_SRC:-${TRADER_DATA_ROOT:-/srv/data}}")
+# Neither the target nor the temporary files may resolve into the data root.
+for p in "$to" "${TMPDIR:-/tmp}/market-data-restore"; do
+	case $(realpath -m -- "$p")/ in "$root"/*) die "$p is inside the data root $root" ;; esac
+done
+[[ -s $from/manifest.sha256 ]] || die "$from/manifest.sha256 not found"
+[[ ! -e $to || (-d $to && -z $(ls -A "$to")) ]] || die "$to is not empty"
+
+# The whole inventory must be well formed before any of it is used: a bad line
+# must not become a file silently left out.
+if grep -qvE '^[0-9a-f]{64}  files/.' "$from/manifest.sha256" ||
+	grep -qE '(^|/)\.\.(/|$)' <(cut -c67- "$from/manifest.sha256"); then
+	die "$from/manifest.sha256 has a malformed line; nothing restored"
+fi
+
+lists=$(mktemp -d)
+trap 'rm -rf "$lists"' EXIT
+# "<64 hex>  files/<path>": keep the paths under the prefix, relative to files/.
+awk -v want="files/$only" 'index(substr($0, 67), want) == 1 {
+	print substr($0, 1, 64) "  " substr($0, 73) }' "$from/manifest.sha256" >"$lists/sums"
+[[ -s $lists/sums ]] || die "the manifest lists nothing under files/$only"
+cut -c67- "$lists/sums" >"$lists/paths"
+
+mkdir -p "$to"
+rsync -a --files-from="$lists/paths" "$from/files/" "$to/" || die "the copy is incomplete"
+(cd "$to" && sha256sum -c --quiet "$lists/sums") || die "restored files do not match the manifest"
+echo "market-data-restore: $(wc -l <"$lists/sums") files restored and verified into $to"

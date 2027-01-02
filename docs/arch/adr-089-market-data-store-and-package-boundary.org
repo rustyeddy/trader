@@ -24,6 +24,15 @@ Amended in part by ADR-092 (Accepted, owner approval 2026-11-18, #643): the pack
 and APIs that take no root. The text below carries that implementation state; the
 layout, the raw format, immutability and the secret rule are unchanged.
 
+Amended (2027-01-01, owner approval, #926): operational backup exception. The
+operational backup job (=etc/backup/=: =market-data-backup=,
+=market-data-pack-raw= and =market-data-backup-check=, which runs their dry runs)
+may traverse and read source market-data files under the data root directly, to
+copy and verify exact bytes. It creates, changes and deletes nothing in the data
+root: destinations, manifests, locks, reports and scratch restores are outside it.
+No broader application or script exception follows: application code still reads,
+lists and writes data files only through =store= with paths from the layout.
+
 This ADR covers the first Market Data layer only: where raw data lives, the one
 resolver that owns paths, the OANDA raw store, and the package boundary. The
 client and the command line are later stages and are named here only so their

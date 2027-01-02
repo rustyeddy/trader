@@ -55,6 +55,11 @@ indicators            public streaming indicators (EMA, SMA, ATR, WilderATR, ADX
   mid prices belong to the domain service).
 - Paths are built by `internal/marketdata/layout` and are relative to the store's
   root. Nothing outside `store` opens, renames or walks data files.
+  One exception (ADR-089, owner approval, #926): the operational backup job
+  (`etc/backup/`: the copy, raw packing and their check) may traverse and read
+  source data files directly to copy and verify exact bytes. It creates, changes
+  and deletes nothing in the data root; destinations, manifests, locks and scratch
+  restores stay outside it. No other application or script gets this exception.
 - Each boundary is an architecture test (`marketdata/marketdata_test.go`,
   `provider/oanda/oanda_test.go`, `service/marketdata_test.go`,
   `internal/store/store_test.go`, `cmd/trader/build_test.go`, `cmd/trader/status_test.go`). When you add a boundary, add

@@ -1,0 +1,14 @@
+[Unit]
+Description=One-way backup of the market data root to Dropbox
+# Check the backup after every run, good or not.
+OnSuccess=market-data-backup-check.service
+OnFailure=market-data-backup-check.service
+
+[Service]
+Type=oneshot
+# TRADER_DATA_ROOT: the data root Trader's refresh uses, so the backup copies
+# the same tree (no secrets).
+EnvironmentFile=%h/.config/trader/root.env
+ExecStart=%h/.local/bin/market-data-backup
+Nice=10
+IOSchedulingClass=idle

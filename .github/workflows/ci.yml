@@ -33,3 +33,6 @@ jobs:
 
       - name: Race
         run: make race
+
+      - name: Backup scripts
+        run: sudo apt-get install -y -q zstd rsync && make backup-test

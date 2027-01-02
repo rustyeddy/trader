@@ -10,7 +10,7 @@ VERSION := $(shell git describe --tags --match 'v[0-9]*.[0-9]*.[0-9]*' --always 
 # new golangci-lint release adds or reconfigures linters.
 LINT_VERSION := v2.13.0
 
-.PHONY: all check tidy-check fmt-check test emax-check race cover vet lint smoke build install run clean
+.PHONY: all check backup-test install-backup tidy-check fmt-check test emax-check race cover vet lint smoke build install run clean
 
 all: check build
 
@@ -24,6 +24,7 @@ check:
 	$(MAKE) lint
 	$(MAKE) test
 	$(MAKE) race
+	$(MAKE) backup-test
 
 # tidy-check fails when go.mod/go.sum are not what `go mod tidy` would
 # produce, without modifying them. CI runs this same target.
@@ -80,6 +81,19 @@ build:
 install: build
 	mkdir -p "$(INSTALL_DIR)"
 	install -m 0755 $(BIN) "$(INSTALL_DIR)/trader"
+
+# backup-test tests the market data backup scripts against temporary directories.
+# It needs rsync, zstd and flock.
+backup-test:
+	etc/backup/test-market-data-backup
+
+# install-backup copies the backup scripts to $(BACKUP_INSTALL_DIR). It is not part
+# of `install`: installing them is a cutover (docs/market-data-backup.org).
+BACKUP_INSTALL_DIR ?= $(HOME)/.local/bin
+
+install-backup:
+	mkdir -p "$(BACKUP_INSTALL_DIR)"
+	install -m 0755 etc/backup/market-data-backup etc/backup/market-data-backup-check etc/backup/market-data-pack-raw etc/backup/market-data-restore "$(BACKUP_INSTALL_DIR)/"
 
 run:
 	go run ./cmd/trader

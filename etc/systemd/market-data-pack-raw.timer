@@ -1,0 +1,10 @@
+[Unit]
+Description=Monthly packing of raw market data downloads
+
+[Timer]
+# Usually a no-op: only a newly closed year has anything to pack.
+OnCalendar=*-*-02 05:00:00 America/Los_Angeles
+Persistent=true
+
+[Install]
+WantedBy=timers.target

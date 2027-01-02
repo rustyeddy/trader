@@ -1,0 +1,322 @@
+#+TITLE: Market data backup
+#+OPTIONS: toc:2
+
+Trader owns the backup of the market data root: the nightly copy, the raw
+archives, the check, the manifest and restore verification. It is shell scripts
+(=etc/backup/=) and systemd user units (=etc/systemd/=), not part of the =trader=
+binary. Other applications back up their own files (Strategies: recorded
+predictions and Portfolio evidence) and only read this backup's status.
+
+The operational backup job (the copy, raw packing and their check) reads the data
+root directly, outside =store=, to copy and verify exact bytes. It creates,
+changes and deletes nothing there: destinations, manifests, locks, reports and
+scratch restores stay outside, and the scripts refuse a path that overlaps it.
+This is the owner's narrow exception in ADR-089 and AGENTS.md; it covers nothing
+else. The scripts also refuse to write where they find a symbolic link under
+=files/=, =raw/=, the manifest, the stamp or their staging directory.
+
+* Contract
+- *Scope:* the data root (=TRADER_DATA_ROOT= from =~/.config/trader/root.env=)
+  except =logs/=, and the OANDA and Dukascopy raw downloads as one archive per
+  source, instrument and closed year. All four Databento trees are included, and
+  snapshots and versions are kept indefinitely. The open year's raw downloads
+  are not backed up until it closes.
+- *Destination:* =~/Dropbox/Trading/market-data/=, which the Dropbox client
+  uploads. It is the only copy off this machine. Databento files are paid data:
+  never publish them.
+- *Freshness:* a good copy within 26 hours; a closed year packed by the 2nd of
+  the following month. The Stooq data came as manual downloads, so the data root
+  and this backup are its only copies.
+- *Failure:* =market-data-backup.service=, =market-data-pack-raw.service= or
+  =market-data-backup-check.service= fails.
+
+| Unit                               | When (America/Los_Angeles) | Runs                     |
+|------------------------------------+----------------------------+--------------------------|
+| =market-data-backup.timer=         | 03:30, up to 10 min late   | =market-data-backup=     |
+| =market-data-backup-check.service= | when the backup ends       | =market-data-backup-check= |
+| =market-data-pack-raw.timer=       | 05:00 on the 2nd           | =market-data-pack-raw=   |
+
+* The copy
+=market-data-backup= copies the data root with =rsync= into =files/=. It never
+deletes from the backup. =--dry-run= changes nothing.
+
+- *Immutable files* are copied once and never replaced: =databento/raw=,
+  =databento/responses=, every =<source>/snapshots/= file and every file of a
+  published version (=<source>/versions/<instrument>/<interval>/<version>/=).
+  They are compared by content each night. If one differs at the source or is
+  gone, the backup copy stays, the run finishes the rest, prints =changed:= or
+  =missing:= and exits 3. Find out which copy is right first. Restore the source
+  from the backup, or, if the change is intended, remove that file from the
+  backup by hand. A version directory without =manifest.json= is an unfinished
+  build and is skipped.
+- *Everything else* (canonical files, =current.json=, =enrolled.yml=, ...) is
+  updated, by =rsync='s size-and-time test. A file removed at the source stays in
+  the backup.
+- *Manifest:* each run writes =manifest.sha256=, the SHA-256 of every current
+  source file (=files/...=). The digest of an immutable file is recorded once and
+  kept. Every listed file is verified in the destination before the manifest and
+  =last-backup.txt= are replaced; if one does not match, or a =changed:= or
+  =missing:= file has no recorded digest, the run exits 1 and replaces neither.
+  The check verifies them again. A damaged copy of a mutable file is not
+  repaired by =rsync=: remove it from the backup and run again. For an intended
+  change to an immutable file, remove the file *and its manifest line*.
+- The time of the copy is in =last-backup.txt=.
+
+=market-data-pack-raw= packs closed years into =raw/=, each source with a
+=SHA256SUMS= and each archive with a =.manifest= (file count, bytes, newest
+change to the second; an edit of the same size inside that second is not seen).
+=--dry-run= lists what is missing or stale, =--repack= replaces stale archives.
+After an interrupted run, run it again; an archive left without its manifest is
+reported =incomplete= and needs =--repack=. The empty =raw/.pack-raw.lock= that
+earlier versions left is unused.
+
+* The check
+=market-data-backup-check= runs after every backup, good or not. It fails unless:
+
+- the backup succeeded, started after the last =trader-refresh.service= ended,
+  and its stamp is at most 26 hours old;
+- a backup dry run has nothing left to copy and no immutable difference, and
+  every file in the manifest is in the backup with that content;
+- no closed year is unpacked, stale or without a checksum line;
+- every archive matches =SHA256SUMS= (read every 30 days, and every run until
+  they pass);
+- =dropbox filestatus= says =up to date= for every market data file in the
+  destination, waiting up to 20 minutes. =dropbox status= is not used: it has
+  said =Up to date= while hundreds of files were still =syncing=.
+
+=up to date= is the client's own report; only a restore test proves the upload.
+On 1 and 2 January the just-closed year is reported as not packed until the
+packing timer runs.
+
+** Status for other programs
+The check writes =$XDG_STATE_HOME/market-data-backup/check-status.txt= (default
+=~/.local/state/...=), replaced whole. Consumers rely on these two lines only,
+and treat any other shape as not ok:
+
+#+begin_example
+market data backup check <date> <time> <zone>: ok
+backup run <InvocationID of the market-data-backup.service run checked, or ->
+#+end_example
+
+A failure has =: <n> problem(s): ...= in place of =: ok=. The later lines are
+detail for people. A consumer must compare the run with the unit's current
+=InvocationID=, so an older status does not pass for a newer backup.
+
+#+begin_src sh
+cat ~/.local/state/market-data-backup/check-status.txt
+systemctl --user start market-data-backup-check.service   # again, now
+journalctl --user -u market-data-backup-check.service -n 40
+#+end_src
+
+* Restore test (quarterly)
+Only a restore of a *download* proves the off-machine copy: from dropbox.com in
+a browser, or from Dropbox on another machine. Reading =~/Dropbox= on this host
+is a same-host rehearsal: record it as such.
+
+1. Download =manifest.sha256= and the folder to test, such as
+   =Trading/market-data/files/databento=, into a new directory outside
+   =~/Dropbox=, laid out as =market-data/manifest.sha256= and
+   =market-data/files/databento/...=. dropbox.com limits the size and file count
+   of a folder download; fetch large trees in parts.
+2. Record the provenance: date, who downloaded it, from where (web or which
+   machine), the folder, and the time in Dropbox's =last-backup.txt=.
+3. Restore what the manifest lists, and rebuild offline, with =r= the directory
+   holding =market-data/= and =trader= built from a recorded Trader commit:
+   #+begin_src sh
+   r=~/restore-drill/$(date +%F)
+   trader=/path/to/trader          # go build -o "$trader" ./cmd/trader
+   market-data-restore --only databento/ "$r/market-data" "$r/data"
+
+   # Rebuild from the paid inputs alone.
+   mkdir -p "$r/inputs/databento" "$r/home"
+   cp -r "$r/data/databento/raw" "$r/data/databento/responses" "$r/inputs/databento/"
+   cat >"$r/rebuild.sh" <<'END'
+   set -eu
+   test -z "$(ip route)"    # fails if any network is reachable
+   for i in h1 d1; do
+     for c in ESH2024 ESM2024 ESU2024 ESZ2024 MESH2024 MESM2024 MESU2024 MESZ2024; do
+       echo "== $c $i"
+       env -i HOME="$1/home" PATH=/usr/bin:/bin "$2" data build --source databento \
+         --data-root "$1/inputs" --instrument "$c" --interval "$i"
+     done
+   done
+   END
+   podman unshare unshare -n sh "$r/rebuild.sh" "$r" "$trader" >"$r/build.log" 2>"$r/build.err"
+   grep -E '^==|^total|no daily bar' "$r/build.log"
+   #+end_src
+   The network namespace (=unshare -n=) is the isolation; =env -i= only keeps
+   credentials and configuration out of the environment.
+4. For raw archives, download their folder with its =SHA256SUMS= and run
+   =sha256sum -c SHA256SUMS= in it.
+5. Record on the tracking issue: the provenance, the restore's file count, the
+   Trader commit and the counts per contract.
+
+Expected for the eight 2024 contracts:
+
+| Contract | h1 bars | d1 bars | omitted d1 trade date |
+|----------+---------+---------+-----------------------|
+| ESH2024  |    1687 |      72 |                       |
+| ESM2024  |    1825 |      78 |                       |
+| ESU2024  |    1818 |      77 |                       |
+| ESZ2024  |    1821 |      77 | 2024-09-03            |
+| MESH2024 |    1687 |      72 |                       |
+| MESM2024 |    1825 |      78 |                       |
+| MESU2024 |    1818 |      77 |                       |
+| MESZ2024 |    1822 |      78 |                       |
+| total    |         |     609 |                       |
+
+No off-machine restore has been verified yet (rustyeddy/strategies#53).
+
+* Cutover from the Strategies scripts
+Until this is done the host runs the backup installed from Strategies. The script
+and unit names are the same, so installing replaces the old writer in place.
+Installing needs the owner's approval.
+
+Use =main= of both repositories (=~/src/trader=, =~/src/strategies=) with both
+pull requests merged, and one interactive shell. Until the last step, start none
+of these scripts or units by hand, and let no one else do so. Stop at the first
+error.
+
+1. Quiesce: stop every loaded timer, then wait for every job to end (a running
+   oneshot unit is =activating=, which =is-active= does not report). Go on only
+   if the last line says =quiesced=; any failure to stop or to read a state ends
+   the block without it:
+   #+name: quiesce
+   #+begin_src sh
+   (
+     set -eu
+     for t in market-data-backup market-data-pack-raw predictions-backup; do
+       load=$(systemctl --user show "$t.timer" -p LoadState --value)
+       case $load in
+         not-found) continue ;;   # not every unit exists yet
+         "") echo "cannot read $t.timer"; exit 1 ;;
+       esac
+       systemctl --user stop "$t.timer"
+       state=$(systemctl --user show "$t.timer" -p ActiveState --value)
+       case $state in inactive | failed) ;; *) echo "$t.timer is not stopped: $state"; exit 1 ;; esac
+     done
+     for s in market-data-backup market-data-backup-check market-data-pack-raw predictions-backup; do
+       while :; do
+         state=$(systemctl --user show "$s.service" -p ActiveState --value)
+         case $state in
+           inactive | failed) break ;;
+           activating | active | deactivating | reloading) sleep "${IDLE_POLL:-10}" ;;
+           *) echo "cannot read $s.service: $state"; exit 1 ;;
+         esac
+       done
+     done
+     # No run by hand either. pgrep exits 1 when nothing matches.
+     found=0
+     pgrep -af '/(market-data-backup|market-data-backup-check|market-data-pack-raw|predictions-backup)( |$)' || found=$?
+     [ "$found" -eq 1 ] || { echo "still running, or cannot tell: repeat this step later"; exit 1; }
+     echo quiesced
+   )
+   #+end_src
+2. Keep what is installed, for rollback. It refuses to overwrite an earlier copy:
+   #+name: cutover-save
+   #+begin_src sh
+   k=~/.local/state/market-data-backup/rollback
+   u=~/.config/systemd/user
+   mkdir -p "$(dirname "$k")" && mkdir "$k"
+   cp -p ~/.local/bin/market-data-backup ~/.local/bin/market-data-pack-raw "$k/"
+   cp -p "$u"/market-data-backup.service "$u"/market-data-backup.timer "$k/"
+   #+end_src
+3. Preview with the new script; it changes nothing. Any =changed:= or =missing:=
+   line must be explained first:
+   #+begin_src sh
+   cd ~/src/trader && TRADER_DATA_ROOT=/srv/data etc/backup/market-data-backup --dry-run
+   #+end_src
+4. Replace the market data writer:
+   #+name: cutover-swap
+   #+begin_src sh
+   u=~/.config/systemd/user
+   cd ~/src/trader
+   make install-backup
+   cp etc/systemd/market-data-backup.service etc/systemd/market-data-backup.timer \
+      etc/systemd/market-data-backup-check.service etc/systemd/market-data-pack-raw.service \
+      etc/systemd/market-data-pack-raw.timer "$u/"
+   #+end_src
+5. Still quiesced, install Strategies' predictions backup (its
+   =docs/market-data.org=, "The predictions backup"). The new
+   =market-data-backup= no longer copies predictions.
+6. Start the timers:
+   #+name: cutover-start
+   #+begin_src sh
+   systemctl --user daemon-reload
+   systemctl --user enable --now market-data-backup.timer market-data-pack-raw.timer
+   #+end_src
+   and Strategies' =predictions-backup.timer=.
+7. Run once and wait for *this run's* check. =systemctl start= returns when the
+   copy ends, before the check, which can wait 20 minutes on Dropbox. It stays
+   red until Dropbox has uploaded everything:
+   #+name: cutover-verify
+   #+begin_src sh
+   systemctl --user start market-data-backup.service
+   market-data-backup-check --wait
+   #+end_src
+
+** Rollback
+The data in the destination stays as it is; the old script reads none of the new
+files. The old script overwrites immutable files again. First quiesce (step 1
+above), then:
+
+#+name: rollback
+#+begin_src sh
+(
+set -eu
+k=~/.local/state/market-data-backup/rollback
+u=~/.config/systemd/user
+for t in market-data-pack-raw predictions-backup; do
+  load=$(systemctl --user show "$t.timer" -p LoadState --value)
+  [ "$load" = not-found ] || systemctl --user disable "$t.timer"
+done
+install -m 0755 "$k/market-data-backup" "$k/market-data-pack-raw" ~/.local/bin/
+cp "$k/market-data-backup.service" "$k/market-data-backup.timer" "$u/"
+rm -f "$u/market-data-backup-check.service" "$u/market-data-pack-raw.service" "$u/market-data-pack-raw.timer" \
+  "$u/predictions-backup.service" "$u/predictions-backup.timer"
+rm -f ~/.local/bin/market-data-backup-check ~/.local/bin/market-data-restore ~/.local/bin/predictions-backup
+rm -f ~/.local/state/market-data-backup/check-status.txt
+systemctl --user daemon-reload
+systemctl --user enable --now market-data-backup.timer
+systemctl --user start market-data-backup.service
+)
+#+end_src
+
+Removing the status file tells Strategies' morning report to go back to its own
+checks. The old script copies predictions again.
+
+* A new host
+Install =rsync=, =zstd=, =flock= (util-linux) and the Dropbox client, and set
+=~/.config/trader/root.env=. Restore *before* enabling any timer, including
+=trader-refresh.timer=.
+
+1. Download the whole backup, as in the restore test, into =<download>=.
+2. Restore into a staging directory *outside* the data root; no script writes
+   into the root (ADR-089). Everything stops on the first failure and overwrites
+   nothing:
+   #+begin_src sh
+   (
+     set -e
+     stage=/srv/data.restore            # same filesystem, not the data root
+     market-data-restore <download>/market-data "$stage"
+     cd <download>/market-data/raw
+     for source in oanda dukascopy; do
+       (cd "$source" && sha256sum -c --quiet --strict SHA256SUMS)   # before unpacking anything
+     done
+     for source in oanda dukascopy; do
+       while read -r _ archive; do
+         mkdir -p "$stage/$source/raw/${archive%%/*}"
+         tar -C "$stage/$source/raw/${archive%%/*}" --skip-old-files -xf "$source/$archive"
+       done <"$source/SHA256SUMS"
+     done
+   )
+   #+end_src
+   =market-data-restore= is in =etc/backup/= before it is installed. The open
+   year's raw downloads are not in the backup.
+   Then, by hand, and only when there is no data root yet or it is empty, put the
+   verified tree in place: =mv -T /srv/data.restore /srv/data= (=mv= refuses a
+   root that holds files). This is the operator's step, not the backup job's.
+3. =make install-backup=, copy the five units as in cutover step 4, then
+   =systemctl --user daemon-reload=, enable =market-data-backup.timer= and
+   =market-data-pack-raw.timer=, run cutover step 7, and
+   =loginctl enable-linger "$USER"=.

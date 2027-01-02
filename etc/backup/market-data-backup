@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# market-data-backup: one-way copy of the market data root to Dropbox. Nothing is
+# ever deleted from the backup. The bulky raw downloads (dukascopy/raw,
+# oanda/raw) are left out: market-data-pack-raw packs them. The contract, the
+# restore steps and the cutover are in docs/market-data-backup.org.
+#
+#   market-data-backup            # copy
+#   market-data-backup --dry-run  # show what would be copied; changes nothing
+#
+# Immutable files are copied once and never replaced: databento/raw and
+# databento/responses, every <source>/snapshots/ file, and every file of a
+# published version (<source>/versions/<instrument>/<interval>/<version>/).
+# If one later differs at the source, or is gone, the backup copy stays and the
+# run says so ("changed:" / "missing:") and exits 3 after finishing the rest.
+# Everything else (canonical files, current.json, enrolled.yml, ...) is updated.
+# A version directory without manifest.json is an unfinished build: skipped.
+#
+# After a copy, manifest.sha256 in the destination lists the SHA-256 of every
+# current source file (files/...). The digest recorded for an immutable file is
+# kept from then on, never recomputed. Before the manifest and the time of the
+# copy are published, every file it lists is verified in the destination: a copy
+# that does not match, or a changed or missing immutable file with no recorded
+# digest, fails the run and leaves both as they were.
+#
+# The source is MARKET_DATA_SRC, else TRADER_DATA_ROOT (the data root the refresh
+# uses, from ~/.config/trader/root.env), else /srv/data; MARKET_DATA_BACKUP
+# overrides the destination.
+# Exit: 0 ok; 1 error or the copy does not verify; 2 usage; 3 copied and
+# verified, but an immutable file changed or went missing at the source.
+set -euo pipefail
+
+src=${MARKET_DATA_SRC:-${TRADER_DATA_ROOT:-/srv/data}}
+dest=${MARKET_DATA_BACKUP:-$HOME/Dropbox/Trading/market-data}
+stage=${XDG_CACHE_HOME:-$HOME/.cache}/market-data-backup
+
+dry=() temp=(--temp-dir="$stage")
+case "${1:-}" in
+"") ;;
+--dry-run | -n) dry=(--dry-run --itemize-changes) temp=() ;;
+*) echo "usage: market-data-backup [--dry-run]" >&2; exit 2 ;;
+esac
+
+# outside <path>...: none may resolve into the data root, or hold it.
+outside() {
+	local p at root
+	root=$(realpath -m -- "$src")
+	for p; do
+		at=$(realpath -m -- "$p")
+		case $at/ in "$root"/*) echo "market-data-backup: $p is inside the data root $src" >&2; exit 1 ;; esac
+		case $root/ in "$at"/*) echo "market-data-backup: the data root $src is inside $p" >&2; exit 1 ;; esac
+	done
+}
+# The backup may only read the data root (ADR-089): nothing it writes may be in it.
+outside "$dest" "$dest/files" "$dest/manifest.sha256" "$dest/last-backup.txt" "$stage" "${TMPDIR:-/tmp}/market-data-backup"
+# A link below a place it writes to could lead back there, and it makes none.
+for p in "$dest/files" "$dest/manifest.sha256" "$dest/last-backup.txt" "$stage"; do
+	[[ -e $p || -L $p ]] || continue
+	links=$(find "$p" -type l -print -quit) || exit 1
+	[[ -z $links ]] || { echo "market-data-backup: $links is a symbolic link; refusing to write" >&2; exit 1; }
+done
+
+# Refuse rather than copy nothing or into a folder Dropbox is not syncing.
+[[ -d $src/oanda/canonical ]] || { echo "market-data-backup: $src/oanda/canonical not found" >&2; exit 1; }
+[[ -d $(dirname "$dest") ]] || { echo "market-data-backup: $(dirname "$dest") not found; is Dropbox running?" >&2; exit 1; }
+
+# A preview changes nothing, so it creates no directory in the backup and uses
+# no temp directory (rsync needs the latter to exist); a missing destination is
+# previewed as a full copy.
+((${#dry[@]})) || mkdir -p "$dest/files" "$stage"
+lists=$(mktemp -d)
+trap 'rm -rf "$lists"' EXIT
+
+# List into files first, so a failed listing stops the run (a process
+# substitution would hide its exit status). Paths are relative and sorted.
+immutable='^(databento/(raw|responses)/|[^/]+/snapshots/|[^/]+/versions/[^/]+/[^/]+/[^/]+/)'
+left_out='^((dukascopy|oanda)/raw/|logs/)|(^|/)\.[^/]*\.tmp-[^/]*$|\.lock$'
+# filter <grep arguments>: grep over NUL-terminated paths, where no match is fine.
+filter() { grep -z "$@" || (($? == 1)); }
+
+(cd "$src" && find . -type f -printf '%P\0') >"$lists/all"
+filter -vE "$left_out" <"$lists/all" | LC_ALL=C sort -z >"$lists/source"
+
+# Drop the files of unfinished versions, which Trader removes on its next build.
+filter -E '^[^/]+/versions/([^/]+/){3}manifest\.json$' <"$lists/source" |
+	sed -z 's|manifest\.json$||' >"$lists/complete"
+awk 'BEGIN { RS = ORS = "\0" }
+	FILENAME == ARGV[1] { complete[$0]; next }
+	{
+		n = split($0, p, "/")
+		if (n > 5 && p[2] == "versions" && !((p[1] "/" p[2] "/" p[3] "/" p[4] "/" p[5] "/") in complete)) next
+		print
+	}' "$lists/complete" "$lists/source" >"$lists/kept"
+mv "$lists/kept" "$lists/source"
+
+filter -E "$immutable" <"$lists/source" >"$lists/fixed"
+filter -vE "$immutable" <"$lists/source" >"$lists/mutable"
+: >"$lists/backup"
+if [[ -d $dest/files ]]; then
+	(cd "$dest/files" && find . -type f -printf '%P\0') >"$lists/all"
+	filter -E "$immutable" <"$lists/all" | LC_ALL=C sort -z >"$lists/backup"
+fi
+LC_ALL=C comm -z -23 "$lists/fixed" "$lists/backup" >"$lists/new"
+LC_ALL=C comm -z -12 "$lists/fixed" "$lists/backup" >"$lists/both"
+LC_ALL=C comm -z -13 "$lists/fixed" "$lists/backup" >"$lists/missing"
+
+# By content, so a change that keeps the size and time is seen too.
+: >"$lists/changed"
+if [[ -s $lists/both ]]; then
+	rsync -a --dry-run --checksum --from0 --files-from="$lists/both" --out-format='%i %n' "$src/" "$dest/files/" >"$lists/differ"
+	sed -n 's/^>f[^ ]* //p' "$lists/differ" | tr '\n' '\0' >"$lists/changed"
+fi
+
+# New immutable files go first, so a current.json never names a version that is
+# not there yet. --temp-dir keeps partly written files out of Dropbox's sight;
+# it is on the same filesystem, so each finished file arrives with a rename.
+if ((${#dry[@]})); then
+	tr '\0' '\n' <"$lists/new" | sed 's/^/>f+++++++++ /'
+elif [[ -s $lists/new ]]; then
+	rsync -a --ignore-existing "${temp[@]}" --from0 --files-from="$lists/new" "$src/" "$dest/files/"
+fi
+rsync -a "${dry[@]}" "${temp[@]}" \
+	--exclude='/dukascopy/raw/' --exclude='/oanda/raw/' --exclude='/logs/' \
+	--exclude='/databento/raw/' --exclude='/databento/responses/' --exclude='/*/snapshots/' \
+	--exclude='/*/versions/*/*/*/' --exclude='.*.tmp-*' \
+	"$src/" "$dest/files/"
+
+differences=0
+while IFS= read -r -d '' f; do
+	echo "changed: $f (differs from the backup; backup copy kept)" >&2
+	differences=$((differences + 1))
+done <"$lists/changed"
+while IFS= read -r -d '' f; do
+	echo "missing: $f (gone from the source; backup copy kept)" >&2
+	differences=$((differences + 1))
+done <"$lists/missing"
+
+if ((${#dry[@]} == 0)); then
+	# sums <directory> <list> <prefix>: manifest lines for the listed files.
+	sums() {
+		[[ -s $2 ]] || return 0
+		(cd "$1" && xargs -0 sha256sum -- <"$2") | sed "s|  |  $3|"
+	}
+	# The digests already recorded, which must all be readable.
+	: >"$lists/old"
+	if [[ -e $dest/manifest.sha256 ]]; then
+		! grep -qvE '^[0-9a-f]{64}  files/.' "$dest/manifest.sha256" ||
+			{ echo "market-data-backup: $dest/manifest.sha256 has a malformed line; nothing published" >&2; exit 1; }
+		cp "$dest/manifest.sha256" "$lists/old"
+	fi
+	# Keep the recorded digest of every immutable file; hash the rest from the
+	# source. A changed or missing one without a digest cannot be certified.
+	: >"$lists/kept-lines"
+	: >"$lists/todo"
+	cat "$lists/fixed" "$lists/missing" | LC_ALL=C sort -zu >"$lists/all-fixed"
+	awk -v kept="$lists/kept-lines" -v todo="$lists/todo" '
+		FILENAME == ARGV[1] { line[substr($0, 73)] = $0; next }
+		$0 in line { print line[$0] >> kept; next }
+		{ printf "%s%c", $0, 0 >> todo }' "$lists/old" RS='\0' "$lists/all-fixed"
+	cat "$lists/changed" "$lists/missing" | LC_ALL=C sort -z >"$lists/flagged"
+	LC_ALL=C sort -z "$lists/todo" >"$lists/new-fixed"
+	LC_ALL=C comm -z -12 "$lists/new-fixed" "$lists/flagged" >"$lists/uncertified"
+	if [[ -s $lists/uncertified ]]; then
+		tr '\0' '\n' <"$lists/uncertified" |
+			sed 's/^/uncertified: /; s/$/ (differs or is gone, and no digest was recorded)/' >&2
+		echo "market-data-backup: nothing published" >&2
+		exit 1
+	fi
+	cat "$lists/mutable" "$lists/new-fixed" | LC_ALL=C sort -z >"$lists/from-source"
+	{
+		sums "$src" "$lists/from-source" files/
+		cat "$lists/kept-lines"
+	} | LC_ALL=C sort -k2 >"$stage/manifest.sha256"
+	# The destination itself, so damage that keeps size and time is seen.
+	if ! (cd "$dest" && sha256sum -c --quiet "$stage/manifest.sha256") >&2; then
+		echo "market-data-backup: the copy does not match; nothing published" >&2
+		exit 1
+	fi
+	mv "$stage/manifest.sha256" "$dest/manifest.sha256"
+	date -u +"%Y-%m-%dT%H:%M:%SZ market-data-backup from $src: $differences changed or missing immutable files" >"$dest/last-backup.txt"
+fi
+((differences == 0)) || exit 3
