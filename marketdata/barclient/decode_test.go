@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -385,6 +386,8 @@ func TestDecode_RefusesContractAndAdjustedPricesThatDoNotFit(t *testing.T) {
 		"no adjusted":      envelope(good, "ESM2024", nil),
 		"unknown contract": envelope(good, "ESU2024", want),
 		"no continuity":    envelope(nil, "ESM2024", want),
+		"offset with none": envelope(map[string]any{"root": "ES", "switch": "s", "adjustment": "none", "fingerprint": "f",
+			"contracts": []any{map[string]any{"symbol": "ESM2024", "cumulative_offset": "60"}}}, "ESM2024", want),
 		"empty continuity": envelope(map[string]any{"root": "ES"}, "ESM2024", want),
 		"unreadable":       envelope("x", "ESM2024", want),
 		"another root":     envelope(map[string]any{"root": "MES", "switch": "s", "adjustment": "none", "fingerprint": "f"}, "ESM2024", want),
@@ -406,14 +409,16 @@ func TestClient_RefusesAContinuousResponseThatDoesNotFollowTheRequest(t *testing
 		ok   bool
 	}{
 		"followed":         {body(said), barclient.Request{Adjustment: marketdata.AdjustNone}, true},
+		"spelled loosely":  {body(said), barclient.Request{Adjustment: " NONE ", Switch: "Expiry-Week-Monday-v1"}, true},
 		"defaults named":   {body(said), barclient.Request{}, true},
 		"no continuity":    {body(""), barclient.Request{}, false},
 		"other adjustment": {body(said), barclient.Request{Adjustment: marketdata.AdjustForwardAdditiveV1}, false},
 		"other switch":     {body(said), barclient.Request{Switch: "volume-crossover-v1"}, false},
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			assert.Equal(t, string(c.req.Adjustment), r.URL.Query().Get("adjustment"))
-			assert.Equal(t, string(c.req.Switch), r.URL.Query().Get("switch"))
+			for name, asked := range map[string]string{"adjustment": string(c.req.Adjustment), "switch": string(c.req.Switch)} {
+				assert.Equal(t, strings.ToLower(strings.TrimSpace(asked)), r.URL.Query().Get(name))
+			}
 			_, _ = io.WriteString(w, c.body)
 		}))
 		c.req.Instrument, c.req.Interval, c.req.From, c.req.To = "ES", "h1", from, from.Add(24*time.Hour)
@@ -424,5 +429,15 @@ func TestClient_RefusesAContinuousResponseThatDoesNotFollowTheRequest(t *testing
 		} else {
 			assert.ErrorIs(t, err, barclient.ErrMismatch, name)
 		}
+	}
+}
+
+func TestDecode_RefusesAContinuousRootWithoutItsContinuity(t *testing.T) {
+	body := []byte(`{"source":"databento","instrument":"ES","interval":"h1","from":"2024-03-11T00:00:00Z","to":"2024-03-12T00:00:00Z",` +
+		`"coverage":{"from":"2024-03-11T00:00:00Z","complete":true},"bars":[{"time":"2024-03-11T00:00:00Z","available_at":"2024-03-11T01:00:00Z",` +
+		`"volume":1,"trade":{"open":"5160","high":"5160","low":"5160","close":"5160"}}]}`)
+	for name, decode := range map[string]func([]byte) (barclient.Result, error){"Decode": barclient.Decode, "DecodeUnverified": barclient.DecodeUnverified} {
+		_, err := decode(body)
+		assert.ErrorIs(t, err, barclient.ErrMismatch, name)
 	}
 }
