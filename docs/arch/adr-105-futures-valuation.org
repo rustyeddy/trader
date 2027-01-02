@@ -38,13 +38,43 @@ Terms already in Trader (=marketdata.FuturesRootOf=): USD, tick 0.25, multiplier
 
 ** Settlement observations
 
-Read on 2027-01-02, read-only, by [[file:adr-105-settlement-check.py][adr-105-settlement-check.py]]
-(=python3 -I adr-105-settlement-check.py /srv/data/databento=). It pins the SHA-256
-of the four ES =statistics= evidence files and the four =d1= versions below, checks
-each version's files against its manifest, and states the matching, difference and
-median rules. The evidence is held locally, not in the repository, and its
-provenance gap (=docs/futures-inventory.org=, PR #928) applies. It holds no MES
-rows.
+Computed on 2027-01-02 by [[file:adr-105-settlement-check.py][adr-105-settlement-check.py]]. The script reads only a staged
+directory *outside the data root*; it opens no file of the root. Its two inputs:
+
+- *Bars:* the =d1= bars of each contract, read through Trader's supported interface,
+  the read-only =GET /v1/marketdata/bars= of =trader serve= (without
+  =--manage-data=), and saved as JSON.
+- *Settlement evidence:* copies of the four ES =d1-statistics= files, taken from the
+  existing same-host backup (=~/databento-backup=, =docs/futures-inventory.org= in PR
+  #928). Trader has no read interface for evidence, which is not a series. That
+  backup is on the same machine: it is *not* off-machine protection or proof.
+
+From the repository root (the windows start a month before each contract's first
+bar or earlier, so the coverage the server reports as incomplete is expected):
+
+#+begin_src sh
+stage=$(mktemp -d)
+for c in ESH2024 ESM2024 ESU2024 ESZ2024; do
+  cp ~/databento-backup/databento/raw/$c/2024/*/$c-*-d1-statistics.csv "$stage/$c-statistics.csv"
+done
+go build -o "$stage/trader" ./cmd/trader
+port=18123   # any free loopback port
+"$stage/trader" serve --data-root /srv/data --listen 127.0.0.1:$port --strategy-listen "" &
+server=$!
+for w in ESH2024:2023-11-01 ESM2024:2024-02-01 ESU2024:2024-05-01 ESZ2024:2024-08-01; do
+  c=${w%:*}
+  curl -sS --fail --retry 10 --retry-connrefused --retry-delay 1 -o "$stage/$c-d1.json" \
+    "http://127.0.0.1:$port/v1/marketdata/bars?source=databento&instrument=$c&interval=d1&from=${w#*:}&to=2025-01-01&limit=10000"
+done
+kill $server
+python3 -I docs/arch/adr-105-settlement-check.py "$stage"
+rm -r "$stage"
+#+end_src
+
+The script pins the SHA-256 of each evidence file, and the version and a digest of
+the exported bars of each series, and stops if any differs. It states the matching,
+difference and median rules. The provenance gap of the evidence (same inventory)
+applies. The evidence holds no MES rows.
 
 | Contract | Evidence SHA-256 (first 12) | =d1= version                              |
 |----------+-----------------------------+------------------------------------------|
