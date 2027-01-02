@@ -29,7 +29,51 @@ func rawFuture(key, root string, year int, month time.Month) rawMarket {
 		r.multiplier = rt(5_000_000)
 	}
 	r.rules.marginRate = rt(100_000)
+	r.rules.unbounded = false // a future may not bypass the price bound
 	return r
+}
+
+func TestNewCatalog_RefusesAFutureThatBypassesThePriceBound(t *testing.T) {
+	r := rawFuture("ESH2024", "ES", 2024, time.March)
+	r.rules.unbounded = true
+
+	c, err := newCatalog(r.config(t))
+
+	require.ErrorIs(t, err, errCatalog)
+	assert.Nil(t, c)
+}
+
+func TestMarket_PerContract_AppliesTheMultiplier(t *testing.T) {
+	futures := futuresMarkets(t)
+	for _, tc := range []struct {
+		m    *market
+		want string
+	}{
+		{futures.byKey["ESH2024"], "550"},
+		{futures.byKey["MESH2024"], "55"},
+		{testMarkets().byKey["EURUSD"], "11"},
+	} {
+		got, err := tc.m.perContract(num.MustParsePrice("11"))
+
+		require.NoError(t, err)
+		assert.Equal(t, num.MustParsePrice(tc.want), got, tc.m.key)
+	}
+}
+
+func TestMarket_RiskToStop_AppliesTheMultiplier(t *testing.T) {
+	futures := futuresMarkets(t)
+	entry, stop := num.MustParsePrice("5000"), num.MustParsePrice("4990")
+
+	es, err := futures.byKey["ESH2024"].riskToStop(long, qty(1), entry, stop)
+	require.NoError(t, err)
+	mes, err := futures.byKey["MESH2024"].riskToStop(long, qty(1), entry, stop)
+	require.NoError(t, err)
+	past, err := futures.byKey["ESH2024"].riskToStop(short, qty(1), entry, stop)
+	require.NoError(t, err)
+
+	assert.Equal(t, usd(500), es)
+	assert.Equal(t, usd(50), mes)
+	assert.Equal(t, usd(0), past, "a short entered beyond its stop")
 }
 
 func TestNewCatalog_ValuesADatedESOrMESContract(t *testing.T) {

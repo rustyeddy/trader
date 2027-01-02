@@ -902,6 +902,247 @@ func TestAccount_OrdersForAFutureAreRefused(t *testing.T) {
 	assert.Empty(t, br.orders["ESH2024"])
 }
 
+// bufferedFutures is ESH2024 and MESH2024 with a 1.00-point entry buffer: the
+// example of ADR-105, not an approved value.
+func bufferedFutures(t *testing.T) *catalog {
+	t.Helper()
+	es := rawFuture("ESH2024", "ES", 2024, time.March)
+	mes := rawFuture("MESH2024", "MES", 2024, time.March)
+	buffer := num.MustParsePrice("1")
+	es.rules.entryBuffer, mes.rules.entryBuffer = &buffer, &buffer
+	c, err := newCatalog(es.config(t), mes.config(t))
+	require.NoError(t, err)
+	return c
+}
+
+// futuresOpen is a market open of key at 5000.
+func futuresOpen(key string, d direction, stop string) *order {
+	return &order{Time: testStart, accountID: "a", instrument: key, direction: d, action: open,
+		orderType: marketOrder, price: num.MustParsePrice("5000"), stopLoss: num.MustParsePrice(stop)}
+}
+
+// sizeFuture sizes o with sizeOpen itself: act.size refuses a future.
+func sizeFuture(act *account, o *order, reserved reservation) error {
+	return act.sizeOpen(o, act.market(o.instrument), reserved)
+}
+
+// ADR-105's sizing and admission table.
+func TestAccount_SizeOpen_FuturesApplyTheMultiplier(t *testing.T) {
+	captureLogs(t)
+	for _, tc := range []struct {
+		equity                   int64
+		key                      string
+		contracts                int64 // 0: rejected
+		planned, atBound, margin int64
+	}{
+		{100000, "ESH2024", 1, 500, 550, 25000},
+		{100000, "MESH2024", 18, 900, 990, 45000},
+		{10000, "ESH2024", 0, 0, 0, 0},
+		{10000, "MESH2024", 1, 50, 55, 2500},
+	} {
+		for d, stop := range map[direction]string{long: "4990", short: "5010"} {
+			t.Run(fmt.Sprintf("%d/%s/%s", tc.equity, tc.key, d), func(t *testing.T) {
+				act := newAccount("a", usd(tc.equity), bufferedFutures(t))
+				o := futuresOpen(tc.key, d, stop)
+
+				err := sizeFuture(act, o, noOthers())
+
+				if tc.contracts == 0 {
+					require.ErrorIs(t, err, errOrderTooSmall)
+					assert.True(t, isRejection(err))
+					assert.Equal(t, stateRejected, o.state)
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, qty(tc.contracts), o.units)
+				assert.Equal(t, usd(tc.planned), o.risk.planned)
+				assert.Equal(t, usd(tc.atBound), o.risk.atBound)
+				assert.Equal(t, usd(tc.margin), must1(act.markets.marginFor(tc.key, o.units, o.price, usdCurrency)))
+			})
+		}
+	}
+}
+
+func TestAccount_TargetUnits_FuturesApplyTheMultiplier(t *testing.T) {
+	act := newAccount("a", usd(100000), bufferedFutures(t))
+	o := futuresOpen("ESH2024", long, "4990")
+	target := func() num.Quantity {
+		q, err := act.targetUnits(o, act.market(o.instrument), usd(100000),
+			num.MustParsePrice("1"), num.MustParsePrice("5001"), true)
+		require.NoError(t, err)
+		return q
+	}
+
+	assert.Equal(t, num.MustParseQuantity("1.81818182"), target(), "1000 / (11 x 50)")
+
+	fraction := num.MustParseRate("3")
+	act.equityFraction = &fraction
+	assert.Equal(t, num.MustParseQuantity("1.19976005"), target(), "300000 / (5001 x 50)")
+}
+
+func TestAccount_SizeOpen_EachFuturesLimitAppliesTheMultiplier(t *testing.T) {
+	captureLogs(t)
+	risk := noOthers()
+	risk.risk = usd(2500)
+	for _, tc := range []struct {
+		name      string
+		key, stop string
+		setup     func(*account)
+		reserved  reservation
+		contracts int64
+		wantErr   error
+		binding   string
+	}{
+		{"order leverage, ES", "ESH2024", "4999", nil, noOthers(), 1, nil, "order_leverage"},
+		{"order leverage, MES", "MESH2024", "4999", nil, noOthers(), 19, nil, "order_leverage"},
+		{"gross leverage", "ESH2024", "4990", nil, pendingNotional(usd(800000)), 0, errLeverageCap, "gross_leverage"},
+		{"order notional", "ESH2024", "4990", func(a *account) { a.maxOrderNotional = usd(100000) },
+			noOthers(), 0, errOrderTooSmall, "notional"},
+		{"margin", "ESH2024", "4990", nil, reserving(usd(80000)), 0, errInsufficientMargin, "margin"},
+		{"aggregate risk, ES", "ESH2024", "4990", nil, risk, 0, errRiskLimit, "aggregate_risk"},
+		{"aggregate risk, MES", "MESH2024", "4990", nil, risk, 9, nil, "aggregate_risk"},
+		{"equity fraction, ES", "ESH2024", "4990", equityFractionOfThree, noOthers(), 1, nil, "equity_fraction"},
+		{"equity fraction, MES", "MESH2024", "4990", equityFractionOfThree, noOthers(), 11, nil, "equity_fraction"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			act := newAccount("a", usd(100000), bufferedFutures(t))
+			if tc.setup != nil {
+				tc.setup(act)
+			}
+			o := futuresOpen(tc.key, long, tc.stop)
+
+			err := sizeFuture(act, o, tc.reserved)
+
+			assert.Equal(t, tc.binding, o.risk.bindingLimit)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				assert.True(t, o.units.IsZero())
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, qty(tc.contracts), o.units)
+		})
+	}
+}
+
+func equityFractionOfThree(a *account) {
+	fraction := num.MustParseRate("3")
+	a.equityFraction, a.riskUncapped = &fraction, true
+}
+
+func TestAccount_SizeOpen_AFutureWithNoBuffer(t *testing.T) {
+	captureLogs(t)
+	for _, typ := range []orderType{marketOrder, stopOrder} {
+		o := futuresOpen("ESH2024", long, "4990")
+		o.orderType = typ
+
+		err := sizeFuture(newAccount("a", usd(100000), futuresMarkets(t)), o, noOthers())
+
+		require.ErrorIs(t, err, errNoEntryBuffer, typ.String())
+		assert.True(t, isRejection(err))
+		assert.True(t, o.units.IsZero())
+	}
+
+	o := futuresOpen("ESH2024", long, "4990")
+	o.orderType = limitOrder
+
+	require.NoError(t, sizeFuture(newAccount("a", usd(100000), futuresMarkets(t)), o, noOthers()))
+
+	assert.Equal(t, qty(2), o.units)
+	assert.Equal(t, o.price, o.priceBound)
+}
+
+// sizedES is an account on $100,000 and its order for one ES at 5000.
+func sizedES(t *testing.T, d direction, stop string) (*account, *order) {
+	t.Helper()
+	act := newAccount("a", usd(100000), bufferedFutures(t))
+	o := futuresOpen("ESH2024", d, stop)
+	require.NoError(t, sizeFuture(act, o, noOthers()))
+	require.Equal(t, qty(1), o.units)
+	return act, o
+}
+
+// The fill rechecks are tested below applyFill's guard, which refuses a future.
+func TestAccount_CheckOpenFill_FuturesApplyTheMultiplier(t *testing.T) {
+	captureLogs(t)
+	atRisk := func(n int64) reservation {
+		r := noOthers()
+		r.risk = usd(n)
+		return r
+	}
+	for _, tc := range []struct {
+		name    string
+		setup   func(*account)
+		others  reservation
+		wantErr error
+	}{
+		{"at the bound", nil, noOthers(), nil},
+		{"margin", func(a *account) { a.balance = usd(25000); aboutAnotherLimit(a) }, noOthers(), errInsufficientMargin},
+		{"order notional", func(a *account) { a.maxOrderNotional = usd(250000) }, noOthers(), errOrderTooLarge},
+		{"exactly at the gross cap", nil, pendingNotional(usd(749950)), nil},
+		{"over the gross cap", nil, pendingNotional(usd(749951)), errLeverageCap},
+		{"exactly at the aggregate limit", nil, atRisk(2450), nil},
+		{"over the aggregate limit", nil, atRisk(2451), errRiskLimit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			act, o := sizedES(t, long, "4990")
+			if tc.setup != nil {
+				tc.setup(act)
+			}
+
+			atFill, rate, err := act.checkOpenFill(o, act.market(o.instrument), num.MustParsePrice("5001"), tc.others)
+
+			assert.Empty(t, act.positions)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				assert.True(t, isRejection(err))
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, usd(550), atFill)
+			assert.True(t, rate.IsZero(), "no conversion")
+		})
+	}
+
+	t.Run("a short at the bound", func(t *testing.T) {
+		act, o := sizedES(t, short, "5010")
+
+		atFill, _, err := act.checkOpenFill(o, act.market(o.instrument), num.MustParsePrice("4999"), noOthers())
+
+		require.NoError(t, err)
+		assert.Equal(t, usd(550), atFill)
+	})
+
+	t.Run("past the bound", func(t *testing.T) {
+		act, o := sizedES(t, long, "4990")
+
+		err := act.applyFill(o, num.MustParsePrice("5001.25"), testStart, noOthers())
+
+		require.ErrorIs(t, err, errPriceBound)
+		assert.Empty(t, act.positions)
+	})
+}
+
+func TestAccount_ApplyFill_AFutureExcessLossAppliesTheMultiplier(t *testing.T) {
+	for _, tc := range []struct {
+		exit   string
+		excess money // unset for none
+	}{
+		{"4990", money{}},
+		{"4988", usd(100)},
+	} {
+		t.Run(tc.exit, func(t *testing.T) {
+			act := newAccount("a", usd(100000), futuresMarkets(t))
+			hold(act, "ESH2024", long, qty(1), "5000").plannedRisk = usd(500)
+			o := &order{instrument: "ESH2024", action: close, fillPrice: num.MustParsePrice(tc.exit)}
+
+			require.NoError(t, fillOn(act, o))
+
+			assert.Equal(t, tc.excess, o.risk.excess)
+		})
+	}
+}
+
 func TestAccount_Mark_ValuesThePositionAtTheBarClose(t *testing.T) {
 	act := newAccount("a", usd(1000), testMarkets())
 	pos := &position{instrument: "EURUSD", direction: long, units: qty(1), entryPrice: px(110000), markPrice: px(110000)}

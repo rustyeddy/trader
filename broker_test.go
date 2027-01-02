@@ -90,6 +90,96 @@ func TestBroker_ACloseoutRetiresTheStopClose(t *testing.T) {
 	assert.Empty(t, br.orders["EURUSD"])
 }
 
+// A pending future reserves its margin, notional and risk with the multiplier.
+// It is queued directly: submit refuses a future.
+func TestBroker_Reserved_APendingFuturesOpen(t *testing.T) {
+	captureLogs(t)
+	br := newBroker("t", bufferedFutures(t))
+	act := br.addAccount("a", usd(100000))
+	o := futuresOpen("ESH2024", long, "4990")
+	require.NoError(t, sizeFuture(act, o, noOthers()))
+	br.enqueue(o)
+
+	r, err := br.reserved(act, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, usd(25000), r.margin)
+	assert.Equal(t, usd(250000), r.notional)
+	assert.Equal(t, usd(550), r.risk)
+}
+
+func TestBroker_Reserved_AHeldFuturesPosition(t *testing.T) {
+	for key, want := range map[string]int64{"ESH2024": 500, "MESH2024": 50} {
+		t.Run(key, func(t *testing.T) {
+			br := newBroker("t", futuresMarkets(t))
+			act := br.addAccount("a", usd(100000))
+			hold(act, key, long, qty(1), "5000")
+			br.enqueue(&order{Time: testStart, accountID: "a", instrument: key, direction: long, action: close,
+				orderType: stopOrder, reason: reasonStopLoss, price: num.MustParsePrice("4990")})
+
+			r, err := br.reserved(act, nil)
+
+			require.NoError(t, err)
+			assert.Equal(t, usd(want), r.heldRisk)
+		})
+	}
+}
+
+// One MES at 5000 needs 10% of 5 x price: half a dollar of margin a point.
+func TestBroker_OnBar_FuturesMarginThresholds(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		balance        int64
+		close          string
+		warned, closed bool
+	}{
+		{"exactly 100% is healthy", 7000, "4000", false, false},
+		{"under 100% warns", 7000, "3999.75", true, false},
+		{"exactly 50% only warns", 6000, "4000", true, false},
+		{"under 50% liquidates", 6000, "3999.75", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureLogs(t)
+			br := newBroker("t", futuresMarkets(t))
+			act := br.addAccount("a", usd(tc.balance))
+			hold(act, "MESH2024", long, qty(1), "5000")
+
+			require.NoError(t, br.onBar(context.Background(), closingAt("MESH2024", tc.close)))
+
+			assert.Equal(t, tc.warned, strings.Contains(logs.String(), "margin warning"))
+			if !tc.closed {
+				assert.Contains(t, act.positions, "MESH2024")
+				assert.Empty(t, act.trades)
+				return
+			}
+			assert.Empty(t, act.positions)
+			require.Len(t, act.trades, 1)
+			assert.Equal(t, num.MustParsePrice(tc.close), act.trades[0].exitPrice)
+			assert.Equal(t, dollars("998.75"), act.balance)
+		})
+	}
+}
+
+// ADR-105's closeout example: 18 MES long at 5000 on $100,000.
+func TestBroker_OnBar_FuturesCloseoutExample(t *testing.T) {
+	captureLogs(t)
+	br := newBroker("t", futuresMarkets(t))
+	act := br.addAccount("a", usd(100000))
+	hold(act, "MESH2024", long, qty(18), "5000")
+
+	require.NoError(t, br.onBar(context.Background(), closingAt("MESH2024", "4093.75")))
+	require.Contains(t, act.positions, "MESH2024", "held")
+
+	next := closingAt("MESH2024", "4093.50")
+	next.Time = testStart.AddDate(0, 0, 2)
+	require.NoError(t, br.onBar(context.Background(), daily(next)))
+
+	assert.Empty(t, act.positions)
+	require.Len(t, act.trades, 1)
+	assert.Equal(t, num.MustParsePrice("4093.50"), act.trades[0].exitPrice)
+	assert.Equal(t, usd(18415), act.balance)
+}
+
 func TestBroker_AddAccount(t *testing.T) {
 	b := newBroker("b", testMarkets())
 	act := b.addAccount("a1", usd(500))
