@@ -174,3 +174,16 @@ func TestReadBars_ContinuousFilesThatCannotBeReadAreIncompleteNotNoData(t *testi
 	_, err = ReadBars(context.Background(), nil, req)
 	assert.ErrorIs(t, err, ErrBarsIncomplete)
 }
+
+func TestReadBars_AContinuousReplayBeforeAnyBarIsDueIsEmptyNotNoData(t *testing.T) {
+	storetest.Root(t)
+	publishContinuous(t, "ESH2024", "ESM2024")
+	req := contRequest()
+	req.AsOf, req.Strict = contFrom, true
+
+	page, err := ReadBars(context.Background(), nil, req)
+
+	require.NoError(t, err)
+	assert.Empty(t, page.Bars)
+	assert.True(t, page.Coverage.Complete)
+}

@@ -160,8 +160,9 @@ type Continuity struct {
 	Root       string          `json:"root"`
 	Switch     SwitchRule      `json:"switch"`
 	Adjustment PriceAdjustment `json:"adjustment"`
-	// FirstContract has a cumulative offset of zero; empty with AdjustNone. A
-	// read anchored elsewhere has other levels.
+	// FirstContract has a cumulative offset of zero; empty with AdjustNone. It is
+	// fixed by the rules, not by what is held: the March 2024 contract, the first
+	// whose rolls were checked against data (ADR-104).
 	FirstContract string               `json:"first_contract,omitempty"`
 	Contracts     []ContinuousContract `json:"contracts"`
 	Rolls         []Roll               `json:"rolls"`

@@ -31,8 +31,12 @@ func expectedHours(t *testing.T, symbol string, from, to time.Time) []time.Time 
 	t.Helper()
 	c, err := marketdata.ParseFuturesContract(symbol)
 	require.NoError(t, err)
-	out, err := dueOpens(cmeContract(c), canonical.H1, from, to, rollAsOf)
+	due, err := dueBars(cmeContract(c), canonical.H1, from, to, rollAsOf)
 	require.NoError(t, err)
+	var out []time.Time
+	for _, d := range due {
+		out = append(out, d.open)
+	}
 	return out
 }
 
@@ -265,7 +269,7 @@ func TestLoadContinuous_AContractNotHeldIsMissingAndTheOldOneIsNotKeptOn(t *test
 	assert.False(t, got.Complete)
 }
 
-func TestLoadContinuous_LevelsCountFromTheFirstContractHeld(t *testing.T) {
+func TestLoadContinuous_LevelsCountFromTheFirstContractOfTheSeries(t *testing.T) {
 	storetest.Root(t)
 	// The second roll is the other way round: ESU2024 trades below ESM2024.
 	juneFrom := time.Date(2024, 6, 12, 22, 0, 0, 0, time.UTC)
@@ -423,4 +427,85 @@ func TestLoadContinuous_DailyBarsAndOffsetsSeeOneHourlyVersion(t *testing.T) {
 	assert.True(t, got.Complete, got.Months)
 	assert.Equal(t, "60", got.Continuity.Rolls[0].Offset.Difference.String())
 	assert.Equal(t, before.Version, got.Continuity.Contracts[1].HourlyVersion)
+}
+
+// An older holding must neither move the levels nor apply a roll that was never
+// checked against data.
+func TestLoadContinuous_AnEarlierContractHeldChangesNothing(t *testing.T) {
+	storetest.Root(t)
+	publishRoll(t)
+	decFrom := time.Date(2023, 12, 6, 23, 0, 0, 0, time.UTC)
+	decSwitch := time.Date(2023, 12, 10, 23, 0, 0, 0, time.UTC)
+	decTo := time.Date(2023, 12, 12, 22, 0, 0, 0, time.UTC)
+	early := func(r *ContinuousRequest) { r.From, r.To = decFrom, decTo }
+	march := readRoll(t, nil)
+	_, errBefore := tryRoll(early)
+	require.NoError(t, errBefore)
+
+	publishRollHours(t, "ESZ2023", 5040, expectedHours(t, "ESZ2023", decFrom, decTo))
+
+	assert.Equal(t, march, readRoll(t, nil))
+	for _, adjustment := range []marketdata.PriceAdjustment{marketdata.AdjustForwardAdditiveV1, marketdata.AdjustNone} {
+		got := readRoll(t, func(r *ContinuousRequest) { early(r); r.Adjustment = adjustment })
+		assert.Empty(t, got.Bars, "ESH2024 is not held here, and ESZ2023 is not read")
+		assert.Empty(t, got.Continuity.Rolls, "no roll before the first contract")
+		for _, c := range got.Continuity.Contracts {
+			assert.NotEqual(t, "ESZ2023", c.Symbol)
+		}
+		assert.False(t, got.Complete)
+		assert.Equal(t, 1, got.Qualification.UnknownMonths, "the time before the series is not judged")
+		for _, g := range got.Gaps {
+			assert.False(t, g.Start.Before(decSwitch))
+		}
+	}
+}
+
+func TestLoadContinuous_AContractNotYetDueChangesNoEarlierReplay(t *testing.T) {
+	storetest.Root(t)
+	publishRollHours(t, "ESH2024", 5100, expectedHours(t, "ESH2024", rollFrom, rollTo))
+	asOf := rollLast.Add(-time.Hour) // Friday, before the offset is available
+	replay := func(r *ContinuousRequest) { r.AsOf = asOf }
+	before := readRoll(t, replay)
+	require.True(t, before.Complete)
+
+	// A Saturday row in March makes the month of the next contract bad.
+	publishRollHours(t, "ESM2024", 5160, append(expectedHours(t, "ESM2024", rollFrom, rollTo), time.Date(2024, 3, 16, 12, 0, 0, 0, time.UTC)))
+
+	got := readRoll(t, replay)
+	assert.Equal(t, before, got)
+	require.Len(t, got.Continuity.Contracts, 1)
+	assert.Equal(t, "ESH2024", got.Continuity.Contracts[0].Symbol)
+	assert.False(t, readRoll(t, nil).Complete, "once it is in use the whole month counts")
+
+	known := readRoll(t, func(r *ContinuousRequest) { r.AsOf = rollLast.Add(time.Hour) })
+	require.Len(t, known.Continuity.Contracts, 2, "an available offset names both its inputs")
+	assert.Empty(t, known.Continuity.Contracts[1].Version, "and reads no bar of the next contract")
+
+	first := readRoll(t, func(r *ContinuousRequest) { r.AsOf = rollFrom })
+	assert.Empty(t, first.Bars)
+	assert.True(t, first.NotYetDue)
+	assert.True(t, first.Complete)
+}
+
+func TestLoadContinuous_ATrailingGapEndsWhereWhatIsDueEnds(t *testing.T) {
+	storetest.Root(t)
+	missing := time.Date(2024, 3, 7, 0, 0, 0, 0, time.UTC)
+	publishRollHours(t, "ESH2024", 5100, without(expectedHours(t, "ESH2024", rollFrom, rollTo), missing))
+	publishRollHours(t, "ESM2024", 5160, expectedHours(t, "ESM2024", rollFrom, rollTo))
+
+	got := readRoll(t, func(r *ContinuousRequest) { r.AsOf = missing.Add(time.Hour) })
+
+	assert.Equal(t, []Gap{{Instrument: "ESH2024", Kind: Unexplained, Start: missing, End: missing.Add(time.Hour), Bars: 1}}, got.Gaps)
+	// A range that ends inside what is due keeps its own end.
+	end := missing.Add(30 * time.Minute)
+	whole := readRoll(t, func(r *ContinuousRequest) { r.To = end })
+	require.Len(t, whole.Gaps, 1)
+	assert.Equal(t, end, whole.Gaps[0].End)
+
+	// A daily bar's gap ends when it would have been available.
+	daily := readRoll(t, func(r *ContinuousRequest) {
+		r.Interval, r.AsOf = "d1", time.Date(2024, 3, 7, 22, 0, 0, 0, time.UTC)
+	})
+	require.Len(t, daily.Gaps, 1)
+	assert.Equal(t, time.Date(2024, 3, 7, 22, 0, 0, 0, time.UTC), daily.Gaps[0].End)
 }

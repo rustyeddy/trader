@@ -96,7 +96,7 @@ func readContinuous(ctx context.Context, log *slog.Logger, req BarsRequest, limi
 	page.Coverage = c
 
 	switch {
-	case got.Data == nil && (len(got.Months) == 0 || onlyMissingMonths(got.Months)):
+	case got.Data == nil && !got.NotYetDue && (len(got.Months) == 0 || onlyMissingMonths(got.Months)):
 		// Files that are there and cannot be used are an incomplete read, not no data.
 		return page, fmt.Errorf("%w: no contract of %s has %s data from %s to %s", ErrNoData, req.Instrument, req.Interval,
 			from.Format("2006-01-02T15:04Z"), to.Format("2006-01-02T15:04Z"))
