@@ -187,3 +187,36 @@ func TestReadBars_AContinuousReplayBeforeAnyBarIsDueIsEmptyNotNoData(t *testing.
 	assert.Empty(t, page.Bars)
 	assert.True(t, page.Coverage.Complete)
 }
+
+// A slice of Monday 2024-03-11 between ESM2024's first session, opened Sunday,
+// and the next daily open schedules no daily bar at all. Asked as of the Friday
+// before, publishing ESM2024 must still change nothing.
+func TestReadBars_AFutureContractWithNoOpensInTheRangeChangesNoEarlierReplay(t *testing.T) {
+	storetest.Root(t)
+	publishContinuous(t, "ESH2024")
+	_, err := mdservice.BuildDaily(context.Background(), "ESH2024", contTo)
+	require.NoError(t, err)
+	monday := time.Date(2024, 3, 11, 0, 0, 0, 0, time.UTC)
+	requests := map[string]BarsRequest{}
+	for _, adjustment := range []marketdata.PriceAdjustment{marketdata.AdjustNone, marketdata.AdjustForwardAdditiveV1} {
+		requests[string(adjustment)] = BarsRequest{Instrument: "ES", Interval: "d1", Adjustment: adjustment, Strict: true,
+			From: monday, To: monday.Add(12 * time.Hour), AsOf: time.Date(2024, 3, 8, 20, 0, 0, 0, time.UTC)}
+	}
+	before := map[string]BarsPage{}
+	for name, req := range requests {
+		page, err := ReadBars(context.Background(), nil, req)
+		require.NoError(t, err, name)
+		assert.Empty(t, page.Bars, name)
+		before[name] = page
+	}
+
+	publishContinuous(t, "ESM2024")
+	_, err = mdservice.BuildDaily(context.Background(), "ESM2024", contTo)
+	require.NoError(t, err)
+
+	for name, req := range requests {
+		page, err := ReadBars(context.Background(), nil, req)
+		require.NoError(t, err, name)
+		assert.Equal(t, before[name], page, name)
+	}
+}
