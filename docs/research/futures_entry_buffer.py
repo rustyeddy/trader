@@ -10,23 +10,29 @@ paid data and is never committed. URL is a `trader serve` without --manage-data,
 the only source read. `report` reads STAGE only, checks it against PINS and
 prints aggregates; it prints no bar, price or time of an observation.
 
-The rule, fixed in this file before any result was computed:
+The rule. It was first committed before any result was computed (6cd2dec); the
+active sample, START and the gap pin were changed after review of #945.
 
 - An observation is a pair of consecutive observed bars of one contract: the
   decision bar's close (the sizing price) and the next bar's open (the fill).
   move = open - close. No pair joins two contracts.
 - A long is adverse by move, a short by -move. A fill exactly at the bound is
-  accepted, so a buffer b rejects a long when move > b, a short when -move > b.
-- The fill bar's trade date is before R, the Monday of the third Friday's week:
-  ADR-105 opens nothing from R. The "front" sample also needs it on or after the
-  previous quarter's R (ADR-104's active contract); "all" does not.
+  accepted, so a buffer b exceeds for a long when move > b, a short when -move > b.
+- R is the Monday of the third Friday's week. The fill bar's trade date is before
+  R: ADR-105 opens nothing from R. The "active" sample (primary) also needs BOTH
+  bars' trade dates on or after the previous quarter's R (ADR-104's active
+  contract). The "dated" sample (alternate) has no such start: it adds each
+  contract's weeks before it is active.
 - A pair that spans a gap the server reports as unexplained, or a missing trade
   date, is left out and counted.
-- Calibration: both bars available at or before CUTOFF. Validation: the decision
-  bar available at or after CUTOFF. A pair that straddles CUTOFF is in neither.
+- START is the 18:00 New York opening of the June contracts' R. Calibration: the
+  fill bar available before START. Validation: the decision bar opening at or
+  after START. Any other pair is in neither.
 - The candidate for a target rate is the smallest multiple of the tick whose
-  rejection rate is at most the target for longs and for shorts separately.
+  exceedance rate is at most the target for longs and for shorts separately.
 - Arithmetic is exact (Decimal, Fraction, integers).
+- Inputs are pinned: version, bar count, bar digest and the digest of the
+  coverage gaps, which decide the pairs left out.
 """
 import datetime as dt
 import hashlib
@@ -41,7 +47,7 @@ from zoneinfo import ZoneInfo
 
 NY = ZoneInfo("America/New_York")
 TICK = Decimal("0.25")
-CUTOFF = dt.datetime(2024, 6, 14, 21, tzinfo=dt.timezone.utc)
+START = dt.datetime(2024, 6, 16, 22, tzinfo=dt.timezone.utc)
 TARGETS = (("5%", Fraction(5, 100)), ("1%", Fraction(1, 100)), ("max", Fraction(0)))
 MONTHS = ("H", "M", "U", "Z")
 ROOTS = ("ES", "MES")
@@ -54,39 +60,55 @@ PREVIOUS_ROLL = {"H": dt.date(2023, 12, 11), "M": ROLL["H"], "U": ROLL["M"], "Z"
 # Trade dates a series lacks although the server's d1 coverage lists no gap
 # (docs/futures-inventory.org).
 MISSING_DATES = {("ESZ2024", "d1"): (dt.date(2024, 9, 3),)}
-PINS = {  # (contract, interval): (version, bar count, sha256 of the exported bars)
+PINS = {  # (contract, interval): (version, bar count, bars SHA-256, coverage gaps SHA-256)
     ("ESH2024", "h1"): ("20270102T014944.219895775Z-4adc098d77ff", 1687,
-        "f37868d37604ecdffdd6a70ad5e180fed69a4a60c6c864bfe1c2e624a11e2498"),
+        "f37868d37604ecdffdd6a70ad5e180fed69a4a60c6c864bfe1c2e624a11e2498",
+        "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
     ("ESH2024", "d1"): ("20270102T030354.269805211Z-4adc098d77ff", 72,
-        "075b1309dbef3f3957964c47a7855b807240c0dc23741496b52e47c116accb68"),
+        "075b1309dbef3f3957964c47a7855b807240c0dc23741496b52e47c116accb68",
+        "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
     ("ESM2024", "h1"): ("20270102T014944.262163938Z-3a5eb2ec5156", 1825,
-        "e5cb6dfe57987c05d84503f7f37a8bf9e212c4d175c16d72eb228adf5ba62b9f"),
+        "e5cb6dfe57987c05d84503f7f37a8bf9e212c4d175c16d72eb228adf5ba62b9f",
+        "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
     ("ESM2024", "d1"): ("20270102T030354.293598026Z-3a5eb2ec5156", 78,
-        "9fbbc8cf17cc8eaefe5409b4d9dfffbca623bb926ef777157ba5c8b01ba0c72f"),
+        "9fbbc8cf17cc8eaefe5409b4d9dfffbca623bb926ef777157ba5c8b01ba0c72f",
+        "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
     ("ESU2024", "h1"): ("20270102T030347.879272241Z-59a0f8b99274", 1818,
-        "71a3c63dd7b33e21da39fa8785cfc28ef5598d2dbe6ec50918ba56c657b5c578"),
+        "71a3c63dd7b33e21da39fa8785cfc28ef5598d2dbe6ec50918ba56c657b5c578",
+        "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
     ("ESU2024", "d1"): ("20270102T030354.323475844Z-59a0f8b99274", 77,
-        "662beb6163b21086badf6dce7400b5e810c28a960c029443ee892e1328df6481"),
+        "662beb6163b21086badf6dce7400b5e810c28a960c029443ee892e1328df6481",
+        "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
     ("ESZ2024", "h1"): ("20270102T030354.090948784Z-a375f91b357e", 1821,
-        "034618647f60abde87975b6a82fdc7cfc4c92bd655c1399b24129fa6141cfefc"),
+        "034618647f60abde87975b6a82fdc7cfc4c92bd655c1399b24129fa6141cfefc",
+        "179c0e56331150df23f0e6e7e20fbec103697e3089d080514d4e8522bfd08cf4"),
     ("ESZ2024", "d1"): ("20270102T030354.352894356Z-a375f91b357e", 77,
-        "d067e895ed44bfa70be966e4ebb59d2dd130c5f80574d5f5fb9469d5dcb41456"),
+        "d067e895ed44bfa70be966e4ebb59d2dd130c5f80574d5f5fb9469d5dcb41456",
+        "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
     ("MESH2024", "h1"): ("20270102T014944.309121656Z-1d010f2980e5", 1687,
-        "76db53e438351ee8f9bd1ed33b96019880c68fd6a97c21734228b9405ef570b5"),
+        "76db53e438351ee8f9bd1ed33b96019880c68fd6a97c21734228b9405ef570b5",
+        "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
     ("MESH2024", "d1"): ("20270102T030354.381011941Z-1d010f2980e5", 72,
-        "8e0f55fb30cc6a1eac54c182358c858f9f928b08db2863293b53b2e17bd08661"),
+        "8e0f55fb30cc6a1eac54c182358c858f9f928b08db2863293b53b2e17bd08661",
+        "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
     ("MESM2024", "h1"): ("20270102T014944.351698455Z-ba66e5538efa", 1825,
-        "23c676ea2734e4af602cec1e81f7aabe765d33b11c9ec142d63150ba3fbb0948"),
+        "23c676ea2734e4af602cec1e81f7aabe765d33b11c9ec142d63150ba3fbb0948",
+        "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
     ("MESM2024", "d1"): ("20270102T030354.410594941Z-ba66e5538efa", 78,
-        "961de54244133dcc4ad19f5bcb0177973608199d29ef5074b936ceb33c77300b"),
+        "961de54244133dcc4ad19f5bcb0177973608199d29ef5074b936ceb33c77300b",
+        "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
     ("MESU2024", "h1"): ("20270102T030354.149375414Z-5b05fd97db07", 1818,
-        "de04bedadb59919d3334d505fe95915be82bff3a9b34a6110a098bbbf99d8e7a"),
+        "de04bedadb59919d3334d505fe95915be82bff3a9b34a6110a098bbbf99d8e7a",
+        "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
     ("MESU2024", "d1"): ("20270102T030354.439926428Z-5b05fd97db07", 77,
-        "c9ba995aa74063a0ad05fa93231fed4b954b2af7ad7e5c95e90cb13512eb155d"),
+        "c9ba995aa74063a0ad05fa93231fed4b954b2af7ad7e5c95e90cb13512eb155d",
+        "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
     ("MESZ2024", "h1"): ("20270102T030354.211547903Z-798148527d96", 1822,
-        "93a1a9d00e1ebd969cc0bb03ab7396d76a181cdf10107e01f24a8899553533cd"),
+        "93a1a9d00e1ebd969cc0bb03ab7396d76a181cdf10107e01f24a8899553533cd",
+        "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
     ("MESZ2024", "d1"): ("20270102T030354.465058936Z-798148527d96", 78,
-        "4f34151cdfff985537e7eb8cf25af92dd05aa287fe4482ba550439fd36f80389"),
+        "4f34151cdfff985537e7eb8cf25af92dd05aa287fe4482ba550439fd36f80389",
+        "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
 }
 
 
@@ -143,16 +165,16 @@ def observations(contract, interval, bars, gaps):
                 or any(trade_date(decision, interval) < m < date for m in missing)):
             excluded += 1
             continue
-        if when(fill["available_at"]) <= CUTOFF:
+        if when(fill["available_at"]) < START:
             sample = "calibration"
-        elif end >= CUTOFF:
+        elif when(decision["time"]) >= START:
             sample = "validation"
         else:
             sample = "straddle"
         out.append({
             "contract": contract,
             "sample": sample,
-            "front": date >= PREVIOUS_ROLL[month],
+            "active": min(trade_date(decision, interval), date) >= PREVIOUS_ROLL[month],
             "segment": segment(decision, fill, interval),
             "move": Decimal(fill["trade"]["open"]) - Decimal(decision["trade"]["close"]),
         })
@@ -186,8 +208,8 @@ def quantile(values, percent):
     return sorted(values)[rank - 1]
 
 
-def bars_sha(bars):
-    text = json.dumps(bars, sort_keys=True, separators=(",", ":"))
+def digest(value):
+    text = json.dumps(value, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(text.encode()).hexdigest()
 
 
@@ -197,9 +219,10 @@ def check(contract, interval, page, pin):
         raise ValueError(f"{where}: the export is of another series")
     if "next_cursor" in page:
         raise ValueError(f"{where}: the export is not the whole range")
-    got = (page["data"]["version"], len(page["bars"]), bars_sha(page["bars"]))
+    got = (page["data"]["version"], len(page["bars"]), digest(page["bars"]),
+           digest(page["coverage"]["gaps"]))
     if got != pin:
-        raise ValueError(f"{where}: the exported version or bars differ from the pin: {got}")
+        raise ValueError(f"{where}: the exported version, bars or gaps differ from the pin: {got}")
 
 
 def export(stage, url):
@@ -220,7 +243,7 @@ def load(stage):
 
 
 def rate(count, n):
-    """A rejection count as "count (p.pp%)", the percentage rounded down."""
+    """An exceedance count as "count (p.pp%)", the percentage truncated."""
     hundredths = count * 10000 // n
     return f"{count} ({hundredths // 100}.{hundredths % 100:02d}%)"
 
@@ -243,7 +266,7 @@ def report(stage):
     print("** Series read\n")
     table(("Contract", "Interval", "Version", "Bars", "Bars SHA-256 (first 12)",
            "First trade date", "Last trade date", "Unexplained gaps"),
-          [(c, i, p["data"]["version"], len(p["bars"]), bars_sha(p["bars"])[:12],
+          [(c, i, p["data"]["version"], len(p["bars"]), digest(p["bars"])[:12],
             trade_date(p["bars"][0], i), trade_date(p["bars"][-1], i),
             sum(g["bars"] for g in p["coverage"]["gaps"] if g["kind"] == "unexplained"))
            for (c, i), p in pages.items()])
@@ -255,21 +278,21 @@ def report(stage):
         data.setdefault((root, interval), []).extend(obs)
         excluded[root, interval] += left
 
-    def moves(key, sample=None, front=True, seg=None, month=None):
+    def moves(key, sample=None, active=True, seg=None, month=None):
         return [o["move"] for o in data[key]
                 if (sample is None or o["sample"] == sample)
-                and (not front or o["front"])
+                and (not active or o["active"])
                 and (seg is None or o["segment"] == seg)
                 and (month is None or o["contract"][-5] in month)]
 
     print("** Samples\n")
-    table(("Root", "Interval", "Front: calibration", "Front: validation",
-           "All: calibration", "All: validation", "Left out: missing data"),
+    table(("Root", "Interval", "Active: calibration", "Active: validation",
+           "Dated: calibration", "Dated: validation", "Left out: missing data"),
           [(r, i, len(moves((r, i), "calibration")), len(moves((r, i), "validation")),
             len(moves((r, i), "calibration", False)), len(moves((r, i), "validation", False)),
             excluded[r, i]) for r, i in data])
 
-    print("** Distributions (front, whole year, points)\n")
+    print("** Distributions (active, whole year, points; two sides per pair)\n")
     rows = []
     for key in data:
         for seg in (None, "contiguous", "daily-break", "weekend", "holiday-or-early-close"):
@@ -286,21 +309,21 @@ def report(stage):
     table(("Root", "Interval", "Segment", "Pairs", "Side p50", "Side p95", "Side p99", "Max",
            "Adverse n", "Adverse p50", "Adverse p95", "Adverse p99"), rows)
 
-    for front, label in ((True, "front"), (False, "all")):
-        print(f"** Candidates calibrated up to the cutoff ({label} sample)\n")
+    for active, label in ((True, "active"), (False, "dated")):
+        print(f"** Candidates calibrated before START ({label} sample)\n")
         rows = []
         for key in data:
-            cal, val = moves(key, "calibration", front), moves(key, "validation", front)
+            cal, val = moves(key, "calibration", active), moves(key, "validation", active)
             for name, target in TARGETS:
                 b = candidate(cal, target)
                 cl, cs = rejected(cal, b)
                 vl, vs = rejected(val, b)
                 rows.append((*key, name, b, len(cal), rate(cl, len(cal)), rate(cs, len(cal)),
                              len(val), rate(vl, len(val)), rate(vs, len(val))))
-        table(("Root", "Interval", "Target", "Buffer", "Cal n", "Cal long rej.",
-               "Cal short rej.", "Val n", "Val long rej.", "Val short rej."), rows)
+        table(("Root", "Interval", "Target", "Buffer", "Cal n", "Cal long exc.",
+               "Cal short exc.", "Val n", "Val long exc.", "Val short exc."), rows)
 
-    print("** Walk-forward folds (front; 1% and max targets)\n")
+    print("** Walk-forward folds (active; 1% and max targets)\n")
     rows = []
     for key in data:
         for train, test in (("H", "M"), ("HM", "U"), ("HMU", "Z")):
@@ -311,9 +334,9 @@ def report(stage):
                 rows.append((*key, train, test, name, b, len(cal), len(val),
                              rate(vl, len(val)), rate(vs, len(val))))
     table(("Root", "Interval", "Train", "Test", "Target", "Buffer", "Train n", "Test n",
-           "Test long rej.", "Test short rej."), rows)
+           "Test long exc.", "Test short exc."), rows)
 
-    print("** Calibration candidates by segment rejections (front, whole year)\n")
+    print("** Exceedances by segment (active, whole year; both sides pooled, out of 2 x pairs)\n")
     rows = []
     for key in data:
         for name, target in TARGETS:
@@ -326,16 +349,19 @@ def report(stage):
     table(("Root", "Interval", "Target", "Buffer", "Contiguous", "Daily break", "Weekend",
            "Holiday/early"), rows)
 
-    print("** What a buffer costs (1% risk of 100,000 USD, no caps)\n")
+    print("** Sizing at 1% risk of 100,000 USD, risk limit only (no caps)\n"
+          "\nEach cell: whole contracts without -> with the buffer; in brackets the ratio\n"
+          "stop / (stop + buffer) of the unrounded sizes, not of the risk used.\n")
     rows = []
     for root, interval in data:
         for name, target in TARGETS:
             b = candidate(moves((root, interval), "calibration"), target)
             cells = []
             for stop in (10, 25, 50, 100):
-                per = (stop + b) * MULTIPLIER[root]
+                plain, buffered = (int(Fraction(1000) // Fraction(d * MULTIPLIER[root]))
+                                   for d in (stop, stop + b))
                 share = int(Fraction(stop) / Fraction(stop + b) * 1000)
-                cells.append(f"{int(Fraction(1000) // Fraction(per))} ({share // 10}.{share % 10}%)")
+                cells.append(f"{plain} -> {buffered} ({share // 10}.{share % 10}%)")
             rows.append((root, interval, name, b, *cells))
     table(("Root", "Interval", "Target", "Buffer", "Stop 10", "Stop 25", "Stop 50",
            "Stop 100"), rows)

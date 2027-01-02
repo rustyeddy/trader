@@ -7,59 +7,68 @@ owner's approval, and enabling them needs a separately approved implementation.
 
 * Summary
 
-| Root | Bars | Candidate | Rule                                    | Validation rejections (long, short) | Confidence |
-|------+------+-----------+-----------------------------------------+-------------------------------------+------------|
-| ES   | h1   |      1.25 | at most 1% a side, calibration          | 1.24%, 0.64%                        | moderate   |
-| MES  | h1   |      1.00 | at most 1% a side, calibration          | 0.97%, 0.60%                        | moderate   |
-| ES   | d1   |     10.00 | at most 1% a side, calibration          | 3.17%, 3.17%                        | *low*      |
-| MES  | d1   |      9.00 | at most 1% a side, calibration          | 3.17%, 3.17%                        | *low*      |
+| Root | Bars | Value (points)          | Later exceedances at 1% candidate (long, short) |
+|------+------+-------------------------+-------------------------------------------------|
+| ES   | h1   | 1.25, *provisional*     | 1.24%, 0.60%                                    |
+| MES  | h1   | 1.00, *provisional*     | 0.97%, 0.57%                                    |
+| ES   | d1   | unset (10.00 measured)  | 3.22%, 3.22%                                    |
+| MES  | d1   | unset (9.00 measured)   | 3.22%, 3.22%                                    |
 
-Points. "Validation" is the later period, which took no part in choosing a value.
+"Later" is the validation period, which took no part in choosing a value. An
+/exceedance/ is a hypothetical next-open move past the buffer, counted per side of
+every eligible pair. No order was placed, so none is an observed rejection.
 
+- The h1 values are provisional candidates for a *market entry at the next open*
+  only. ES ran over the 1% target on later longs (1.24%).
+- The d1 candidates exceeded 1% later on both sides, on 127 calibration pairs
+  where 1% is one observation. d1 should stay unset (entries refused).
 - Inside a session the next hourly open hardly moves: side p99 is 0.25 (ES) and
-  0.50 (MES). What a buffer must cover is the 17:00 New York break and the
-  weekend.
-- The h1 values are small on purpose, as #754's option (a): they keep nearly full
-  size and *reject many entries that cross a break*. At the candidate, over the
-  whole year, ES rejects 63 of 402 daily-break and 32 of 106 weekend side
-  opportunities, against 1 of 11,460 inside a session (MES: 48, 32, 2).
-- *Every d1 fill crosses a break*, so there is no small daily value that rarely
-  rejects. The 1% target did not hold later: three times it. The d1 sample (129
-  calibration pairs, where 1% is one observation) does not support a 1% claim.
-- ES h1 ran slightly over its target later (long 1.24%).
-- Size cost at a 10-point stop: 1.25 keeps 88.8% of the risk budget, 1.00 keeps
-  90.9%, 10.00 keeps 50.0% and 9.00 keeps 52.6%.
-- Calibrating on the *all* sample instead gives ES and MES h1 1.50 and 1.25 at
-  the 1% target; the d1 1% values do not change.
+  0.50 (MES). The larger moves are at the 17:00 New York break and the weekend.
+  Over the whole year, both sides pooled, ES 1.25 is exceeded 63 times in 402 at
+  the daily break and 31 in 98 at weekends, against 1 in 11,460 inside a session
+  (MES 1.00: 48, 31, 2). A strategy that often decides before a break would be
+  rejected far more than the overall rate.
+- Whole contracts change more than the ratio of unrounded sizes suggests: at a
+  10-point ES stop, 1,000 USD of risk buys 2 contracts without a buffer and 1
+  with 1.25 (ratio 88.8%).
 - The worked example's 1.00 in ADR-105 was not used to choose anything.
 
 * Method
 
 The rule is in the head of [[file:futures_entry_buffer.py][futures_entry_buffer.py]]. It and the input pins
-were committed (=6cd2dec=) before the report was first run; the only later change
-to the script is how numbers are printed.
+were first committed (=6cd2dec=) before the report was first run. After review of
+#945, and so after results had been seen, the primary sample was restricted to
+pairs with both bars active, the calibration boundary was moved, and the gap
+metadata was pinned. The four 1% candidates did not change.
 
 - *Observation:* one contract's decision bar close and the next observed bar's
   open. =move = open - close=. A long is adverse by =move=, a short by =-move=. A
   fill at the bound is accepted (#746).
-- *Denominator:* every consecutive pair, for each side separately, favourable
-  moves included as not adverse. "Side pNN" below is over both sides of every
-  pair; "adverse pNN" is over positive adverse moves only. The two differ, and
-  only the first is a rejection rate.
-- *Tradable window:* fills before =R= (ADR-105 section 6). The *front* sample also
-  starts at the previous quarter's =R=, ADR-104's active contract, and is primary.
-  The *all* sample adds each contract's thin earlier weeks; contracts then
-  overlap in time, so its pairs are not independent.
-- *Calibration cutoff:* 2024-06-14T21:00Z, the close of the last trade date before
-  ESM2024's =R= (ADR-105's example: calibrate on March and June, use later).
-  *Validation:* decision bars available from then on, the September and December
-  contracts.
-- *Candidate:* the smallest multiple of 0.25 whose rejection rate is at most the
+- *Denominator:* every pair, for each side separately, favourable moves included
+  as not adverse. "Side pNN" is over both sides of every pair; "adverse pNN" is
+  over positive adverse moves only. Only the first relates to an exceedance rate.
+  Percentages are truncated, not rounded. The by-segment table pools the two
+  hypothetical sides, so its denominator is twice the pairs.
+- *Tradable window:* fills before =R= (ADR-105 section 6).
+  - *Active* (primary): also both bars' trade dates on or after the previous
+    quarter's =R=, ADR-104's active contract, so a decision could come from that
+    stream.
+  - *Dated* (alternate): also each contract's thinner earlier weeks. It assumes a
+    strategy that already watches, and may submit on, a contract before it is
+    active. Contracts then overlap in time, so its pairs are not independent.
+- *Boundary:* =START= = 2024-06-16T22:00Z, the opening of ESM2024's =R=.
+  Calibration pairs have their fill bar available /before/ =START=; validation
+  pairs have their decision bar opening at or after it. The latest calibration bar
+  of the primary sample became available at 2024-06-14T21:00Z.
+- *Walk-forward folds* are research folds by availability time, by contract. Each
+  fold's training bars are all available before the next contract's =R= opens.
+- *Candidate:* the smallest multiple of 0.25 whose exceedance rate is at most the
   target (5%, 1%, none) for longs and shorts separately.
 - *Missing data:* a pair across an unexplained gap or a missing trade date is left
-  out, never filled: one ES h1 pair (ESZ2024, 2024-09-02). ESZ2024 d1 lacks trade
-  date 2024-09-03, which is before its first bar.
-- No bar joins two contracts, no adjusted price is used, arithmetic is exact.
+  out, never filled: one ES h1 pair (ESZ2024, 2024-09-02), which is before
+  ESZ2024 is active. ESZ2024 d1 lacks trade date 2024-09-03, which is before its
+  first bar.
+- No pair joins two contracts, no adjusted price is used, arithmetic is exact.
 
 ** Reproducing
 
@@ -80,28 +89,32 @@ rm -r "$stage"
 python3 -I docs/research/futures_entry_buffer_test.py   # made-up bars only
 #+end_src
 
-=report= stops if a series' version, bar count or bar digest differs from its pin.
+=report= stops if a series' version, bar count, bar digest or coverage-gap
+digest differs from its pin.
 The tests are not part of =make check=.
 
 * Limitations and evidence blockers
 
-1. *One year, three rolls.* 53 weekends and 8 holiday or early-close pairs in the
-   front sample. A "max" candidate is one observation: calibrated on more folds it
+1. *One year, three rolls.* 49 weekends and 8 holiday or early-close pairs in the
+   active sample. A "max" candidate is one observation: calibrated on more folds it
    moves from 6.25 to 28.00 (ES). It is not a stable bound. With no exceedance in
    n independent pairs, a 95% upper bound on the rate is still about 3/n.
 2. *Not fully out of sample.* The later period is held data that the project had
-   already used for other questions (ADR-104, ADR-105), and one analyst ran both
-   halves. The split stops the values being fitted to it, no more.
+   already used for other questions (ADR-104, ADR-105), one analyst ran both
+   halves, and the sample definition changed after review.
 3. *No bid, ask, spread or latency.* Opens are first trades (ADR-105 section 8).
-   A live fill would reject more.
+   Quoted execution is not measured.
 4. *Market-wide, not strategy-conditioned.* No strategy runs on futures and the
-   engine refuses them, so a strategy that often decides before a break would
-   reject more. No rejection-count or P&L comparison by walk-forward is possible
-   yet (#754 step 3).
+   engine refuses them. No walk-forward comparison of rejections or P&L is
+   possible yet (#754 step 3).
 5. *Stop entries are not measured.* In simulation a stop fills at its trigger, or
-   at the open when a bar gaps through it. Its slippage past the trigger is then
-   no more than the open gap measured here, but how often it happens depends on
-   the orders, which do not exist.
+   at the open when a bar is already past it. Only while the previous close is
+   still on the untriggered side of the trigger is its slip past the trigger no
+   more than the close-to-open move measured here. The engine does not require
+   that of a new stop entry: with a buy stop at 100, a decision close of 105 and a
+   next open of 106, the move is 1 and the fill is 6 past the trigger. Triggers,
+   which bar fills and time spent resting are not in these distributions. Limit
+   entries have no adverse-entry buffer.
 6. *The calendar is not yet verified against CME's rulebooks* (#935). Break
    labels, trade dates and =R= rest on =cme-equity-index-v1=.
 7. *ES and MES differ by noise as much as by market:* they are separate books of
@@ -109,24 +122,26 @@ The tests are not part of =make check=.
 
 * Use of a value
 
-A run that starts before 2024-06-14T21:00Z overlaps the calibration window and
-must record =buffer-in-sample= (ADR-105 section 9). A later run may use these
-values without that label. These values use nothing after the cutoff; a value
-re-calibrated on the whole year (the walk-forward =max= and =HMU= rows show how it
-would move) would make every 2024 run in-sample.
+ADR-105 section 9 asks for calibration on bars available before the run's start.
+For the primary values, a run whose =from= is at or before 2024-06-14T21:00Z does
+not meet that and must record =buffer-in-sample=; one starting at that very
+instant does not meet it either. The later results above are for runs from
+=START=. Values re-calibrated on the whole year (the =HMU= and =max= walk-forward
+rows show how they would move) would make every 2024 run in-sample.
 
 * Decisions for the owner
 
-1. *h1:* approve ES 1.25 and MES 1.00, or choose another row below.
-2. *d1:* approve 10.00 and 9.00 knowing about 3% of later entries a side were
-   rejected; take the calibration maximum (10.75, 10.25; the same later
-   rejections, except MES short 2.38%); or leave d1 unset (entries refused) until
-   more history is held. The last is the cautious choice.
+Nothing is adopted by merging this report.
+
+1. *h1:* whether ES 1.25 and MES 1.00 stand as provisional candidates, to be
+   confirmed before orders are enabled.
+2. *d1:* the recommendation is to leave it unset until more history is held. The
+   measured rows are there if the owner prefers otherwise.
 3. *Per interval:* ADR-105 asks for a value per bar interval. The catalog holds
    one entry buffer per instrument (=catalog.go=), so two intervals need a design
    decision at implementation time.
-4. Whether to accept break-crossing rejections as missed trades for futures, as
-   for currency pairs (#754), or to ask for a separate rule.
+4. Whether break-crossing rejections are acceptable missed trades for futures, as
+   for currency pairs (#754), or need a separate rule.
 
 * Results
 
@@ -155,130 +170,132 @@ Output of =report=, unedited.
 
 ** Samples
 
-| Root | Interval | Front: calibration | Front: validation | All: calibration | All: validation | Left out: missing data |
+| Root | Interval | Active: calibration | Active: validation | Dated: calibration | Dated: validation | Left out: missing data |
 |---+---+---+---+---+---+---|
-| ES | h1 | 3024 | 2968 | 3527 | 3191 | 1 |
-| ES | d1 | 129 | 126 | 148 | 133 | 0 |
-| MES | h1 | 3024 | 2968 | 3527 | 3193 | 0 |
-| MES | d1 | 129 | 126 | 148 | 134 | 0 |
+| ES | h1 | 3022 | 2966 | 3527 | 3190 | 1 |
+| ES | d1 | 127 | 124 | 148 | 132 | 0 |
+| MES | h1 | 3022 | 2966 | 3527 | 3192 | 0 |
+| MES | d1 | 127 | 124 | 148 | 133 | 0 |
 
-** Distributions (front, whole year, points)
+** Distributions (active, whole year, points; two sides per pair)
 
 | Root | Interval | Segment | Pairs | Side p50 | Side p95 | Side p99 | Max | Adverse n | Adverse p50 | Adverse p95 | Adverse p99 |
 |---+---+---+---+---+---+---+---+---+---+---+---|
-| ES | h1 | every | 5992 | 0.00 | 0.25 | 1.00 | 28.00 | 2862 | 0.25 | 0.75 | 4.75 |
+| ES | h1 | every | 5988 | 0.00 | 0.25 | 1.00 | 28.00 | 2858 | 0.25 | 0.75 | 4.75 |
 | ES | h1 | contiguous | 5730 | 0.00 | 0.25 | 0.25 | 1.50 | 2620 | 0.25 | 0.25 | 0.50 |
 | ES | h1 | daily-break | 201 | 0.00 | 3.25 | 7.50 | 17.25 | 186 | 0.75 | 5.25 | 13.00 |
-| ES | h1 | weekend | 53 | 0.00 | 11.75 | 17.50 | 28.00 | 51 | 2.50 | 15.50 | 28.00 |
+| ES | h1 | weekend | 49 | 0.00 | 13.50 | 28.00 | 28.00 | 47 | 2.75 | 15.50 | 28.00 |
 | ES | h1 | holiday-or-early-close | 8 | 0.00 | 2.50 | 2.50 | 2.50 | 5 | 0.75 | 2.50 | 2.50 |
-| ES | d1 | every | 255 | 0.00 | 5.00 | 13.50 | 28.00 | 237 | 1.00 | 8.50 | 17.25 |
+| ES | d1 | every | 251 | 0.00 | 5.00 | 13.50 | 28.00 | 233 | 1.00 | 8.50 | 17.25 |
 | ES | d1 | daily-break | 201 | 0.00 | 3.25 | 7.50 | 17.25 | 186 | 0.75 | 5.25 | 13.00 |
-| ES | d1 | weekend | 53 | 0.00 | 11.75 | 17.50 | 28.00 | 51 | 2.50 | 15.50 | 28.00 |
+| ES | d1 | weekend | 49 | 0.00 | 13.50 | 28.00 | 28.00 | 47 | 2.75 | 15.50 | 28.00 |
 | ES | d1 | holiday-or-early-close | 1 | - | - | - | - | - | - | - | - |
-| MES | h1 | every | 5992 | 0.00 | 0.25 | 0.75 | 18.75 | 2989 | 0.25 | 0.50 | 3.50 |
+| MES | h1 | every | 5988 | 0.00 | 0.25 | 0.75 | 18.75 | 2985 | 0.25 | 0.50 | 3.50 |
 | MES | h1 | contiguous | 5730 | 0.00 | 0.25 | 0.50 | 1.25 | 2772 | 0.25 | 0.25 | 0.50 |
 | MES | h1 | daily-break | 201 | 0.00 | 3.00 | 5.50 | 12.00 | 164 | 0.75 | 4.75 | 9.75 |
-| MES | h1 | weekend | 53 | 0.00 | 11.25 | 15.00 | 18.75 | 50 | 2.00 | 14.50 | 18.75 |
+| MES | h1 | weekend | 49 | 0.00 | 11.75 | 18.75 | 18.75 | 46 | 2.25 | 14.50 | 18.75 |
 | MES | h1 | holiday-or-early-close | 8 | 0.00 | 3.25 | 3.25 | 3.25 | 3 | 0.50 | 3.25 | 3.25 |
-| MES | d1 | every | 255 | 0.00 | 3.75 | 11.75 | 18.75 | 214 | 0.75 | 9.00 | 14.50 |
+| MES | d1 | every | 251 | 0.00 | 3.75 | 11.75 | 18.75 | 210 | 0.75 | 9.00 | 14.50 |
 | MES | d1 | daily-break | 201 | 0.00 | 3.00 | 5.50 | 12.00 | 164 | 0.75 | 4.75 | 9.75 |
-| MES | d1 | weekend | 53 | 0.00 | 11.25 | 15.00 | 18.75 | 50 | 2.00 | 14.50 | 18.75 |
+| MES | d1 | weekend | 49 | 0.00 | 11.75 | 18.75 | 18.75 | 46 | 2.25 | 14.50 | 18.75 |
 | MES | d1 | holiday-or-early-close | 1 | - | - | - | - | - | - | - | - |
 
-** Candidates calibrated up to the cutoff (front sample)
+** Candidates calibrated before START (active sample)
 
-| Root | Interval | Target | Buffer | Cal n | Cal long rej. | Cal short rej. | Val n | Val long rej. | Val short rej. |
+| Root | Interval | Target | Buffer | Cal n | Cal long exc. | Cal short exc. | Val n | Val long exc. | Val short exc. |
 |---+---+---+---+---+---+---+---+---+---|
-| ES | h1 | 5% | 0.25 | 3024 | 70 (2.31%) | 48 (1.58%) | 2968 | 72 (2.42%) | 52 (1.75%) |
-| ES | h1 | 1% | 1.25 | 3024 | 27 (0.89%) | 15 (0.49%) | 2968 | 37 (1.24%) | 19 (0.64%) |
-| ES | h1 | max | 10.75 | 3024 | 0 (0.00%) | 0 (0.00%) | 2968 | 4 (0.13%) | 4 (0.13%) |
-| ES | d1 | 5% | 5.25 | 129 | 5 (3.87%) | 2 (1.55%) | 126 | 9 (7.14%) | 6 (4.76%) |
-| ES | d1 | 1% | 10.00 | 129 | 1 (0.77%) | 0 (0.00%) | 126 | 4 (3.17%) | 4 (3.17%) |
-| ES | d1 | max | 10.75 | 129 | 0 (0.00%) | 0 (0.00%) | 126 | 4 (3.17%) | 4 (3.17%) |
-| MES | h1 | 5% | 0.25 | 3024 | 75 (2.48%) | 53 (1.75%) | 2968 | 93 (3.13%) | 65 (2.19%) |
-| MES | h1 | 1% | 1.00 | 3024 | 24 (0.79%) | 12 (0.39%) | 2968 | 29 (0.97%) | 18 (0.60%) |
-| MES | h1 | max | 10.25 | 3024 | 0 (0.00%) | 0 (0.00%) | 2968 | 4 (0.13%) | 3 (0.10%) |
-| MES | d1 | 5% | 4.50 | 129 | 6 (4.65%) | 3 (2.32%) | 126 | 8 (6.34%) | 6 (4.76%) |
-| MES | d1 | 1% | 9.00 | 129 | 1 (0.77%) | 0 (0.00%) | 126 | 4 (3.17%) | 4 (3.17%) |
-| MES | d1 | max | 10.25 | 129 | 0 (0.00%) | 0 (0.00%) | 126 | 4 (3.17%) | 3 (2.38%) |
+| ES | h1 | 5% | 0.25 | 3022 | 69 (2.28%) | 47 (1.55%) | 2966 | 72 (2.42%) | 51 (1.71%) |
+| ES | h1 | 1% | 1.25 | 3022 | 27 (0.89%) | 15 (0.49%) | 2966 | 37 (1.24%) | 18 (0.60%) |
+| ES | h1 | max | 10.75 | 3022 | 0 (0.00%) | 0 (0.00%) | 2966 | 4 (0.13%) | 4 (0.13%) |
+| ES | d1 | 5% | 5.25 | 127 | 5 (3.93%) | 2 (1.57%) | 124 | 9 (7.25%) | 6 (4.83%) |
+| ES | d1 | 1% | 10.00 | 127 | 1 (0.78%) | 0 (0.00%) | 124 | 4 (3.22%) | 4 (3.22%) |
+| ES | d1 | max | 10.75 | 127 | 0 (0.00%) | 0 (0.00%) | 124 | 4 (3.22%) | 4 (3.22%) |
+| MES | h1 | 5% | 0.25 | 3022 | 75 (2.48%) | 53 (1.75%) | 2966 | 93 (3.13%) | 63 (2.12%) |
+| MES | h1 | 1% | 1.00 | 3022 | 24 (0.79%) | 12 (0.39%) | 2966 | 29 (0.97%) | 17 (0.57%) |
+| MES | h1 | max | 10.25 | 3022 | 0 (0.00%) | 0 (0.00%) | 2966 | 4 (0.13%) | 3 (0.10%) |
+| MES | d1 | 5% | 4.50 | 127 | 6 (4.72%) | 3 (2.36%) | 124 | 8 (6.45%) | 6 (4.83%) |
+| MES | d1 | 1% | 9.00 | 127 | 1 (0.78%) | 0 (0.00%) | 124 | 4 (3.22%) | 4 (3.22%) |
+| MES | d1 | max | 10.25 | 127 | 0 (0.00%) | 0 (0.00%) | 124 | 4 (3.22%) | 3 (2.41%) |
 
-** Candidates calibrated up to the cutoff (all sample)
+** Candidates calibrated before START (dated sample)
 
-| Root | Interval | Target | Buffer | Cal n | Cal long rej. | Cal short rej. | Val n | Val long rej. | Val short rej. |
+| Root | Interval | Target | Buffer | Cal n | Cal long exc. | Cal short exc. | Val n | Val long exc. | Val short exc. |
 |---+---+---+---+---+---+---+---+---+---|
-| ES | h1 | 5% | 0.25 | 3527 | 149 (4.22%) | 140 (3.96%) | 3191 | 133 (4.16%) | 101 (3.16%) |
-| ES | h1 | 1% | 1.50 | 3527 | 34 (0.96%) | 22 (0.62%) | 3191 | 45 (1.41%) | 29 (0.90%) |
-| ES | h1 | max | 10.75 | 3527 | 0 (0.00%) | 0 (0.00%) | 3191 | 4 (0.12%) | 4 (0.12%) |
-| ES | d1 | 5% | 5.25 | 148 | 6 (4.05%) | 3 (2.02%) | 133 | 9 (6.76%) | 6 (4.51%) |
-| ES | d1 | 1% | 10.00 | 148 | 1 (0.67%) | 0 (0.00%) | 133 | 4 (3.00%) | 4 (3.00%) |
-| ES | d1 | max | 10.75 | 148 | 0 (0.00%) | 0 (0.00%) | 133 | 4 (3.00%) | 4 (3.00%) |
-| MES | h1 | 5% | 0.25 | 3527 | 167 (4.73%) | 139 (3.94%) | 3193 | 156 (4.88%) | 131 (4.10%) |
-| MES | h1 | 1% | 1.25 | 3527 | 33 (0.93%) | 20 (0.56%) | 3193 | 47 (1.47%) | 31 (0.97%) |
-| MES | h1 | max | 10.25 | 3527 | 0 (0.00%) | 0 (0.00%) | 3193 | 4 (0.12%) | 3 (0.09%) |
-| MES | d1 | 5% | 3.25 | 148 | 7 (4.72%) | 4 (2.70%) | 134 | 11 (8.20%) | 8 (5.97%) |
-| MES | d1 | 1% | 9.00 | 148 | 1 (0.67%) | 0 (0.00%) | 134 | 4 (2.98%) | 4 (2.98%) |
-| MES | d1 | max | 10.25 | 148 | 0 (0.00%) | 0 (0.00%) | 134 | 4 (2.98%) | 3 (2.23%) |
+| ES | h1 | 5% | 0.25 | 3527 | 149 (4.22%) | 140 (3.96%) | 3190 | 133 (4.16%) | 101 (3.16%) |
+| ES | h1 | 1% | 1.50 | 3527 | 34 (0.96%) | 22 (0.62%) | 3190 | 45 (1.41%) | 29 (0.90%) |
+| ES | h1 | max | 10.75 | 3527 | 0 (0.00%) | 0 (0.00%) | 3190 | 4 (0.12%) | 4 (0.12%) |
+| ES | d1 | 5% | 5.25 | 148 | 6 (4.05%) | 3 (2.02%) | 132 | 9 (6.81%) | 6 (4.54%) |
+| ES | d1 | 1% | 10.00 | 148 | 1 (0.67%) | 0 (0.00%) | 132 | 4 (3.03%) | 4 (3.03%) |
+| ES | d1 | max | 10.75 | 148 | 0 (0.00%) | 0 (0.00%) | 132 | 4 (3.03%) | 4 (3.03%) |
+| MES | h1 | 5% | 0.25 | 3527 | 167 (4.73%) | 139 (3.94%) | 3192 | 156 (4.88%) | 130 (4.07%) |
+| MES | h1 | 1% | 1.25 | 3527 | 33 (0.93%) | 20 (0.56%) | 3192 | 47 (1.47%) | 31 (0.97%) |
+| MES | h1 | max | 10.25 | 3527 | 0 (0.00%) | 0 (0.00%) | 3192 | 4 (0.12%) | 3 (0.09%) |
+| MES | d1 | 5% | 3.25 | 148 | 7 (4.72%) | 4 (2.70%) | 133 | 11 (8.27%) | 8 (6.01%) |
+| MES | d1 | 1% | 9.00 | 148 | 1 (0.67%) | 0 (0.00%) | 133 | 4 (3.00%) | 4 (3.00%) |
+| MES | d1 | max | 10.25 | 148 | 0 (0.00%) | 0 (0.00%) | 133 | 4 (3.00%) | 3 (2.25%) |
 
-** Walk-forward folds (front; 1% and max targets)
+** Walk-forward folds (active; 1% and max targets)
 
-| Root | Interval | Train | Test | Target | Buffer | Train n | Test n | Test long rej. | Test short rej. |
+| Root | Interval | Train | Test | Target | Buffer | Train n | Test n | Test long exc. | Test short exc. |
 |---+---+---+---+---+---+---+---+---+---|
-| ES | h1 | H | M | 1% | 1.00 | 1441 | 1583 | 19 (1.20%) | 11 (0.69%) |
-| ES | h1 | H | M | max | 6.25 | 1441 | 1583 | 5 (0.31%) | 1 (0.06%) |
-| ES | h1 | HM | U | 1% | 1.25 | 3024 | 1480 | 18 (1.21%) | 9 (0.60%) |
-| ES | h1 | HM | U | max | 10.75 | 3024 | 1480 | 2 (0.13%) | 3 (0.20%) |
-| ES | h1 | HMU | Z | 1% | 1.25 | 4504 | 1488 | 19 (1.27%) | 10 (0.67%) |
-| ES | h1 | HMU | Z | max | 28.00 | 4504 | 1488 | 0 (0.00%) | 0 (0.00%) |
-| ES | d1 | H | M | 1% | 6.25 | 61 | 68 | 5 (7.35%) | 1 (1.47%) |
-| ES | d1 | H | M | max | 6.25 | 61 | 68 | 5 (7.35%) | 1 (1.47%) |
-| ES | d1 | HM | U | 1% | 10.00 | 129 | 62 | 2 (3.22%) | 3 (4.83%) |
-| ES | d1 | HM | U | max | 10.75 | 129 | 62 | 2 (3.22%) | 3 (4.83%) |
-| ES | d1 | HMU | Z | 1% | 17.25 | 191 | 64 | 0 (0.00%) | 1 (1.56%) |
-| ES | d1 | HMU | Z | max | 28.00 | 191 | 64 | 0 (0.00%) | 0 (0.00%) |
-| MES | h1 | H | M | 1% | 1.00 | 1441 | 1583 | 13 (0.82%) | 7 (0.44%) |
-| MES | h1 | H | M | max | 5.50 | 1441 | 1583 | 5 (0.31%) | 1 (0.06%) |
-| MES | h1 | HM | U | 1% | 1.00 | 3024 | 1480 | 15 (1.01%) | 10 (0.67%) |
-| MES | h1 | HM | U | max | 10.25 | 3024 | 1480 | 2 (0.13%) | 2 (0.13%) |
-| MES | h1 | HMU | Z | 1% | 1.00 | 4504 | 1488 | 14 (0.94%) | 8 (0.53%) |
-| MES | h1 | HMU | Z | max | 18.75 | 4504 | 1488 | 0 (0.00%) | 0 (0.00%) |
-| MES | d1 | H | M | 1% | 5.50 | 61 | 68 | 5 (7.35%) | 1 (1.47%) |
-| MES | d1 | H | M | max | 5.50 | 61 | 68 | 5 (7.35%) | 1 (1.47%) |
-| MES | d1 | HM | U | 1% | 9.00 | 129 | 62 | 2 (3.22%) | 3 (4.83%) |
-| MES | d1 | HM | U | max | 10.25 | 129 | 62 | 2 (3.22%) | 2 (3.22%) |
-| MES | d1 | HMU | Z | 1% | 12.00 | 191 | 64 | 2 (3.12%) | 0 (0.00%) |
-| MES | d1 | HMU | Z | max | 18.75 | 191 | 64 | 0 (0.00%) | 0 (0.00%) |
+| ES | h1 | H | M | 1% | 1.00 | 1440 | 1582 | 19 (1.20%) | 11 (0.69%) |
+| ES | h1 | H | M | max | 6.25 | 1440 | 1582 | 5 (0.31%) | 1 (0.06%) |
+| ES | h1 | HM | U | 1% | 1.25 | 3022 | 1479 | 18 (1.21%) | 9 (0.60%) |
+| ES | h1 | HM | U | max | 10.75 | 3022 | 1479 | 2 (0.13%) | 3 (0.20%) |
+| ES | h1 | HMU | Z | 1% | 1.25 | 4501 | 1487 | 19 (1.27%) | 9 (0.60%) |
+| ES | h1 | HMU | Z | max | 28.00 | 4501 | 1487 | 0 (0.00%) | 0 (0.00%) |
+| ES | d1 | H | M | 1% | 6.25 | 60 | 67 | 5 (7.46%) | 1 (1.49%) |
+| ES | d1 | H | M | max | 6.25 | 60 | 67 | 5 (7.46%) | 1 (1.49%) |
+| ES | d1 | HM | U | 1% | 10.00 | 127 | 61 | 2 (3.27%) | 3 (4.91%) |
+| ES | d1 | HM | U | max | 10.75 | 127 | 61 | 2 (3.27%) | 3 (4.91%) |
+| ES | d1 | HMU | Z | 1% | 17.25 | 188 | 63 | 0 (0.00%) | 1 (1.58%) |
+| ES | d1 | HMU | Z | max | 28.00 | 188 | 63 | 0 (0.00%) | 0 (0.00%) |
+| MES | h1 | H | M | 1% | 1.00 | 1440 | 1582 | 13 (0.82%) | 7 (0.44%) |
+| MES | h1 | H | M | max | 5.50 | 1440 | 1582 | 5 (0.31%) | 1 (0.06%) |
+| MES | h1 | HM | U | 1% | 1.00 | 3022 | 1479 | 15 (1.01%) | 10 (0.67%) |
+| MES | h1 | HM | U | max | 10.25 | 3022 | 1479 | 2 (0.13%) | 2 (0.13%) |
+| MES | h1 | HMU | Z | 1% | 1.00 | 4501 | 1487 | 14 (0.94%) | 7 (0.47%) |
+| MES | h1 | HMU | Z | max | 18.75 | 4501 | 1487 | 0 (0.00%) | 0 (0.00%) |
+| MES | d1 | H | M | 1% | 5.50 | 60 | 67 | 5 (7.46%) | 1 (1.49%) |
+| MES | d1 | H | M | max | 5.50 | 60 | 67 | 5 (7.46%) | 1 (1.49%) |
+| MES | d1 | HM | U | 1% | 9.00 | 127 | 61 | 2 (3.27%) | 3 (4.91%) |
+| MES | d1 | HM | U | max | 10.25 | 127 | 61 | 2 (3.27%) | 2 (3.27%) |
+| MES | d1 | HMU | Z | 1% | 12.00 | 188 | 63 | 2 (3.17%) | 0 (0.00%) |
+| MES | d1 | HMU | Z | max | 18.75 | 188 | 63 | 0 (0.00%) | 0 (0.00%) |
 
-** Calibration candidates by segment rejections (front, whole year)
+** Exceedances by segment (active, whole year; both sides pooled, out of 2 x pairs)
 
 | Root | Interval | Target | Buffer | Contiguous | Daily break | Weekend | Holiday/early |
 |---+---+---+---+---+---+---+---|
-| ES | h1 | 5% | 0.25 | 48/11460 | 147/402 | 44/106 | 3/16 |
-| ES | h1 | 1% | 1.25 | 1/11460 | 63/402 | 32/106 | 2/16 |
-| ES | h1 | max | 10.75 | 0/11460 | 2/402 | 6/106 | 0/16 |
-| ES | d1 | 5% | 5.25 | - | 9/402 | 13/106 | - |
-| ES | d1 | 1% | 10.00 | - | 2/402 | 7/106 | - |
-| ES | d1 | max | 10.75 | - | 2/402 | 6/106 | - |
-| MES | h1 | 5% | 0.25 | 126/11460 | 115/402 | 43/106 | 2/16 |
-| MES | h1 | 1% | 1.00 | 2/11460 | 48/402 | 32/106 | 1/16 |
-| MES | h1 | max | 10.25 | 0/11460 | 1/402 | 6/106 | 0/16 |
-| MES | d1 | 5% | 4.50 | - | 9/402 | 14/106 | - |
-| MES | d1 | 1% | 9.00 | - | 2/402 | 7/106 | - |
-| MES | d1 | max | 10.25 | - | 1/402 | 6/106 | - |
+| ES | h1 | 5% | 0.25 | 48/11460 | 147/402 | 41/98 | 3/16 |
+| ES | h1 | 1% | 1.25 | 1/11460 | 63/402 | 31/98 | 2/16 |
+| ES | h1 | max | 10.75 | 0/11460 | 2/402 | 6/98 | 0/16 |
+| ES | d1 | 5% | 5.25 | - | 9/402 | 13/98 | - |
+| ES | d1 | 1% | 10.00 | - | 2/402 | 7/98 | - |
+| ES | d1 | max | 10.75 | - | 2/402 | 6/98 | - |
+| MES | h1 | 5% | 0.25 | 126/11460 | 115/402 | 41/98 | 2/16 |
+| MES | h1 | 1% | 1.00 | 2/11460 | 48/402 | 31/98 | 1/16 |
+| MES | h1 | max | 10.25 | 0/11460 | 1/402 | 6/98 | 0/16 |
+| MES | d1 | 5% | 4.50 | - | 9/402 | 14/98 | - |
+| MES | d1 | 1% | 9.00 | - | 2/402 | 7/98 | - |
+| MES | d1 | max | 10.25 | - | 1/402 | 6/98 | - |
 
-** What a buffer costs (1% risk of 100,000 USD, no caps)
+** Sizing at 1% risk of 100,000 USD, risk limit only (no caps)
+
+Each cell: whole contracts without -> with the buffer; in brackets the ratio
+stop / (stop + buffer) of the unrounded sizes, not of the risk used.
 
 | Root | Interval | Target | Buffer | Stop 10 | Stop 25 | Stop 50 | Stop 100 |
 |---+---+---+---+---+---+---+---|
-| ES | h1 | 5% | 0.25 | 1 (97.5%) | 0 (99.0%) | 0 (99.5%) | 0 (99.7%) |
-| ES | h1 | 1% | 1.25 | 1 (88.8%) | 0 (95.2%) | 0 (97.5%) | 0 (98.7%) |
-| ES | h1 | max | 10.75 | 0 (48.1%) | 0 (69.9%) | 0 (82.3%) | 0 (90.2%) |
-| ES | d1 | 5% | 5.25 | 1 (65.5%) | 0 (82.6%) | 0 (90.4%) | 0 (95.0%) |
-| ES | d1 | 1% | 10.00 | 1 (50.0%) | 0 (71.4%) | 0 (83.3%) | 0 (90.9%) |
-| ES | d1 | max | 10.75 | 0 (48.1%) | 0 (69.9%) | 0 (82.3%) | 0 (90.2%) |
-| MES | h1 | 5% | 0.25 | 19 (97.5%) | 7 (99.0%) | 3 (99.5%) | 1 (99.7%) |
-| MES | h1 | 1% | 1.00 | 18 (90.9%) | 7 (96.1%) | 3 (98.0%) | 1 (99.0%) |
-| MES | h1 | max | 10.25 | 9 (49.3%) | 5 (70.9%) | 3 (82.9%) | 1 (90.7%) |
-| MES | d1 | 5% | 4.50 | 13 (68.9%) | 6 (84.7%) | 3 (91.7%) | 1 (95.6%) |
-| MES | d1 | 1% | 9.00 | 10 (52.6%) | 5 (73.5%) | 3 (84.7%) | 1 (91.7%) |
-| MES | d1 | max | 10.25 | 9 (49.3%) | 5 (70.9%) | 3 (82.9%) | 1 (90.7%) |
-
+| ES | h1 | 5% | 0.25 | 2 -> 1 (97.5%) | 0 -> 0 (99.0%) | 0 -> 0 (99.5%) | 0 -> 0 (99.7%) |
+| ES | h1 | 1% | 1.25 | 2 -> 1 (88.8%) | 0 -> 0 (95.2%) | 0 -> 0 (97.5%) | 0 -> 0 (98.7%) |
+| ES | h1 | max | 10.75 | 2 -> 0 (48.1%) | 0 -> 0 (69.9%) | 0 -> 0 (82.3%) | 0 -> 0 (90.2%) |
+| ES | d1 | 5% | 5.25 | 2 -> 1 (65.5%) | 0 -> 0 (82.6%) | 0 -> 0 (90.4%) | 0 -> 0 (95.0%) |
+| ES | d1 | 1% | 10.00 | 2 -> 1 (50.0%) | 0 -> 0 (71.4%) | 0 -> 0 (83.3%) | 0 -> 0 (90.9%) |
+| ES | d1 | max | 10.75 | 2 -> 0 (48.1%) | 0 -> 0 (69.9%) | 0 -> 0 (82.3%) | 0 -> 0 (90.2%) |
+| MES | h1 | 5% | 0.25 | 20 -> 19 (97.5%) | 8 -> 7 (99.0%) | 4 -> 3 (99.5%) | 2 -> 1 (99.7%) |
+| MES | h1 | 1% | 1.00 | 20 -> 18 (90.9%) | 8 -> 7 (96.1%) | 4 -> 3 (98.0%) | 2 -> 1 (99.0%) |
+| MES | h1 | max | 10.25 | 20 -> 9 (49.3%) | 8 -> 5 (70.9%) | 4 -> 3 (82.9%) | 2 -> 1 (90.7%) |
+| MES | d1 | 5% | 4.50 | 20 -> 13 (68.9%) | 8 -> 6 (84.7%) | 4 -> 3 (91.7%) | 2 -> 1 (95.6%) |
+| MES | d1 | 1% | 9.00 | 20 -> 10 (52.6%) | 8 -> 5 (73.5%) | 4 -> 3 (84.7%) | 2 -> 1 (91.7%) |
+| MES | d1 | max | 10.25 | 20 -> 9 (49.3%) | 8 -> 5 (70.9%) | 4 -> 3 (82.9%) | 2 -> 1 (90.7%) |

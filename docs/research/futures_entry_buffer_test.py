@@ -60,26 +60,33 @@ class Observations(unittest.TestCase):
     def test_move_is_exact_next_open_less_close(self):
         bars = [hourly("2024-07-01", 13, close="100.25"), hourly("2024-07-01", 14, "99.50")]
         obs, left = feb.observations("ESU2024", "h1", bars, [])
-        self.assertEqual((obs[0]["move"], obs[0]["sample"], obs[0]["front"], left),
+        self.assertEqual((obs[0]["move"], obs[0]["sample"], obs[0]["active"], left),
                          (D("-0.75"), "validation", True, 0))
 
     def test_nothing_fills_from_the_roll_date(self):
         bars = [hourly("2024-09-13", 20), hourly("2024-09-15", 22)]
         self.assertEqual(feb.observations("ESU2024", "h1", bars, []), ([], 0))
 
-    def test_front_starts_at_the_previous_roll(self):
-        bars = [hourly("2024-06-10", 13), hourly("2024-06-10", 14)]
-        obs, _ = feb.observations("ESU2024", "h1", bars, [])
-        self.assertFalse(obs[0]["front"])
+    def test_active_needs_both_bars_from_the_previous_roll(self):
+        for name, bars, want in [
+                ("both before", [hourly("2024-06-10", 13), hourly("2024-06-10", 14)], False),
+                ("decision before", [hourly("2024-06-14", 20), hourly("2024-06-16", 22)], False),
+                ("both from", [hourly("2024-06-16", 22), hourly("2024-06-16", 23)], True)]:
+            with self.subTest(name):
+                obs, _ = feb.observations("ESU2024", "h1", bars, [])
+                self.assertEqual(obs[0]["active"], want)
 
-    def test_cutoff(self):
-        bars = [hourly("2024-06-14", 19), hourly("2024-06-14", 20),
-                bar("2024-06-16T22:00:00Z", "2024-06-16T23:00:00Z")]
-        obs, _ = feb.observations("ESU2024", "h1", bars, [])
-        self.assertEqual([o["sample"] for o in obs], ["calibration", "validation"])
-        straddle = [hourly("2024-06-14", 19), bar("2024-06-14T20:00:00Z", "2024-06-14T22:00:00Z")]
-        obs, _ = feb.observations("ESU2024", "h1", straddle, [])
-        self.assertEqual(obs[0]["sample"], "straddle")
+    def test_start_boundary(self):
+        for name, bars, want in [
+                ("before", [hourly("2024-06-14", 19), hourly("2024-06-14", 20)], "calibration"),
+                ("decision opens at start",
+                 [hourly("2024-06-16", 22), hourly("2024-06-16", 23)], "validation"),
+                ("fill available at start",
+                 [hourly("2024-06-16", 20), hourly("2024-06-16", 21)], "straddle"),
+                ("spans start", [hourly("2024-06-14", 20), hourly("2024-06-16", 22)], "straddle")]:
+            with self.subTest(name):
+                obs, _ = feb.observations("ESU2024", "h1", bars, [])
+                self.assertEqual(obs[0]["sample"], want)
 
     def test_unexplained_gap_is_left_out(self):
         bars = [hourly("2024-07-01", 13), hourly("2024-07-01", 15), hourly("2024-07-01", 16)]
@@ -139,12 +146,18 @@ def page(contract="ESH2024", bars=None):
 class Check(unittest.TestCase):
     def test_pin(self):
         p = page()
-        pin = ("v", 1, feb.bars_sha(p["bars"]))
+        gap = {"kind": "unexplained", "start": "2024-01-02T10:00:00Z",
+               "end": "2024-01-02T11:00:00Z", "bars": 1}
+        p = {**p, "coverage": {"gaps": [gap]}}
+        pin = ("v", 1, feb.digest(p["bars"]), feb.digest([gap]))
         feb.check("ESH2024", "h1", p, pin)
         for name, bad, want in [
                 ("series", page("ESM2024"), pin),
                 ("truncated", {**p, "next_cursor": "x"}, pin),
-                ("changed", page(bars=[hourly("2024-01-02", 14, "101.00")]), pin),
+                ("gap removed", {**p, "coverage": {"gaps": []}}, pin),
+                ("gap kind", {**p, "coverage": {"gaps": [{**gap, "kind": "known_hole"}]}}, pin),
+                ("gap end", {**p, "coverage": {"gaps": [{**gap, "end": gap["start"]}]}}, pin),
+                ("changed", {**p, "bars": [hourly("2024-01-02", 14, "101.00")]}, pin),
                 ("unpinned", p, None)]:
             with self.subTest(name), self.assertRaises(ValueError):
                 feb.check("ESH2024", "h1", bad, want)
@@ -171,7 +184,7 @@ class ExportAndReport(unittest.TestCase):
                     days = [first + dt.timedelta(days=d) for d in range(0, 3)]
                     p["bars"] = [bar(f"{d}T00:00:00+00:00", f"{d}T21:00:00+00:00") for d in days]
                 (pathlib.Path(tmp) / f"{contract}-{interval}.json").write_text(json.dumps(p))
-                pins[contract, interval] = ("v", len(p["bars"]), feb.bars_sha(p["bars"]))
+                pins[contract, interval] = ("v", len(p["bars"]), feb.digest(p["bars"]), feb.digest([]))
             out = io.StringIO()
             with mock.patch.object(feb, "PINS", pins), contextlib.redirect_stdout(out):
                 feb.main(["report", tmp])
