@@ -20,8 +20,9 @@
 #
 # Sources checked 2026-12-31.
 #
-# Still to be done: every row and the regular hours must be checked against CME's
-# status messages (#895) before any bar is built with this calendar.
+# Checked 2027-01-01 against CME's status messages (Databento) for the whole span:
+# every row, the regular hours and the expiries agree (#909). The messages do not
+# name trade dates.
 #
 # A version is never edited once data has been built with it: a correction or
 # another year is a new version.

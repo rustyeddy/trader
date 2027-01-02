@@ -17,9 +17,9 @@ import (
 // CalendarCMEEquityIndexV1 names the calendar and hourly trading hours of ES and
 // MES (ADR-103): CME trade dates 2023-12-01 to 2024-12-31. Regular hours are
 // 18:00 to 17:00 New York, Sunday to Friday, and the embedded table lists the
-// full closures, the 13:00 halts and the 13:15 early closes. Its rows are still
-// to be checked against CME's status messages (#895) before any bar is built
-// with it.
+// full closures, the 13:00 halts and the 13:15 early closes. Its hours agree
+// with CME's status messages for the whole span (#909); unscheduled halts of
+// seconds are not listed.
 const CalendarCMEEquityIndexV1 = "cme-equity-index-v1"
 
 //go:embed cme_equity_index_calendar_v1.csv
