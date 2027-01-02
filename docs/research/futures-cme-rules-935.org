@@ -11,12 +11,28 @@ recommendation; it decides nothing.
 | Question (#935)                               | Result                                                       |
 |-----------------------------------------------+--------------------------------------------------------------|
 | Chapter numbers                               | Confirmed: Chapter 358 is ES, Chapter 353 is MES             |
-| Tick and multiplier, eight contracts          | Confirmed: 0.25; 50 (ES), 5 (MES); USD                       |
-| Scheduled last trading instant, eight         | Confirmed from each contract's definition record and the rule |
+| Tick and multiplier, eight contracts          | 0.25; 50 (ES), 5 (MES); USD, in each definition record       |
+| Scheduled last trading instant, eight         | 09:30 New York, third Friday, in each definition record      |
 | Simulated cutoff =R=, eight                   | Computed; no holiday exception in 2024                       |
-| Rule text as it stood in 2024                 | *Partial*: no consolidated 2024 chapter was obtained         |
-| Daily settlement procedure applicable in 2024 | Established from its amendments of 2020 and 2021             |
+| Chapter rule text in force during 2024        | *Partial, inferred*: no consolidated 2024 chapter obtained   |
+| Daily settlement procedure applicable in 2024 | *Partial, inferred* from amendments of 2020 and 2021         |
 | Years other than 2024                         | *Not verified.* Gate below                                   |
+
+#935 stays open. The eight contracts are *candidates*: ADR-105 requires the
+governing chapters to be read and the calendar verified before a year is
+supported. That needs dated governing text or an effective amendment trail, or the
+owner's explicit acceptance of the bracket described here.
+
+** What is primary and what is inferred for 2024
+
+| Level | What | Rests on |
+|-------+------+----------|
+| Direct, per contract | Increment, unit, currency, asset and *scheduled* expiry | Definition records: CME's security definition as relayed by a vendor, not rule text |
+| Direct, dated | What a filing changed or published, and from when | CFTC filings F1, F3 to F6; F2 with its cover F2c |
+| Observed, ES only | Status messages agreed with the 09:30 expiries to the minute | [[https://github.com/rustyeddy/trader/issues/909#issuecomment-8294128564][#909]]: ES contracts only, no separate MES status comparison |
+| Observed, all eight | A bar exists for the hour holding the last trade; this is activity in that hour, not the minute | Stored =h1= bars |
+| Inferred | The chapter wording and settlement procedure applied throughout 2024 | Bracketing by earlier filings and undated excerpts, and no later amendment found |
+| Computed | =R= and its session open | ADR-105 section 6 and the calendar |
 
 * How the sources were obtained, and their limits
 
@@ -32,29 +48,33 @@ recommendation; it decides nothing.
 - *No consolidated rulebook as of any date in 2024 was obtained.*
 - *The search for amendments was not exhaustive.* Finding none is not proof that
   none exists.
+- The digests below are of the files downloaded on 2027-01-02. The review of this
+  report was refused the same downloads (HTTP 403) and did not verify them.
 
 ** CFTC documents
 
 | Key | File under =https://www.cftc.gov/filings/= | SHA-256 (first 12) | What it is | Effective |
 |-----+-------------------------------------------+--------------------+------------+-----------|
 | F1 | [[https://www.cftc.gov/filings/ptc/ptc041519cmedcm003.pdf][ptc/ptc041519cmedcm003.pdf]] | 224f824a95ba | Initial listing of MES, with Chapter 353 | trade date 2019-05-06 |
-| F2 | [[https://www.cftc.gov/filings/ptc/ptc093020cmedcm002.pdf][ptc/ptc093020cmedcm002.pdf]] | cba1185a9edb | Rulebook appendix of 2020-09-30 with Chapters 353 and 358 in full | not stated in the file |
+| F2 | [[https://www.cftc.gov/filings/ptc/ptc093020cmedcm002.pdf][ptc/ptc093020cmedcm002.pdf]] | cba1185a9edb | CME 20-392: chapter appendix with Chapters 353 and 358 in full | trade date 2020-10-12 (from F2c) |
+| F2c | [[https://www.cftc.gov/filings/ptc/ptc093020cmedcm001.pdf][ptc/ptc093020cmedcm001.pdf]] | 9d1d0ce5f697 | CME 20-392 (1 of 2), dated 2020-09-25: cover of the amendments | trade date 2020-10-12 |
 | F3 | [[https://www.cftc.gov/filings/ptc/ptc030223cmedcm001.pdf][ptc/ptc030223cmedcm001.pdf]] | 6447d477429c | CME 23-128: unscheduled market holidays, Chapters 353 and 358 among others | 2023-03-15 |
 | F4 | [[https://www.cftc.gov/filings/orgrules/rule092420cmedcm001.pdf][orgrules/rule092420cmedcm001.pdf]] | 00a4dc1f178c | CME 20-018: daily settlement window moved to 14:59:30-15:00 Central | trade date 2020-10-26 |
 | F5 | [[https://www.cftc.gov/filings/ptc/ptc081021cmedcm003.pdf][ptc/ptc081021cmedcm003.pdf]] | 92fa1557fc75 | CME 21-344: delisting of the full-size contract; settlement procedure of ES and MES | 2021-09-19 |
-| F6 | [[https://www.cftc.gov/filings/orgrules/rules12122411284.pdf][orgrules/rules12122411284.pdf]] | 01441fdd3cf2 | CME 24-480: rounding of price-limit offsets, Chapter 358 | trade date 2025-01-13 |
+| F6 | [[https://www.cftc.gov/filings/orgrules/rules12122411288.pdf][orgrules/rules12122411288.pdf]] | cc8eaa37fea6 | CME 24-480 (2 of 2): rule text on rounding price-limit offsets, Chapter 358 | rule text from trade date 2025-01-13 |
 
 ** CME and NYSE pages, seen as search extracts
 
 | Key | Source |
 |-----+--------|
-| P1 | [[https://www.cmegroup.com/rulebook/CME/IV/350/358/358.pdf][Chapter 358]], undated current text |
-| P2 | [[https://www.cmegroup.com/rulebook/CME/IV/350/353/353.pdf][Chapter 353]], undated current text |
+| P1 | [[https://www.cmegroup.com/rulebook/CME/IV/350/358/358.pdf][Chapter 358]], undated indexed excerpts |
+| P2 | [[https://www.cmegroup.com/rulebook/CME/IV/350/353/353.pdf][Chapter 353]], undated indexed excerpts |
 | P3 | [[https://www.cmegroup.com/notices/ser/2023/02/SER-9163.pdf][CME SER-9163]], 2023-02-28, the notice of F3 |
 | P4 | [[https://www.cmegroup.com/notices/clearing/2024/01/Chadv24-011.pdf][CME clearing advisory 24-011]], 2024-01-10 |
 | P5 | [[https://www.cmegroup.com/trading/equity-index/rolldates.html][CME Equity Index Roll Dates]], current page |
 | P6 | [[https://ir.theice.com/press/news-details/2023/NYSE-Group-Announces-2024-2025-and-2026-Holiday-and-Early-Closings-Calendar/default.aspx][NYSE Group holiday calendar for 2024 to 2026]], 2023-11-10 |
 | P7 | [[https://ir.theice.com/press/news-details/2024/NYSE-Group-Announces-2025-2026-and-2027-Holiday-and-Early-Closings-Calendar/default.aspx][NYSE Group holiday calendar for 2025 to 2027]], 2024-11-08 |
+| P8 | CME product calendars, indexed extracts: [[https://www.cmegroup.com/CmeWS/mvc/ProductCalendar/Download.xls?productId=133][ES]] and [[https://www.cmegroup.com/CmeWS/mvc/ProductCalendar/Download.xls?productId=8667][MES]], headed 2027-01-02 |
 
 * Contract terms
 
@@ -67,9 +87,9 @@ recommendation; it decides nothing.
 Chicago time is the rules' time. The definition record of each of the eight
 contracts (below) gives the same increment (0.25), unit (50 or 5) and currency.
 
-*Applicability to 2024.* The value and increment are the same in the 2019 and
-2020 filings, in the per-contract records published for 2024, and in the current
-text. This brackets 2024; it is not a 2024 copy of the rule.
+*Applicability to 2024 is bracketed, not proven from rule text.* The value and
+increment are the same in the 2019 and 2020 filings, in the per-contract records
+published for 2024, and in the undated excerpts. None is a 2024 copy of the rule.
 
 * Termination of trading and final settlement
 
@@ -79,8 +99,8 @@ text. This brackets 2024; it is not a 2024 copy of the rule.
 | Unscheduled market holiday declared on that day | Terminates at the NYSE close on the preceding Business Day | Same |
 
 - Sources: F2 for the normal case in both chapters; F3 and P3 add the
-  unscheduled-holiday sentence from 2023-03-15, so it was in force for all eight
-  contracts; P1 and P2 agree.
+  unscheduled-holiday sentence from 2023-03-15; the excerpts P1 and P2 hold it.
+  That it was unchanged through 2024 is inferred.
 - The two normal-case wordings differ. They could differ in effect if the NYSE
   opened late. The extract of the MES Interpretations seen (P2) holds licensing
   text and no termination exception.
@@ -147,15 +167,25 @@ and no date of 2024 moves it.
 
 * Daily settlement (for ADR-105 section 5)
 
+Dated changes, from the filings:
+
 - From trade date 2020-10-26 the settlement period is 14:59:30 to 15:00:00
-  Central (F4).
-- From 2021-09-19, MES's daily settlement equals ES's, rounded to 0.25 (F5).
+  Central (F4). F4's text then settles ES and MES at the full-size contract's
+  price.
+- F5's redline shows that *before* its amendment MES already settled at ES's
+  price. When the anchor moved from the full-size contract to ES is not
+  established here.
+- From 2021-09-19 F5 changed the *rounding increment*, 0.10 to 0.25, with the
+  delisting of the full-size contract. It did not start MES tracking ES.
+
+Inferred to apply in 2024, because no later amendment was found:
+
 - The lead month's first tier is the volume-weighted average of outright Globex
   trades in that period; without trades, the bid/ask midpoint, then a carry
   calculation. The second month is settled from the calendar spread; back months
-  by carry (F5).
-- This confirms ADR-105's statements. No later amendment was found; see the limit
-  above. Trader holds no settlement series and this adds none.
+  by carry (F5). MES takes ES's settlement.
+- This agrees with ADR-105's statements. Trader holds no settlement series and
+  this adds none.
 
 * Trading hours and holidays of 2024
 
@@ -170,24 +200,32 @@ not repeat or extend that check.
 Not implemented; the owner approves it with the issue that uses it (#940).
 
 1. Value a future only when its *contract* is in a reviewed expiry table: symbol,
-   scheduled last trade instant, =R=, and the evidence. Today that is the eight
-   above. Any other contract, in any year, is refused as
-   =errUnsupportedInstrument= is now.
+   scheduled last trade instant, =R=, and the evidence. The eight above are the
+   candidates; none enters until the evidence limit is closed or accepted. Any
+   other contract, in any year, is refused as =errUnsupportedInstrument= is now.
 2. Do not extend the table by computing third Fridays. A new row needs the
    definition record, the exchange's calendar for that week and a check of rule
    amendments in force on that date.
 3. Refuse a run if a contract's definition record disagrees with its row.
 4. A scheduled holiday on a third Friday moves the last trade to the preceding
    Business Day. An unscheduled one moves it to the preceding day's NYSE close and
-   cannot be known in advance; it needs its own reviewed row after the fact, and
-   no run may use that knowledge before it was published.
+   cannot be known in advance.
+5. Fail closed: when a row cannot be reconciled with what was known as of the
+   replay time, the run is refused. A row reviewed later is a new record; it does
+   not rewrite an earlier run, and no run uses that knowledge before it was
+   published.
 
-Holiday cases seen in P6 and P7, neither of them built or verified as data:
+Holiday cases, neither built or verified as data and neither ready for the gate.
+They are at different evidence levels:
 
-| Contract month | Third Friday | Why | Expected last trade | Confirmation |
-|----------------+--------------+-----+---------------------+--------------|
-| June 2026 | 2026-06-19 | Juneteenth | 2026-06-18 | P5 lists 6/18 as the expiration |
-| June 2027 | 2027-06-18 | Juneteenth observed | 2027-06-17 | Rule and NYSE calendar (P7) only; no CME page seen |
+| Contract month | Third Friday | Holiday | Last trade | Evidence level |
+|----------------+--------------+---------+------------+----------------|
+| June 2026 | 2026-06-19 | Juneteenth | 2026-06-18 | *Corroborated*, past scheduled expiry: rule (P1, P2), NYSE calendar (P6), CME roll table (P5). The review also cites CME product calendars for ESM26 and MESM26; the extracts seen here did not show those rows |
+| June 2027 | 2027-06-18 | Juneteenth observed | 2027-06-17 | *Conflicting CME excerpts*, future date: product calendars list 06-17 for ESM27 and MESM27 (P8); the roll table lists 6/18 (P5). The rule and P7 favour 06-17 |
+
+For June 2027 the conflict is recorded, not resolved: it needs a contract-specific
+check of the product calendar and definition record. A generic roll table is not
+evidence of one contract's last trade.
 
 *A known code limit follows from this.* =marketdata.FuturesContract.LastTradeDate=
 and the CME calendar's expiry always use the third Friday. The Databento download
@@ -199,10 +237,10 @@ a contract had stopped. It affects none of the eight. It must be fixed before a
 
 | Item | Effect | What would close it |
 |------+--------+---------------------|
-| No 2024 copy of Chapters 353 and 358 | #935 is met only as bracketed above | A CME rulebook archive or dated copy, obtained by a person, or the owner accepting the bracket |
+| No 2024 copy of Chapters 353 and 358 | #935 is not met; the eight rows are candidates | Dated governing text or an effective amendment trail, or the owner accepting the bracket |
 | CME pages read only as extracts | Text outside the extracts is unread | Reading the chapters in a browser |
-| Amendment search not exhaustive | An unnoticed 2024 amendment is possible | CME's 2024 filing index reviewed for both chapters |
-| Price limits and halts | Not verified for 2024 and not modelled (ADR-105 section 1). F6 shows they changed after 2024 | Only if a model of them is proposed |
+| Amendment search not exhaustive | An unnoticed 2024 amendment is possible | A trail for both chapters and the settlement procedure, starting from [[https://www.cmegroup.com/content/dam/cmegroup/market-regulation/rule-filings/2024/cftc-rule-filings-2024.pdf][CME's 2024 filings index]] (not reviewed in full here) |
+| Price limits and halts | Not verified for 2024 and not modelled (ADR-105 section 1). F6 changed rule text from 2025 to match what CME calls long-standing practice (0.25 rounding), so it does not show that actual limits changed then | Only if a model of them is proposed |
 | Expiry quotations of 2024 | Values not verified; ADR-105 does not use them | Only for cash settlement at expiry |
 | Other years | Unverified | The gate above |
 
