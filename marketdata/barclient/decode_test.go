@@ -1,6 +1,11 @@
 package barclient_test
 
 import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -347,4 +352,77 @@ func TestDecodeUnverified_TheCoverageState(t *testing.T) {
 
 		assert.ErrorIs(t, err, barclient.ErrMismatch)
 	})
+}
+
+func TestDecode_RefusesContractAndAdjustedPricesThatDoNotFit(t *testing.T) {
+	price := ohlc("5160", "5160", "5160", "5160")
+	envelope := func(continuity any, contract string, adjusted any) []byte {
+		env := map[string]any{"source": "databento", "instrument": "ES", "interval": "h1",
+			"from": "2024-03-11T00:00:00Z", "to": "2024-03-12T00:00:00Z",
+			"coverage": map[string]any{"from": "2024-03-11T00:00:00Z", "complete": true},
+			"bars": []any{map[string]any{"time": "2024-03-11T00:00:00Z", "available_at": "2024-03-11T01:00:00Z", "volume": 1,
+				"trade": price, "contract": contract, "adjusted": adjusted}}}
+		if continuity != nil {
+			env["continuity"] = continuity
+		}
+		b, err := json.Marshal(env)
+		require.NoError(t, err)
+		return b
+	}
+	good := map[string]any{"root": "ES", "switch": "expiry-week-monday-v1", "adjustment": "forward-additive-v1", "fingerprint": "sha256:x",
+		"contracts": []any{map[string]any{"symbol": "ESM2024", "cumulative_offset": "60"}}}
+	want := ohlc("5100", "5100", "5100", "5100")
+
+	got, err := barclient.Decode(envelope(good, "ESM2024", want))
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ESM2024"}, got.Contracts)
+	assert.Equal(t, "ES", got.Bars[0].Instrument)
+	require.Len(t, got.Adjusted, 1)
+	assert.Equal(t, "5100", got.Adjusted[0].Close.String())
+	for name, body := range map[string][]byte{
+		"wrong adjusted":   envelope(good, "ESM2024", price),
+		"no adjusted":      envelope(good, "ESM2024", nil),
+		"unknown contract": envelope(good, "ESU2024", want),
+		"no continuity":    envelope(nil, "ESM2024", want),
+		"empty continuity": envelope(map[string]any{"root": "ES"}, "ESM2024", want),
+		"unreadable":       envelope("x", "ESM2024", want),
+		"another root":     envelope(map[string]any{"root": "MES", "switch": "s", "adjustment": "none", "fingerprint": "f"}, "ESM2024", want),
+	} {
+		_, err := barclient.Decode(body)
+		assert.Error(t, err, name)
+	}
+}
+
+func TestClient_RefusesAContinuousResponseThatDoesNotFollowTheRequest(t *testing.T) {
+	body := func(continuity string) string {
+		return `{"source":"databento","instrument":"ES","interval":"h1","from":"2024-03-11T00:00:00Z","to":"2024-03-12T00:00:00Z","bars":[]` + continuity + `}`
+	}
+	said := `,"continuity":{"root":"ES","switch":"expiry-week-monday-v1","adjustment":"none","fingerprint":"sha256:x"}`
+	from := time.Date(2024, 3, 11, 0, 0, 0, 0, time.UTC)
+	for name, c := range map[string]struct {
+		body string
+		req  barclient.Request
+		ok   bool
+	}{
+		"followed":         {body(said), barclient.Request{Adjustment: marketdata.AdjustNone}, true},
+		"defaults named":   {body(said), barclient.Request{}, true},
+		"no continuity":    {body(""), barclient.Request{}, false},
+		"other adjustment": {body(said), barclient.Request{Adjustment: marketdata.AdjustForwardAdditiveV1}, false},
+		"other switch":     {body(said), barclient.Request{Switch: "volume-crossover-v1"}, false},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, string(c.req.Adjustment), r.URL.Query().Get("adjustment"))
+			assert.Equal(t, string(c.req.Switch), r.URL.Query().Get("switch"))
+			_, _ = io.WriteString(w, c.body)
+		}))
+		c.req.Instrument, c.req.Interval, c.req.From, c.req.To = "ES", "h1", from, from.Add(24*time.Hour)
+		_, err := barclient.Client{BaseURL: srv.URL}.Bars(context.Background(), c.req)
+		srv.Close()
+		if c.ok {
+			assert.NoError(t, err, name)
+		} else {
+			assert.ErrorIs(t, err, barclient.ErrMismatch, name)
+		}
+	}
 }

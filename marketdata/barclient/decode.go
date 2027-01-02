@@ -39,6 +39,9 @@ const (
 	sessionAsRecorded = "as_recorded"
 )
 
+// sourceDatabento is the source continuous futures series are read from.
+const sourceDatabento = "databento"
+
 // Errors, classifiable with errors.Is.
 var (
 	// ErrNextCursor reports a saved page that is not the last: Decode cannot follow
@@ -143,6 +146,18 @@ type Result struct {
 	// Coverage and Data are the raw blocks of the only page; they are nil for a
 	// result of several pages, which are in Pages.
 	Coverage, Data json.RawMessage
+
+	// Continuity, Contracts and Adjusted are set for a continuous futures series
+	// only (ADR-104). Continuity names the choices used, the contracts and the
+	// rolls. Bars hold each contract's actual prices and, being one series, the
+	// root as their instrument; Contracts[i] is the dated contract of Bars[i],
+	// and Adjusted[i] its prices for indicators. Use Adjusted for indicators and
+	// the actual prices of one contract for fills and profit: across a switch the
+	// actual prices step by the difference of two contracts.
+	Continuity *marketdata.Continuity
+	Contracts  []string
+	Adjusted   []marketdata.OHLC
+	continuity json.RawMessage
 }
 
 // wireBar exists only to map available_at, to take the instrument from the
@@ -156,6 +171,8 @@ type wireBar struct {
 	Ask         *marketdata.OHLC `json:"ask"`
 	Mid         *marketdata.OHLC `json:"mid"`
 	Trade       *marketdata.OHLC `json:"trade"`
+	Contract    string           `json:"contract"`
+	Adjusted    *marketdata.OHLC `json:"adjusted"`
 }
 
 type wireEnvelope struct {
@@ -172,6 +189,7 @@ type wireEnvelope struct {
 	NextCursor  string          `json:"next_cursor"`
 	Coverage    json.RawMessage `json:"coverage"`
 	Data        json.RawMessage `json:"data"`
+	Continuity  json.RawMessage `json:"continuity"`
 }
 
 // Decode reads one saved response envelope and accepts it only if it is shown to
@@ -258,6 +276,10 @@ func decodePage(src []byte) (Result, string, error) {
 		}
 		s.Bars = append(s.Bars, b)
 	}
+	continuity, contracts, adjusted, err := decodeContinuity(env, s.Bars)
+	if err != nil {
+		return Result{}, "", err
+	}
 	// Series.Validate, which validates each bar with Bar.Validate, is the only
 	// validator of the rows; there is no second one here.
 	if err := s.Validate(); err != nil {
@@ -318,7 +340,41 @@ func decodePage(src []byte) (Result, string, error) {
 		Series: s, From: env.From, To: env.To, AsOf: env.AsOf, Session: env.Session, ExcludedBars: cov.Summary.ExcludedBars, RetrievedAt: env.RetrievedAt,
 		Version: p.Version, Fingerprint: p.Fingerprint, ArchiveFingerprint: p.ArchiveFingerprint, Complete: p.Complete, Qualification: p.Qualification,
 		Pages: []Page{p}, Coverage: p.Coverage, Data: p.Data,
+		Continuity: continuity, Contracts: contracts, Adjusted: adjusted, continuity: clone(env.Continuity),
 	}, env.NextCursor, nil
+}
+
+// decodeContinuity reads the continuity of a continuous series and each bar's
+// contract and adjusted prices, which must be what the continuity makes of the
+// bar's actual ones. Without a continuity no bar may carry either.
+func decodeContinuity(env wireEnvelope, bars []marketdata.Bar) (*marketdata.Continuity, []string, []marketdata.OHLC, error) {
+	if len(env.Continuity) == 0 || bytes.Equal(env.Continuity, []byte("null")) {
+		for _, wb := range env.Bars {
+			if wb.Contract != "" || wb.Adjusted != nil {
+				return nil, nil, nil, fmt.Errorf("%w: a contract or adjusted prices without a continuity", ErrMismatch)
+			}
+		}
+		return nil, nil, nil, nil
+	}
+	var c marketdata.Continuity
+	if err := json.Unmarshal(env.Continuity, &c); err != nil {
+		return nil, nil, nil, fmt.Errorf("barclient: decode continuity: %w", err)
+	}
+	if c.Root != env.Instrument || c.Switch == "" || c.Adjustment == "" || c.Fingerprint == "" {
+		return nil, nil, nil, fmt.Errorf("%w: the continuity does not say what was read", ErrMismatch)
+	}
+	contracts, adjusted := make([]string, len(bars)), make([]marketdata.OHLC, len(bars))
+	for i, wb := range env.Bars {
+		b := bars[i]
+		b.Instrument = wb.Contract
+		want, err := c.Adjust(b)
+		if err != nil || wb.Adjusted == nil || *wb.Adjusted != want {
+			return nil, nil, nil, fmt.Errorf("%w: bar %s: the contract or adjusted prices do not fit the continuity",
+				ErrMismatch, b.Time.UTC().Format(time.RFC3339))
+		}
+		contracts[i], adjusted[i] = wb.Contract, want
+	}
+	return &c, contracts, adjusted, nil
 }
 
 func clone(b json.RawMessage) json.RawMessage {

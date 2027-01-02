@@ -46,6 +46,11 @@ type Request struct {
 	// The default is the server's: the regular session, without the quote bars of
 	// the weekly close.
 	AsRecorded bool
+	// Switch and Adjustment choose how a continuous futures series is read
+	// (ADR-104): instrument ES or MES. Each is independent, and empty takes the
+	// server's default, which Result.Continuity names.
+	Switch     marketdata.SwitchRule
+	Adjustment marketdata.PriceAdjustment
 }
 
 // Client reads bars from a Trader server. The zero HTTP uses a client with a
@@ -100,6 +105,13 @@ func (c Client) Bars(ctx context.Context, req Request) (Result, error) {
 	}
 	if req.AsRecorded {
 		q.Set("session", sessionAsRecorded)
+	}
+
+	if req.Switch != "" {
+		q.Set("switch", string(req.Switch))
+	}
+	if req.Adjustment != "" {
+		q.Set("adjustment", string(req.Adjustment))
 	}
 
 	var out Result
@@ -178,6 +190,16 @@ func checkPage(req Request, p Result) error {
 	case req.AsRecorded != (p.Session == sessionAsRecorded):
 		return fmt.Errorf("%w: session", ErrMismatch)
 	}
+	_, root := marketdata.FuturesRootOf(strings.ToUpper(req.Instrument))
+	continuous := root && (req.Source == "" || strings.EqualFold(req.Source, sourceDatabento))
+	switch c := p.Continuity; {
+	case c == nil && (continuous || req.Switch != "" || req.Adjustment != ""):
+		return fmt.Errorf("%w: no continuity", ErrMismatch)
+	case c != nil && req.Switch != "" && c.Switch != req.Switch:
+		return fmt.Errorf("%w: switch rule", ErrMismatch)
+	case c != nil && req.Adjustment != "" && c.Adjustment != req.Adjustment:
+		return fmt.Errorf("%w: price adjustment", ErrMismatch)
+	}
 	return nil
 }
 
@@ -193,6 +215,9 @@ func (r *Result) join(p Result) error {
 	if !sameJSON(r.Pages[0].Data, p.Pages[0].Data) {
 		return fmt.Errorf("%w: data differs between pages", ErrMismatch)
 	}
+	if !sameJSON(r.continuity, p.continuity) {
+		return fmt.Errorf("%w: continuity differs between pages", ErrMismatch)
+	}
 	// Each page is validated on its own; only the order across the boundary is left.
 	if n := len(r.Bars); n > 0 && len(p.Bars) > 0 {
 		prev, next := r.Bars[n-1], p.Bars[0]
@@ -202,6 +227,8 @@ func (r *Result) join(p Result) error {
 		}
 	}
 	r.Bars = append(r.Bars, p.Bars...)
+	r.Contracts = append(r.Contracts, p.Contracts...)
+	r.Adjusted = append(r.Adjusted, p.Adjusted...)
 	r.Pages = append(r.Pages, p.Pages...)
 	r.Complete = r.Complete && p.Complete
 	r.Qualification = combine(r.Qualification, p.Qualification)

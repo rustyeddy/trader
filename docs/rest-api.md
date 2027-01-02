@@ -31,6 +31,8 @@ trader serve --listen 127.0.0.1:9000 --data-root /srv/data
 | `as_of` | no | RFC 3339; keep only the bars that were available at that instant (see Look-ahead) |
 | `partial` | no | `true` (default) serves what exists and describes what is missing; `false` is strict |
 | `session` | no | `regular` (default) or `as_recorded`, a diagnostic (see [Regular session](#regular-session)) |
+| `switch` | no | continuous futures only: `expiry-week-monday-v1` (default) (see [Continuous futures series](#continuous-futures-series)) |
+| `adjustment` | no | continuous futures only: `forward-additive-v1` (default) or `none` |
 
 An unknown or repeated parameter is a `400`, so a typo is never silently ignored.
 
@@ -173,12 +175,69 @@ to `to` (the whole range on the first page, only what remains on a later one), w
 (`stooq`, `alpaca`, `composite`) hold exchange sessions only, so the two selections are the
 same for them.
 
+## Continuous futures series
+
+`instrument=ES` or `instrument=MES`, with `source=databento` or no `source`, reads the
+contracts of that root joined when read (ADR-104). Nothing is stored for it.
+`interval` is `h1` or `d1`. A dated contract, such as `ESH2024`, is read as before.
+
+Two choices are made per request, each on its own:
+
+- `switch`, which contract is active. `expiry-week-monday-v1`: the next quarterly
+  contract from the session of the Monday of the expiring contract's expiry week
+  (the first trade date after it, when that is a holiday), opening 18:00 New York
+  the evening before.
+- `adjustment`, the prices given for indicators. `forward-additive-v1` subtracts
+  from each contract the sum of the roll offsets from the first contract held;
+  `none` gives actual prices. A roll's offset is the new close minus the old close
+  in the latest hour both have in the trade date before the switch. It is available
+  when the last expected hour of that date is.
+
+Another value, or either parameter on any other series, is `400 invalid_request`.
+
+Each bar has two more fields: `contract`, the dated contract it is of, and
+`adjusted`, its prices for indicators. `trade` stays that contract's **actual**
+prices: take fills and profit from those, never from `adjusted`. The response has
+`continuity`, the same on every page:
+
+```json
+"continuity": {
+  "root": "ES",
+  "switch": "expiry-week-monday-v1",
+  "adjustment": "forward-additive-v1",
+  "first_contract": "ESH2024",
+  "contracts": [
+    {"symbol": "ESH2024", "version": "...", "snapshot_fingerprint": "sha256:...",
+     "hourly_version": "...", "cumulative_offset": "0"},
+    {"symbol": "ESM2024", "version": "...", "snapshot_fingerprint": "sha256:...",
+     "hourly_version": "...", "cumulative_offset": "64.25"}
+  ],
+  "rolls": [
+    {"trade_date": "2024-03-11", "switch_at": "2024-03-10T22:00:00Z", "from": "ESH2024", "to": "ESM2024",
+     "offset": {"measured_at": "2024-03-08T21:00:00Z", "from_close": "5132", "to_close": "5196.25",
+                "difference": "64.25", "available_at": "2024-03-08T22:00:00Z"}}
+  ],
+  "fingerprint": "sha256:..."
+}
+```
+
+A roll has no `offset` with `none`, before the offset is available at `as_of`, or
+when no bar of the read needs it and it cannot be taken. `data.snapshot_fingerprint`
+is `continuity.fingerprint`.
+
+Coverage judges each contract only while it is active: a gap names its `instrument`
+and is never filled from another contract, and a contract not held is missing.
+Missing bars at the ends are gaps too, so there is no `missing_tail`. Unlike a
+single series, `complete` counts only what was due by `as_of`. A forward-adjusted
+read that needs an offset when the two contracts share no hour is
+`422 no_roll_offset`.
+
 ## Pages never repeat or skip
 
 Follow `next_cursor` until it is absent. The same request always returns the same
 bars, and the pages together are exactly the whole range. A cursor only works with the
-query it came from (`instrument`, `interval`, `from`, `to`, `as_of`, `partial`, `session`;
-`limit` may change); anything else is a `400`. A cursor issued before the session
+query it came from (`instrument`, `interval`, `from`, `to`, `as_of`, `partial`, `session`,
+`switch`, `adjustment`; `limit` may change); anything else is a `400`. A cursor issued before the session
 selection existed is also a `400 invalid_cursor`: restart the query without a cursor.
 
 ## Coverage: missing data is never hidden
@@ -599,6 +658,7 @@ Every error is `{"error": {"code": "...", "message": "..."}}`, and `no_data`,
 | 404 | `not_enrolled` | withdraw of a series that is not enrolled |
 | 405 | `method_not_allowed` | a method the endpoint does not take (bars take only `GET`) |
 | 409 | `refresh_running` | a refresh or dataset request is already running |
+| 422 | `no_roll_offset` | a continuous futures read whose roll offset cannot be taken |
 | 422 | `unsupported` | enroll of a series no source supplies |
 | 422 | `incomplete` | `partial=false` and the range is not complete |
 | 422 | `mixed_series` | months of the range come from different snapshots or descriptions; rebuild the series |
@@ -650,6 +710,12 @@ res, err := c.Bars(ctx, barclient.Request{Instrument: "EURUSD", Interval: "h1", 
   no other validator), with exact `num.Price` prices decoded by `num.Price`'s own JSON.
   A price that does not decode, or a basis object sent with no prices, is `ErrInvalidBar`. On any error the result is
   empty: a partial result is never returned.
+- `Request.Switch` and `Request.Adjustment` choose a [continuous futures
+  series](#continuous-futures-series). The result then has `Continuity`, and
+  `Contracts[i]` and `Adjusted[i]` for `Bars[i]`. The bars are one `marketdata.Series`
+  of the root and hold **actual** prices, which step at each switch: give indicators
+  `Adjusted`. An adjusted price that the continuity does not account for, or a
+  response that does not follow the request's choices, is `ErrMismatch`.
 - `Request.AsRecorded` asks for `session=as_recorded`. `Result.Session` is the selection
   the server reported and `Result.ExcludedBars` the first page's count. A response of the
   other selection, or an `AsRecorded` request a server does not echo, is `ErrMismatch`. So
