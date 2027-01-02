@@ -102,7 +102,7 @@ func TestDataBuildDatabento_AMissingHourSucceeds(t *testing.T) {
 	out, _, err := runApp(t, databentoApp(), esArgs(root, "build")...)
 
 	require.NoError(t, err)
-	assert.Contains(t, out, "ESH2024: 1 expected hours have no good bar; trader data audit lists them\n")
+	assert.Contains(t, out, "ESH2024: 1 expected hour without a good bar; trader data audit --allow-missing --allow-bad lists them\n")
 	_, _, err = runApp(t, databentoApp(), esArgs(root, "status", esRange...)...)
 	assert.Error(t, err)
 }
@@ -115,7 +115,7 @@ func TestDataBuildDatabento_ABadRowIsPublishedAndFails(t *testing.T) {
 
 	assert.ErrorIs(t, err, errBadRecords)
 	assert.Contains(t, out, "good 16, bad 1\n")
-	assert.Contains(t, out, "ESH2024: 1 bad records\n")
+	assert.Contains(t, out, "ESH2024: 1 bad record\n")
 	_, _, err = runApp(t, databentoApp(), esArgs(root, "status", append(esRange, "--allow-bad")...)...)
 	assert.NoError(t, err, "published")
 }

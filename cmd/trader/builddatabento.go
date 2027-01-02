@@ -70,10 +70,10 @@ func (a *app) runBuildDatabento(cmd *cobra.Command, f buildFlags) error {
 		say("total: built %d, unchanged %d, replaced %d; good bars %d\n",
 			counts[service.Built], counts[service.Unchanged], counts[service.Replaced], good)
 		if built.Missing > 0 {
-			say("%s: %d expected hours have no good bar; trader data audit lists them\n", symbol, built.Missing)
+			say("%s: %s without a good bar; trader data audit --allow-missing --allow-bad lists them\n", symbol, plural(built.Missing, "expected hour"))
 		}
 		if built.Bad > 0 {
-			say("%s: %d bad records\n", symbol, built.Bad)
+			say("%s: %s\n", symbol, plural(built.Bad, "bad record"))
 			err = fmt.Errorf("%w: %d", errBadRecords, built.Bad)
 		}
 	}

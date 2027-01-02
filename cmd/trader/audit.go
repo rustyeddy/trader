@@ -68,7 +68,7 @@ For each instrument it combines:
            canonical validity (duplicate or out-of-order times, invalid OHLC). A
            stooq, alpaca, composite or databento series is built from one snapshot, not raw
            partition by partition: the cross-check is skipped and the report says so; its
-           duplicate dates and other rejected rows are the bad records of its
+           duplicate bars and other rejected rows are the bad records of its
            months, counted by reason
 
 ` + sourceHelp + `

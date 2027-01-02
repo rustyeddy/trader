@@ -121,7 +121,7 @@ from the raw months trader data download --source databento wrote (ADR-103):
 The raw months must be one download. They are archived as one snapshot under
 databento/snapshots/ESH2024/ and the whole series is published at once as a new
 version. A missing hour or a bad row does not stop it: nothing is filled, the
-hour stays a gap (trader data audit lists them) and the row a bad record, and
+hour stays a gap (trader data audit --allow-missing --allow-bad lists them) and the row a bad record, and
 with bad records the command fails after publishing. A download that lacks a bar
 already published publishes nothing. Prices are unadjusted, a bar is available
 when its hour ends, and the calendar covers trade dates to 2024-12-31.
@@ -153,9 +153,9 @@ when its hour ends, and the calendar covers trade dates to 2024-12-31.
 	fl.StringVar(&f.config, "config", "", configFlagUsage)
 	fl.StringVar(&f.dataRoot, "data-root", "", "data root (default: "+envDataRoot+", then marketdata.root in the config file, then "+store.DefaultRoot+")")
 	fl.StringSliceVar(&f.instruments, "instrument", nil, "instrument, such as EURUSD; repeat or separate with commas (default: marketdata.instruments)")
-	fl.StringVar(&f.interval, "interval", "", "h1 or d1 (default: marketdata.interval)")
-	fl.StringVar(&f.from, "from", "", "first instant, UTC: YYYY-MM-DD or RFC 3339 (required)")
-	fl.StringVar(&f.to, "to", "", "end of the range, exclusive, UTC: YYYY-MM-DD or RFC 3339 (required)")
+	fl.StringVar(&f.interval, "interval", "", "h1 or d1 (default: marketdata.interval for oanda; each other source has one interval)")
+	fl.StringVar(&f.from, "from", "", "first instant, UTC: YYYY-MM-DD or RFC 3339 (oanda only, required)")
+	fl.StringVar(&f.to, "to", "", "end of the range, exclusive, UTC: YYYY-MM-DD or RFC 3339 (oanda only, required)")
 	fl.StringVar(&s.source, "source", "oanda", "where the raw data came from: oanda, stooq, alpaca or databento; or composite, composed from stooq and alpaca")
 	fl.StringVar(&s.input, "input", "", "stooq: the file to read, relative to the data root (required)")
 	fl.StringVar(&s.member, "member", "", "stooq: the symbol's file inside a ZIP input")
