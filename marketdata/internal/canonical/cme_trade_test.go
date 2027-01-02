@@ -138,6 +138,15 @@ func TestCMEDispatch_CountAndFirst(t *testing.T) {
 	// A contract far past the calendar is not taken to have expired.
 	_, err = CountTradeExpected(cal, "ESH2030", "", utc(2025, 6, 2, 12), utc(2025, 6, 3, 12), later, nil)
 	assert.ErrorIs(t, err, ErrOutsideCalendar)
+
+	// Wholly after a contract past the calendar expired, there is nothing to ask.
+	from, to := utc(2030, 6, 3, 0), utc(2030, 7, 1, 0)
+	n, err := CountTradeExpected(cal, "ESH2030", "", from, to, utc(2031, 1, 1, 0), nil)
+	require.NoError(t, err)
+	assert.Zero(t, n)
+	_, ok, err = FirstTradeSessionIn(cal, "ESH2030", "", from, to, utc(2031, 1, 1, 0))
+	require.NoError(t, err)
+	assert.False(t, ok)
 }
 
 func TestCMEDispatch_Latest(t *testing.T) {
@@ -154,6 +163,12 @@ func TestCMEDispatch_Latest(t *testing.T) {
 
 	_, err = LatestTradeSession(cal, "ESH2025", "", utc(2025, 2, 3, 12))
 	assert.ErrorIs(t, err, ErrOutsideCalendar, "a live time past the end")
+	// Also when the walk back would pass the daily break into the span.
+	_, err = LatestTradeSession(cal, "ESH2025", "", cmeTime(t, 2024, time.December, 31, 18, 30))
+	assert.ErrorIs(t, err, ErrOutsideCalendar)
+	s, err = LatestTradeSession(cal, "ESH2025", "", cmeTime(t, 2024, time.December, 31, 18, 0))
+	require.NoError(t, err)
+	assert.Equal(t, cmeTime(t, 2024, time.December, 31, 16, 0), s.Open, "at the end, not past it")
 }
 
 func TestCMEDispatch_NextOpening(t *testing.T) {
@@ -171,4 +186,5 @@ func TestCMEDispatch_NextOpening(t *testing.T) {
 	for _, at := range []time.Time{cmeHour(t, time.March, 15, 10), utc(2027, 1, 1, 0)} {
 		assert.Equal(t, 9999, next("ESH2024", at).Year(), "no bar after expiry")
 	}
+	assert.Equal(t, 9999, next("ESH2030", utc(2030, 6, 3, 0)).Year(), "no bar after expiry past the calendar")
 }

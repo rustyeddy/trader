@@ -63,7 +63,8 @@ func TradeGapsWith(calendar, instrument string, bars []marketdata.Bar, known fun
 // LatestTradeSession is LatestUSEquitySession for the named calendar. Under the
 // CME calendar it is the latest expected hour of the contract that is over at
 // now, as a Session of that hour; an expired contract has one after the
-// calendar's end too.
+// calendar's end too, and a contract still trading then is ErrOutsideCalendar for
+// a now past it.
 func LatestTradeSession(calendar, instrument, policy string, now time.Time) (Session, error) {
 	switch calendar {
 	case CalendarUSEquityV3:

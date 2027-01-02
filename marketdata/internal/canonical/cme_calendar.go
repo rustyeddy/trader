@@ -59,10 +59,15 @@ func (c CMEContract) lastTrade(ny *time.Location) (time.Time, error) {
 	if c.Year < 1 || c.Month < time.January || c.Month > time.December {
 		return time.Time{}, fmt.Errorf("%w: contract year %d month %d", ErrMalformedData, c.Year, int(c.Month))
 	}
-	year := min(c.Year, cmeLastDate.Year()+1)
-	first := time.Date(year, c.Month, 1, 0, 0, 0, 0, time.UTC)
+	return cmeExpiry(min(c.Year, cmeLastDate.Year()+1), c.Month, ny), nil
+}
+
+// cmeExpiry is 09:30 New York on the third Friday of month in year, which must be
+// small enough for time.Time: a symbol's four digits always are.
+func cmeExpiry(year int, month time.Month, ny *time.Location) time.Time {
+	first := time.Date(year, month, 1, 0, 0, 0, 0, time.UTC)
 	friday := 1 + (int(time.Friday)-int(first.Weekday())+7)%7
-	return time.Date(year, c.Month, friday+14, 9, 30, 0, 0, ny), nil
+	return time.Date(year, month, friday+14, 9, 30, 0, 0, ny)
 }
 
 // CMESession is the session of one CME trade date, in UTC.
@@ -249,20 +254,16 @@ func cmeContractOf(symbol string) (CMEContract, error) {
 var cmeFarFuture = time.Date(9999, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 // cmeDispatch is what the calendar dispatch needs of an instrument: its contract,
-// the pinned zone and when its trading ends. A contract year that lastTrade holds
-// at an earlier one has not ended within any time the calendar can judge, so
-// nothing is cut for it: its end is cmeFarFuture.
+// the pinned zone and when its trading ends. The end is that of the contract's own
+// year, also past the calendar, where lastTrade holds it at an earlier one.
 func cmeDispatch(instrument string) (c CMEContract, ny *time.Location, last time.Time, err error) {
 	if c, err = cmeContractOf(instrument); err != nil {
 		return c, nil, time.Time{}, err
 	}
-	if ny, last, _, err = cmeLoad(c); err != nil {
+	if ny, _, _, err = cmeLoad(c); err != nil {
 		return c, nil, time.Time{}, err
 	}
-	if c.Year > cmeLastDate.Year()+1 {
-		last = cmeFarFuture
-	}
-	return c, ny, last, nil
+	return c, ny, cmeExpiry(c.Year, c.Month, ny), nil
 }
 
 // ceilHour is the first whole hour at or after t, in UTC.
@@ -308,9 +309,15 @@ func cmeSessionOfHour(h time.Time) Session {
 
 // latestCMEHour is LatestTradeSession for the CME calendar.
 func latestCMEHour(instrument string, now time.Time) (Session, error) {
-	c, _, last, err := cmeDispatch(instrument)
+	c, ny, last, err := cmeDispatch(instrument)
 	if err != nil {
 		return Session{}, err
+	}
+	// A contract still trading at the calendar's end has hours after it that the
+	// calendar cannot judge, so no hour is known to be the latest.
+	if _, end := cmeBounds(ny); last.After(end) && now.After(end) {
+		return Session{}, fmt.Errorf("%w: %s, %s ends at %s", ErrOutsideCalendar, now.UTC().Format(time.RFC3339),
+			CalendarCMEEquityIndexV1, end.UTC().Format(time.RFC3339))
 	}
 	h := now.UTC().Add(-time.Hour).Truncate(time.Hour)
 	// The last hour that opens before the contract's last trade.
