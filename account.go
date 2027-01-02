@@ -153,8 +153,8 @@ func (r riskRoom) over(risk num.Money) (bool, error) {
 }
 
 // grossNotional is the notional of every open position at its latest mark, in
-// the account currency: units times mark, or units for a pair whose base is the
-// account currency (ADR-096), whatever the direction, so nothing offsets.
+// the account currency (market.notional), whatever the direction, so nothing
+// offsets.
 func (act *account) grossNotional() (num.Money, error) {
 	total, err := zeroMoneyOf(act.currency)
 	if err != nil {
@@ -162,7 +162,7 @@ func (act *account) grossNotional() (num.Money, error) {
 	}
 	for _, sym := range act.positionSymbols() {
 		pos := act.positions[sym]
-		n, err := act.market(sym).unitNotional(pos.markPrice, act.currency).MulQuantity(pos.units, act.currency)
+		n, err := act.market(sym).notional(pos.markPrice, pos.units, act.currency)
 		if err != nil {
 			return num.Money{}, err
 		}
@@ -336,6 +336,11 @@ func (act *account) size(o *order, reserved reservation) error {
 	m, ok := act.markets.lookup(o.instrument)
 	if !ok {
 		return fmt.Errorf("size %s: %w: %q", o.action, errUnknownInstrument, o.instrument)
+	}
+	// Sizing, admission and risk amounts do not yet apply the contract
+	// multiplier, so every order for a future is refused (ADR-105).
+	if m.isFuture() {
+		return fmt.Errorf("size %s: %w: orders for a future are not enabled: %s", o.action, errUnsupportedInstrument, m.key)
 	}
 	if !m.valuedIn(act.currency) {
 		return fmt.Errorf("size %s: %w: %s is quoted in %s and its base is %s, the account holds %s",
@@ -932,6 +937,9 @@ func (a *account) applyFill(o *order, p num.Price, at time.Time, others reservat
 		// order fills later, after equity may have fallen. The instruction is
 		// never resized: it fills as submitted or is rejected.
 		m := a.market(o.instrument)
+		if m.isFuture() {
+			return fmt.Errorf("fill %s: %w: orders for a future are not enabled: %s", o.action, errUnsupportedInstrument, m.key)
+		}
 		need, err := a.markets.marginFor(o.instrument, o.units, p, a.currency)
 		if err != nil {
 			return err
@@ -1140,14 +1148,23 @@ func (act *account) unrealizedOf(pos *position) (num.Money, error) {
 }
 
 // pnlAt is the profit or loss of pos valued at exit, in the account currency: in
-// the quote currency, then converted at q in a converted market, a gain at the ask
-// and a loss at the bid (market.toAccount). The conversion is zero for a market
-// that needs none.
+// the quote currency, times the market's contract multiplier, then converted at q
+// in a converted market, a gain at the ask and a loss at the bid
+// (market.toAccount). The conversion is zero for a market that needs none. This
+// is the only place profit and loss gets the multiplier.
 func (act *account) pnlAt(pos *position, exit num.Price, q bidAsk) (num.Money, conversion, error) {
 	m := act.market(pos.instrument)
+	for _, p := range []num.Price{pos.entryPrice, exit} {
+		if err := m.checkHolding(p, pos.units); err != nil {
+			return num.Money{}, conversion{}, fmt.Errorf("pnl of %s: %w", pos.instrument, err)
+		}
+	}
 	pnl, err := pos.pnlAt(exit, m.quote)
 	if err != nil {
 		return num.Money{}, conversion{}, err
+	}
+	if pnl, err = pnl.MulRate(m.multiplier); err != nil {
+		return num.Money{}, conversion{}, fmt.Errorf("pnl of %s: %w", pos.instrument, err)
 	}
 	return m.toAccount(pnl, act.currency, q)
 }
@@ -1157,8 +1174,9 @@ func (act *account) pnlAt(pos *position, exit num.Price, q bidAsk) (num.Money, c
 // quantity times a price difference needs no rounding. Cents appear only when
 // it is printed, floored toward a larger loss (ADR-086).
 //
-// It excludes spread and commission. It is in currency, the market's quote
-// currency; account.pnlAt converts it into the account's.
+// It excludes spread and commission, and any contract multiplier. It is in
+// currency, the market's quote currency; account.pnlAt applies the multiplier and
+// converts it into the account's.
 func (p *position) pnlAt(exit num.Price, currency num.Currency) (num.Money, error) {
 	dist, above, err := priceDiff(exit, p.entryPrice)
 	if err != nil {

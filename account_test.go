@@ -702,6 +702,206 @@ func TestAccount_Size_Open_UnrealizedLossShrinksTheRiskBudget(t *testing.T) {
 	assert.Equal(t, qty(818), o.units, "floor(900 / 1.1)")
 }
 
+// futuresMarkets is ESH2024, ESM2024 and MESH2024 at 10% margin (ADR-105).
+func futuresMarkets(t *testing.T) *catalog {
+	t.Helper()
+	c, err := newCatalog(
+		rawFuture("ESH2024", "ES", 2024, time.March).config(t),
+		rawFuture("ESM2024", "ES", 2024, time.June).config(t),
+		rawFuture("MESH2024", "MES", 2024, time.March).config(t),
+	)
+	require.NoError(t, err)
+	return c
+}
+
+// hold puts a position in act's account directly, marked at its entry: orders for
+// a future are refused, so nothing else can.
+func hold(act *account, key string, d direction, units num.Quantity, entry string) *position {
+	p := num.MustParsePrice(entry)
+	pos := &position{instrument: key, direction: d, units: units, entryPrice: p, markPrice: p}
+	act.positions[key] = pos
+	return pos
+}
+
+// closingAt is a daily bar of key closing at price.
+func closingAt(key, price string) marketdata.Bar {
+	p := num.MustParsePrice(price)
+	return daily(marketdata.Bar{Instrument: key, Time: testStart.AddDate(0, 0, 1),
+		Mid: marketdata.OHLC{Open: p, High: p, Low: p, Close: p}})
+}
+
+func dollars(s string) money { return num.MustParseMoney(s, usdCurrency) }
+
+func TestAccount_FuturesPnL_AppliesTheMultiplierOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		key         string
+		dir         direction
+		units       int64
+		entry, exit string
+		pnl         string
+	}{
+		{"ES long gain", "ESH2024", long, 1, "5000", "5001", "50"},
+		{"ES short gain", "ESH2024", short, 1, "5000", "4999", "50"},
+		{"ES long loss", "ESH2024", long, 1, "5000", "4990", "-500"},
+		{"ES short loss", "ESH2024", short, 1, "5000", "5010", "-500"},
+		{"MES long gain", "MESH2024", long, 1, "5000", "5001", "5"},
+		{"MES short gain", "MESH2024", short, 1, "5000", "4999", "5"},
+		{"MES long loss", "MESH2024", long, 1, "5000", "4990", "-50"},
+		{"MES short loss", "MESH2024", short, 1, "5000", "5010", "-50"},
+		{"several ES contracts", "ESH2024", long, 3, "5000", "5001", "150"},
+		{"a mark off tick", "ESH2024", long, 1, "5000", "5000.10", "5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			act := newAccount("a", usd(100000), futuresMarkets(t))
+			hold(act, tc.key, tc.dir, qty(tc.units), tc.entry)
+			want := dollars(tc.pnl)
+			after := must1(usd(100000).Add(want))
+
+			act.mark(closingAt(tc.key, tc.exit))
+
+			assert.Equal(t, usd(100000), act.balance, "a mark moves no cash")
+			assert.Equal(t, want, must1(act.unrealizedPnL()))
+			assert.Equal(t, after, must1(act.equity()))
+
+			require.NoError(t, fillOn(act, &order{instrument: tc.key, action: close, fillPrice: num.MustParsePrice(tc.exit)}))
+
+			assert.Equal(t, after, act.balance)
+			require.Len(t, act.trades, 1)
+			assert.Equal(t, want, act.trades[0].pnl)
+			assert.Empty(t, act.positions)
+			assert.Equal(t, act.balance, must1(act.equity()))
+		})
+	}
+}
+
+func TestAccount_FuturesNotionalAndMargin(t *testing.T) {
+	act := newAccount("a", usd(100000), futuresMarkets(t))
+	hold(act, "ESH2024", long, qty(1), "5000")
+
+	assert.Equal(t, usd(250000), must1(act.grossNotional()))
+	assert.Equal(t, usd(25000), must1(act.usedMargin()))
+}
+
+// ADR-105's closeout example: 18 MES long at 5000 on $100,000.
+func TestAccount_FuturesCloseoutLevel(t *testing.T) {
+	for _, tc := range []struct {
+		close, equity, used string
+		status              marginStatus
+	}{
+		{"4093.75", "18437.50", "36843.75", marginWarning},
+		{"4093.50", "18415.00", "36841.50", marginLiquidate},
+	} {
+		t.Run(tc.close, func(t *testing.T) {
+			act := newAccount("a", usd(100000), futuresMarkets(t))
+			hold(act, "MESH2024", long, qty(18), "5000")
+			act.mark(closingAt("MESH2024", tc.close))
+
+			assert.Equal(t, dollars(tc.equity), must1(act.equity()))
+			assert.Equal(t, dollars(tc.used), must1(act.usedMargin()))
+			status, err := defaultMarginPolicy(act)
+			require.NoError(t, err)
+			assert.Equal(t, tc.status, status)
+		})
+	}
+}
+
+func TestAccount_FuturesContractMonthsAreSeparatePositions(t *testing.T) {
+	act := newAccount("a", usd(100000), futuresMarkets(t))
+	march := hold(act, "ESH2024", long, qty(1), "5000")
+	hold(act, "ESM2024", short, qty(2), "5050")
+	micro := hold(act, "MESH2024", long, qty(3), "5000")
+	act.mark(closingAt("ESH2024", "5010"))
+	act.mark(closingAt("ESM2024", "5060"))
+	act.mark(closingAt("MESH2024", "5010"))
+
+	assert.Equal(t, dollars("-350"), must1(act.unrealizedPnL()))
+	assert.Equal(t, usd(99650), must1(act.equity()))
+	assert.Equal(t, usd(831650), must1(act.grossNotional()), "no netting")
+	assert.Equal(t, usd(83165), must1(act.usedMargin()))
+
+	marchBefore, microBefore := *march, *micro
+
+	require.NoError(t, fillOn(act, &order{instrument: "ESM2024", action: close, fillPrice: num.MustParsePrice("5060")}))
+
+	assert.Equal(t, usd(99000), act.balance)
+	require.Len(t, act.positions, 2)
+	require.Contains(t, act.positions, "ESH2024")
+	require.Contains(t, act.positions, "MESH2024")
+	assert.Equal(t, marchBefore, *act.positions["ESH2024"])
+	assert.Equal(t, microBefore, *act.positions["MESH2024"])
+	assert.Equal(t, usd(99650), must1(act.equity()))
+}
+
+func TestAccount_FuturesInvalidHoldingIsAnError(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		mutate    func(*position)
+		atTheMark bool // usedMargin and grossNotional, which value at the mark, refuse it too
+	}{
+		{"one and a half contracts", func(p *position) { p.units = num.MustParseQuantity("1.5") }, true},
+		{"no contracts", func(p *position) { p.units = num.Quantity{} }, true},
+		{"a zero mark", func(p *position) { p.markPrice = num.Price{} }, true},
+		{"a zero entry price", func(p *position) { p.entryPrice = num.Price{} }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			act := newAccount("a", usd(100000), futuresMarkets(t))
+			tc.mutate(hold(act, "ESH2024", long, qty(1), "5000"))
+
+			_, err := act.unrealizedPnL()
+			require.ErrorIs(t, err, errInvalidHolding)
+			if !tc.atTheMark {
+				return
+			}
+			_, err = act.usedMargin()
+			require.ErrorIs(t, err, errInvalidHolding)
+			_, err = act.grossNotional()
+			require.ErrorIs(t, err, errInvalidHolding)
+		})
+	}
+}
+
+func TestAccount_ApplyFill_AFutureCloseAtAZeroPriceChangesNothing(t *testing.T) {
+	act := newAccount("a", usd(100000), futuresMarkets(t))
+	before := *hold(act, "ESH2024", long, qty(1), "5000")
+
+	err := fillOn(act, &order{instrument: "ESH2024", action: close})
+
+	require.ErrorIs(t, err, errInvalidHolding)
+	assert.Equal(t, usd(100000), act.balance)
+	require.Len(t, act.positions, 1)
+	require.Contains(t, act.positions, "ESH2024")
+	assert.Equal(t, before, *act.positions["ESH2024"])
+	assert.Empty(t, act.trades)
+}
+
+func TestAccount_OrdersForAFutureAreRefused(t *testing.T) {
+	captureLogs(t)
+	br := newBroker("t", futuresMarkets(t))
+	act := br.addAccount("a", usd(100000))
+	price, stop := num.MustParsePrice("5000"), num.MustParsePrice("4990")
+	opening := func() *order {
+		return &order{Time: testStart, accountID: "a", instrument: "ESH2024", direction: long, action: open,
+			orderType: marketOrder, price: price, stopLoss: stop}
+	}
+
+	for _, o := range []*order{opening(), {Time: testStart, instrument: "ESH2024", action: close}} {
+		err := act.size(o, noOthers())
+		require.ErrorIs(t, err, errUnsupportedInstrument, o.action.String())
+		assert.False(t, isRejection(err))
+	}
+
+	filled := opening()
+	filled.units = qty(1)
+	err := act.applyFill(filled, price, testStart, noOthers())
+	require.ErrorIs(t, err, errUnsupportedInstrument)
+	assert.False(t, isRejection(err))
+	assert.Empty(t, act.positions)
+
+	require.ErrorIs(t, br.submit(context.Background(), opening()), errUnsupportedInstrument)
+	assert.Empty(t, br.orders["ESH2024"])
+}
+
 func TestAccount_Mark_ValuesThePositionAtTheBarClose(t *testing.T) {
 	act := newAccount("a", usd(1000), testMarkets())
 	pos := &position{instrument: "EURUSD", direction: long, units: qty(1), entryPrice: px(110000), markPrice: px(110000)}
