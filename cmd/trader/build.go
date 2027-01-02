@@ -114,18 +114,30 @@ drop a bar or add a gap publishes nothing. Every bar is available at 04:15 New
 York the next day, Alpaca's policy.
 
 With --source databento it builds one ES or MES contract's hourly trade bars
-from the raw months trader data download --source databento wrote (ADR-103):
+from the raw months trader data download --source databento wrote, or its daily
+bars from the published hourly ones (ADR-103):
 
   trader data build --source databento --instrument ESH2024
+  trader data build --source databento --instrument ESH2024 --interval d1
 
-The raw months must be one download. They are archived as one snapshot under
+For h1, the default, the raw months must be one download. They are archived as one snapshot under
 databento/snapshots/ESH2024/ and the whole series is published at once as a new
 version. A missing hour or a bad row does not stop it: nothing is filled, the
 hour stays a gap (trader data audit --allow-missing --allow-bad lists them) and the row a bad record, and
 with bad records the command fails after publishing. A download that lacks a bar
 already published publishes nothing. Prices are unadjusted, a bar is available
 when its hour ends, and the calendar covers trade dates to 2024-12-31.
---instrument must be one contract; --interval is h1; there is no --from or --to.`,
+
+For d1 there is one bar per CME trade date, built from the published h1 series:
+the first hour's open, the highest high, the lowest low, the last hour's close
+(the last trade, not the settlement) and the summed volume. It opens when the
+session opens, is in the file of that instant's UTC month, and is available when
+the session's last expected hour is (cme-session-close-v1). A trade date missing
+an expected hour gets no bar and is listed; the others are published. The d1
+series is stale once the h1 series is published again: build it again.
+
+--instrument must be one contract; --interval is h1 or d1; there is no --from or
+--to.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			switch s.source {
@@ -153,7 +165,7 @@ when its hour ends, and the calendar covers trade dates to 2024-12-31.
 	fl.StringVar(&f.config, "config", "", configFlagUsage)
 	fl.StringVar(&f.dataRoot, "data-root", "", "data root (default: "+envDataRoot+", then marketdata.root in the config file, then "+store.DefaultRoot+")")
 	fl.StringSliceVar(&f.instruments, "instrument", nil, "instrument, such as EURUSD; repeat or separate with commas (default: marketdata.instruments)")
-	fl.StringVar(&f.interval, "interval", "", "h1 or d1 (default: marketdata.interval for oanda; each other source has one interval)")
+	fl.StringVar(&f.interval, "interval", "", "h1 or d1 (default: marketdata.interval for oanda, h1 for databento, which has both; each other source has one interval)")
 	fl.StringVar(&f.from, "from", "", "first instant, UTC: YYYY-MM-DD or RFC 3339 (oanda only, required)")
 	fl.StringVar(&f.to, "to", "", "end of the range, exclusive, UTC: YYYY-MM-DD or RFC 3339 (oanda only, required)")
 	fl.StringVar(&s.source, "source", "oanda", "where the raw data came from: oanda, stooq, alpaca or databento; or composite, composed from stooq and alpaca")

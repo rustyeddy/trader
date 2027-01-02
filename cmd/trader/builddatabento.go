@@ -28,8 +28,12 @@ func (a *app) runBuildDatabento(cmd *cobra.Command, f buildFlags) error {
 	if len(f.instruments) != 1 {
 		return errors.New("--source databento needs exactly one --instrument")
 	}
-	if fl.Changed("interval") && strings.ToLower(strings.TrimSpace(f.interval)) != "h1" {
-		return fmt.Errorf("--source databento has only h1, not %q", f.interval)
+	interval := "h1"
+	if fl.Changed("interval") {
+		interval = strings.ToLower(strings.TrimSpace(f.interval))
+	}
+	if interval != "h1" && interval != "d1" {
+		return fmt.Errorf("--source databento has only h1 and d1, not %q", f.interval)
 	}
 	cfg, err := loadConfig(f.config, fl.Changed("config"))
 	if err != nil {
@@ -52,12 +56,33 @@ func (a *app) runBuildDatabento(cmd *cobra.Command, f buildFlags) error {
 	counts := map[service.Action]int{}
 	good := 0
 	symbol := strings.ToUpper(strings.TrimSpace(f.instruments[0]))
-	built, err := service.BuildDatabento(ctx, logging.WithComponent(slog.Default(), logging.ComponentMarketData),
-		service.DatabentoBuildRequest{Instrument: symbol, BuiltAt: a.now().UTC()}, func(r service.PartitionResult) {
-			counts[r.Action]++
-			good += r.Good
-			say("%s: %s, good %d, bad %d\n", filepath.Join(store.Root(), r.Path), r.Action, r.Good, r.Bad)
-		})
+	log := logging.WithComponent(slog.Default(), logging.ComponentMarketData)
+	req := service.DatabentoBuildRequest{Instrument: symbol, BuiltAt: a.now().UTC()}
+	month := func(r service.PartitionResult) {
+		counts[r.Action]++
+		good += r.Good
+		say("%s: %s, good %d, bad %d\n", filepath.Join(store.Root(), r.Path), r.Action, r.Good, r.Bad)
+	}
+	total := func() {
+		say("total: built %d, unchanged %d, replaced %d; good bars %d\n",
+			counts[service.Built], counts[service.Unchanged], counts[service.Replaced], good)
+	}
+	if interval == "d1" {
+		built, err := service.BuildDatabentoDaily(ctx, log, req, month)
+		switch {
+		case errors.Is(err, service.ErrNotPublished):
+			say("%s: nothing published; the series on disk is unchanged\n", symbol)
+		case err == nil:
+			say("data: built from h1 version %s, d1 bars available when the session's last hour is\n", built.HourlyVersion)
+			sayVersion(say, "", built.Version, built.PreviousVersion)
+			total()
+			for _, d := range built.Missing {
+				say("%s: %s: no daily bar, %d of %d expected hours missing\n", symbol, d.TradeDate, d.Missing, d.Expected)
+			}
+		}
+		return errors.Join(err, writeErr)
+	}
+	built, err := service.BuildDatabento(ctx, log, req, month)
 	if built.Fingerprint != "" {
 		say("snapshot: %s as of %s, archived at %s\n", built.Fingerprint, built.SnapshotAsOf, filepath.Join(store.Root(), built.SnapshotPath))
 		say("data: trade prices, adjustment unadjusted (documented), h1 bars available when the hour ends\n")
@@ -67,8 +92,7 @@ func (a *app) runBuildDatabento(cmd *cobra.Command, f buildFlags) error {
 	case errors.Is(err, service.ErrNotPublished):
 		say("%s: nothing published; the series on disk is unchanged\n", symbol)
 	case err == nil:
-		say("total: built %d, unchanged %d, replaced %d; good bars %d\n",
-			counts[service.Built], counts[service.Unchanged], counts[service.Replaced], good)
+		total()
 		if built.Missing > 0 {
 			say("%s: %s without a good bar; trader data audit --allow-missing --allow-bad lists them\n", symbol, plural(built.Missing, "expected hour"))
 		}

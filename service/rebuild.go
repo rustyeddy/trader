@@ -17,7 +17,8 @@ import (
 // archived input it was built from (ADR-098).
 type RebuildRequest struct {
 	// Source is SourceStooq, SourceAlpaca, SourceComposite or SourceDatabento,
-	// and Instrument a series it has (d1; h1 for databento).
+	// and Instrument a series it has (d1; for databento h1 only, since its d1
+	// series is derived from h1 and built again, not rebuilt).
 	Source, Instrument string
 	// Snapshot pins the input: the fingerprint of an archived snapshot of the
 	// series, "sha256:<hex>" or the hex alone. It must be the one every month of
@@ -58,13 +59,16 @@ func RebuildSeries(ctx context.Context, log *slog.Logger, req RebuildRequest, re
 	if !tradeSource(req.Source) {
 		return Rebuild{}, fmt.Errorf("rebuild: source %q (%s, %s, %s or %s)", req.Source, SourceStooq, SourceAlpaca, SourceDatabento, SourceComposite)
 	}
-	interval, suffix := "d1", " d1"
+	interval := "d1"
 	if req.Source == SourceDatabento {
-		interval, suffix = "h1", ""
+		interval = "h1" // its d1 series is derived, and not rebuilt
 	}
 	if !mdservice.SupportsSeries(req.Source, req.Instrument, interval) {
-		return Rebuild{}, fmt.Errorf("rebuild: %s has only %s%s, not %q", req.Source,
-			supportedList(req.Source), suffix, req.Instrument)
+		has := "h1, for ES and MES contracts, such as ESH2024"
+		if req.Source != SourceDatabento {
+			has = supportedList(req.Source) + " d1"
+		}
+		return Rebuild{}, fmt.Errorf("rebuild: %s has only %s, not %q", req.Source, has, req.Instrument)
 	}
 	if req.Snapshot == "" {
 		return Rebuild{}, fmt.Errorf("rebuild: no snapshot: name the archived input to rebuild from")

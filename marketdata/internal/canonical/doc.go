@@ -5,7 +5,7 @@
 // marketdata.Bar (ADR-091). There are two on-disk schemas and one bar:
 // canonical-v2 stores bid, ask and mid for the H1 and D1 intervals of the FX
 // session; canonical-trade-v1 stores the trade series of US equity daily bars and
-// of CME equity-index futures hourly bars (ADR-103).
+// of CME equity-index futures hourly and daily bars (ADR-103).
 // Neither holds both quotes and trades, and a file is refused rather than lose a
 // series. The package imports marketdata, num, the layout resolver and the store
 // and never a provider; a provider package maps its raw records into
@@ -40,7 +40,10 @@
 // A canonical-trade-v1 file of ES or MES holds one contract month's hourly bars,
 // volume in contracts, each available when its hour ends (PolicyScheduledCloseV1),
 // at the hours CalendarCMEEquityIndexV1 expects. The calendar's hours agree with
-// CME's status messages (#909).
+// CME's status messages (#909). Its d1 bars are one per CME trade date, opening
+// when the session does and available when its last expected hour ends
+// (PolicyCMESessionCloseV1); their metadata ends with derived_from, the version of
+// the h1 series they were computed from.
 //
 // The path is authoritative (a header naming another partition is an error), and
 // writes are atomic. Nothing here reads the environment or the clock; the build

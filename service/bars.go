@@ -46,7 +46,7 @@ var (
 type BarsRequest struct {
 	// Source names where the bars come from: "oanda" (the default when empty),
 	// "stooq", "alpaca" or "composite", which have d1 only, for SPY and the US funds
-	// of #875, or "databento", which has h1 only, for ES and MES contracts.
+	// of #875, or "databento", which has h1 and d1, for ES and MES contracts.
 	Source     string
 	Instrument string
 	// Interval is the lower-case token, h1 or d1.
@@ -141,6 +141,10 @@ type BarsCoverage struct {
 // DataInfo describes a trade-price series, as the domain service defines it: its
 // price basis, adjustment, snapshot and availability policy.
 type DataInfo = mdservice.DataInfo
+
+// Derivation names the published series a derived series was computed from, as
+// the domain service defines it.
+type Derivation = mdservice.Derivation
 
 // BarsPage is one page of bars with the coverage of its window.
 type BarsPage struct {

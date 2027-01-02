@@ -20,7 +20,8 @@ var ErrAuditFailed = errors.New("service: audit failed")
 
 // AuditRequest asks for the audit of every instrument's canonical data from one
 // source at one interval over [From, To). Source is SourceOANDA, SourceStooq,
-// SourceAlpaca, SourceComposite or SourceDatabento (ES and MES contracts, h1);
+// SourceAlpaca, SourceComposite or SourceDatabento (ES and MES contracts, h1 or
+// d1);
 // empty means the instruments' default (DefaultSource). AllowBad and AllowMissing mean what they do for a
 // load: they accept months with bad records, and months with no file or bars
 // missing that the calendar does not explain. Sample, when positive, limits the

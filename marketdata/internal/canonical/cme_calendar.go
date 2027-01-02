@@ -233,6 +233,35 @@ func CMEEquityIndexExpected(c CMEContract, open time.Time) (bool, error) {
 	}
 }
 
+// CMEEquityIndexTradeDate returns the CME trade date, at UTC midnight, of the
+// hour of contract c opening at open: its New York date, or the next one for an
+// evening hour, moved past any date whose session halts for a holiday. An hour
+// at which no bar is expected is ErrNonSession, and the errors of
+// CMEEquityIndexExpected pass through.
+func CMEEquityIndexTradeDate(c CMEContract, open time.Time) (time.Time, error) {
+	expected, err := CMEEquityIndexExpected(c, open)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if !expected {
+		return time.Time{}, fmt.Errorf("%w: no bar is expected at %s", ErrNonSession, open.UTC().Format(time.RFC3339))
+	}
+	ny, _, days, err := cmeLoad(c)
+	if err != nil {
+		return time.Time{}, err
+	}
+	local := open.In(ny)
+	y, m, d := local.Date()
+	date := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+	if local.Hour() >= cmeOpenHour {
+		date = date.AddDate(0, 0, 1)
+	}
+	for days[date.Format(time.DateOnly)] == dayHalt {
+		date = date.AddDate(0, 0, 1)
+	}
+	return date, nil
+}
+
 // cmeBounds is the span [from, to) of opening times the calendar can judge.
 func cmeBounds(ny *time.Location) (from, to time.Time) {
 	from = time.Date(cmeFirstDate.Year(), cmeFirstDate.Month(), cmeFirstDate.Day()-1, cmeOpenHour, 0, 0, 0, ny).UTC()

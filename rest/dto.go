@@ -135,6 +135,9 @@ type dataJSON struct {
 	// Composition is the composed series' identity (ADR-100); absent for a
 	// series from one provider.
 	Composition service.Composition `json:"composition,omitzero"`
+	// DerivedFrom is the published series a derived series was computed from
+	// (ADR-103); absent for any other.
+	DerivedFrom service.Derivation `json:"derived_from,omitzero"`
 }
 
 func dataOf(d *service.DataInfo) *dataJSON {
@@ -144,7 +147,7 @@ func dataOf(d *service.DataInfo) *dataJSON {
 	return &dataJSON{PriceBasis: d.PriceBasis, Currency: d.Currency, VolumeUnit: d.VolumeUnit, Adjustment: d.Adjustment,
 		AdjustmentEvidence: d.AdjustmentEvidence, AvailabilityPolicy: d.AvailabilityPolicy, Calendar: d.Calendar,
 		SnapshotFingerprint: d.SnapshotFingerprint, SnapshotAsOf: d.SnapshotAsOf, Feed: d.Feed, Version: d.Version,
-		Composition: d.Composition}
+		Composition: d.Composition, DerivedFrom: d.DerivedFrom}
 }
 
 type errorJSON struct {

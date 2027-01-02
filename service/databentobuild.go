@@ -34,6 +34,57 @@ type DatabentoBuild struct {
 	Bad, Missing int
 }
 
+// MissingDay is a trade date with no daily bar, as the domain service defines it.
+type MissingDay = mdservice.MissingDay
+
+// DatabentoDailyBuild is what one BuildDatabentoDaily came to.
+type DatabentoDailyBuild struct {
+	// HourlyVersion is the version of the h1 series the bars were computed from.
+	HourlyVersion string
+	// Version is the d1 series' version after the build and PreviousVersion the one
+	// before, which is kept (ADR-098); equal when nothing changed, and empty when
+	// nothing was published.
+	Version, PreviousVersion string
+	// Missing are the trade dates with no bar because hours are missing.
+	Missing []MissingDay
+}
+
+// BuildDatabentoDaily builds the contract's daily bars from its published h1
+// series and publishes them (mdservice.BuildDaily, ADR-103). A trade date with a
+// missing hour gets no bar and is returned in Missing; that is no error. Nothing
+// is published (mdservice.ErrNotPublished) without a usable h1 series. report
+// (may be nil) gets each month published. log may be nil.
+func BuildDatabentoDaily(ctx context.Context, log *slog.Logger, req DatabentoBuildRequest, report func(PartitionResult)) (DatabentoDailyBuild, error) {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	contract, err := marketdata.ParseFuturesContract(req.Instrument)
+	if err != nil {
+		return DatabentoDailyBuild{}, fmt.Errorf("build: %w", err)
+	}
+	builtAt := req.BuiltAt
+	if builtAt.IsZero() {
+		builtAt = time.Now().UTC()
+	}
+	built, err := mdservice.BuildDaily(ctx, contract.Symbol(), builtAt)
+	out := DatabentoDailyBuild{HourlyVersion: built.HourlyVersion, Version: built.Version,
+		PreviousVersion: built.PreviousVersion, Missing: built.Missing}
+	if err != nil {
+		return out, fmt.Errorf("build: %w", err)
+	}
+	for _, m := range built.Months {
+		log.Info("partition done", "path", m.Path, "action", string(m.Action), "good", m.Good, "bad", m.Bad)
+		if report != nil {
+			report(PartitionResult{Instrument: m.Instrument, Year: m.Year, Month: m.Month, Path: m.Path,
+				Action: Action(m.Action), Good: m.Good, Bad: m.Bad})
+		}
+	}
+	if len(out.Missing) > 0 {
+		log.Warn("the series is not complete data", "symbol", contract.Symbol(), "missing_days", len(out.Missing))
+	}
+	return out, nil
+}
+
 // BuildDatabento builds the contract's canonical h1 trade bars from its raw bar
 // months (ADR-103). The raw months must be one download; the snapshot is
 // archived; and the whole series is published at once with what is good: a

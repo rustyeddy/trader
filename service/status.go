@@ -34,6 +34,9 @@ type SeriesData struct {
 	// feed, snapshot and version, the cutover and the rebase rule and factor.
 	// Absent for a series from one provider.
 	Composition Composition `json:"composition,omitzero"`
+	// DerivedFrom is the published series a derived series was computed from (CME
+	// daily bars, ADR-103): its interval and version. Absent for any other.
+	DerivedFrom Derivation `json:"derived_from,omitzero"`
 }
 
 // Qualification is the coverage state of a selection and its evidence, as the
@@ -161,5 +164,5 @@ func seriesData(d *DataInfo) *SeriesData {
 	return &SeriesData{PriceBasis: d.PriceBasis, Currency: d.Currency, VolumeUnit: d.VolumeUnit, Adjustment: d.Adjustment,
 		AdjustmentEvidence: d.AdjustmentEvidence, AvailabilityPolicy: d.AvailabilityPolicy, Calendar: d.Calendar,
 		SnapshotFingerprint: d.SnapshotFingerprint, SnapshotAsOf: d.SnapshotAsOf, Feed: d.Feed, Version: d.Version,
-		Composition: d.Composition}
+		Composition: d.Composition, DerivedFrom: d.DerivedFrom}
 }

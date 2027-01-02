@@ -56,7 +56,13 @@ type DataInfo struct {
 	// Composition is a composed series' identity (ADR-100); zero for a series
 	// from one provider.
 	Composition Composition
+	// DerivedFrom is the published series a derived series was computed from (CME
+	// daily bars, ADR-103); zero for any other.
+	DerivedFrom Derivation
 }
+
+// Derivation names the published series a derived series was computed from.
+type Derivation = canonical.Derivation
 
 // MonthState is what one month's canonical file came to.
 type MonthState string
@@ -73,8 +79,9 @@ const (
 	// caller allows a gap.
 	Missing MonthState = "missing"
 	// Stale: the file is not from the build in force (another availability policy,
-	// builder or validator version) or is not readable as a canonical file. It is
-	// reported and never used: rebuild it.
+	// builder or validator version), was derived from a version of another series
+	// that is no longer the published one, or is not readable as a canonical file.
+	// It is reported and never used: rebuild it.
 	Stale MonthState = "stale"
 )
 
@@ -310,6 +317,7 @@ func loadFrom(ctx context.Context, req LoadRequest, series canonical.Series) (Lo
 	var bars []marketdata.Bar
 	var stopped []MonthStatus
 	var first *canonical.File // the first file read: the series the others must be
+	derived := derivedCheck{source: req.Source, instrument: req.Instrument}
 	for ms := time.Date(from.Year(), from.Month(), 1, 0, 0, 0, 0, time.UTC); ms.Before(to); ms = ms.AddDate(0, 1, 0) {
 		if err := ctx.Err(); err != nil {
 			return LoadResult{}, err
@@ -317,6 +325,15 @@ func loadFrom(ctx context.Context, req LoadRequest, series canonical.Series) (Lo
 		st, f, err := loadMonth(ctx, req, series, ms)
 		if err != nil {
 			return LoadResult{}, err
+		}
+		if st.State == Loaded || st.State == Bad {
+			reason, err := derived.reason(f.Meta)
+			if err != nil {
+				return LoadResult{}, err
+			}
+			if reason != "" {
+				st.State, st.Reason = Stale, reason
+			}
 		}
 		result.Months = append(result.Months, st)
 		if f.Meta.AvailabilityPolicy != "" { // a file was read
@@ -461,7 +478,7 @@ func inRegularSession(c canonical.Closure) bool { return c != canonical.Weekend 
 // those this function has always had. For a series of another policy, such as
 // Alpaca's, use SeriesFirstExpectedSession.
 func FirstExpectedSession(from, to, now time.Time) (time.Time, bool, error) {
-	return firstExpectedSession(canonical.CalendarUSEquityV3, "", canonical.PolicyUSEquityCloseV2, from, to, now)
+	return firstExpectedSession(canonical.CalendarUSEquityV3, "", canonical.D1, canonical.PolicyUSEquityCloseV2, from, to, now)
 }
 
 // SeriesFirstExpectedSession is FirstExpectedSession for one trade-price series:
@@ -473,11 +490,11 @@ func SeriesFirstExpectedSession(source, instrument, interval string, from, to, n
 	if !ok {
 		return time.Time{}, false, fmt.Errorf("%w: %s %s %s", ErrUnsupportedSeries, source, instrument, interval)
 	}
-	return firstExpectedSession(p.calendar, instrument, p.policy, from, to, now)
+	return firstExpectedSession(p.calendar, instrument, canonical.Interval(interval), p.policy, from, to, now)
 }
 
-func firstExpectedSession(calendar, instrument, policy string, from, to, now time.Time) (time.Time, bool, error) {
-	s, ok, err := canonical.FirstTradeSessionIn(calendar, instrument, policy, from.UTC(), to.UTC(), now)
+func firstExpectedSession(calendar, instrument string, interval canonical.Interval, policy string, from, to, now time.Time) (time.Time, bool, error) {
+	s, ok, err := canonical.FirstTradeSessionIn(calendar, instrument, interval, policy, from.UTC(), to.UTC(), now)
 	return s.Open, ok, err
 }
 
@@ -520,7 +537,7 @@ func MissingTail(req MissingTailRequest) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		return canonical.CountTradeExpected(calendar, req.Instrument, req.Data.AvailabilityPolicy, from, req.To.UTC(), req.AsOf, known)
+		return canonical.CountTradeExpected(calendar, req.Instrument, interval, req.Data.AvailabilityPolicy, from, req.To.UTC(), req.AsOf, known)
 	}
 	return canonical.CountExpected(interval, from, req.To.UTC(), req.AsOf, known)
 }
@@ -568,7 +585,7 @@ func interiorGaps(source, instrument string, interval canonical.Interval, trade 
 		if err != nil {
 			return nil, err
 		}
-		return canonical.TradeGapsWith(calendar, instrument, bars, known)
+		return canonical.TradeGapsWith(calendar, instrument, interval, bars, known)
 	}
 	return canonical.GapsWith(interval, bars, known)
 }
@@ -631,7 +648,7 @@ func dataInfo(m canonical.Meta) *DataInfo {
 		AvailabilityPolicy: m.AvailabilityPolicy, Calendar: t.Calendar, PriceBasis: t.PriceBasis, Currency: t.Currency,
 		VolumeUnit: t.VolumeUnit, Adjustment: string(t.Adjustment), AdjustmentEvidence: string(t.AdjustmentEvidence),
 		SnapshotFingerprint: t.SnapshotFingerprint, SnapshotAsOf: t.SnapshotAsOf, Feed: t.Feed,
-		Composition: t.Composition,
+		Composition: t.Composition, DerivedFrom: t.DerivedFrom,
 	}
 }
 
@@ -658,6 +675,8 @@ func seriesDifference(a, b canonical.Meta) string {
 		return "feed"
 	case x.Composition != y.Composition:
 		return "composition"
+	case x.DerivedFrom != y.DerivedFrom:
+		return "derivation"
 	case x != y:
 		return "data description"
 	}
@@ -742,6 +761,42 @@ func staleReason(k canonical.Key, m canonical.Meta) string {
 		return fmt.Sprintf("volume unit %q, in force %q", m.Trade.VolumeUnit, profile.volumeUnit)
 	}
 	return ""
+}
+
+// derivedCheck says whether a derived file of one instrument of a source is still
+// of the series it was computed from. It resolves each input once, so every
+// month of a read is judged against the same version.
+type derivedCheck struct {
+	source, instrument string
+	current            map[string]string // interval -> published version
+}
+
+// reason says why a file is stale because the series it was derived from has been
+// published again or is not published, or "" when it has not or the file is not
+// derived.
+func (c *derivedCheck) reason(m canonical.Meta) (string, error) {
+	if m.Trade == nil || m.Trade.DerivedFrom.IsZero() {
+		return "", nil
+	}
+	d := m.Trade.DerivedFrom
+	version, ok := c.current[d.Interval]
+	if !ok {
+		s, err := canonical.Current(c.source, c.instrument, canonical.Interval(d.Interval))
+		if err != nil {
+			return "", err
+		}
+		if c.current == nil {
+			c.current = map[string]string{}
+		}
+		version, c.current[d.Interval] = s.Version, s.Version
+	}
+	switch version {
+	case d.Version:
+		return "", nil
+	case "":
+		return fmt.Sprintf("built from %s version %s, and none is published: build it again", d.Interval, d.Version), nil
+	}
+	return fmt.Sprintf("built from %s version %s, the published one is %s: build it again", d.Interval, d.Version, version), nil
 }
 
 // firstLine keeps an error to one line for a status reason.

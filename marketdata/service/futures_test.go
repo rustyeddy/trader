@@ -46,7 +46,8 @@ func esRequest(from, to time.Time) LoadRequest {
 func TestSupportsSeries_FuturesContractsByTheirSymbol(t *testing.T) {
 	for _, symbol := range []string{"ESH2024", "MESH2024"} {
 		assert.True(t, SupportsSeries("databento", symbol, "h1"), symbol)
-		assert.False(t, SupportsSeries("databento", symbol, "d1"), symbol)
+		assert.True(t, SupportsSeries("databento", symbol, "d1"), symbol)
+		assert.False(t, SupportsSeries("databento", symbol, "m1"), symbol)
 		assert.False(t, SupportsSeries("stooq", symbol, "h1"), symbol)
 	}
 	for _, symbol := range []string{"NQH2024", "ESF2024", "MESH2019", "SPY"} {
