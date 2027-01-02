@@ -154,7 +154,10 @@ type order struct {
 	price     num.Price
 	fillPrice num.Price
 	units     num.Quantity
-	stopLoss  num.Price
+	// fee is the fee this order's fill was charged, unset before a fill and in a
+	// market with no fee.
+	fee      num.Money
+	stopLoss num.Price
 	// quantity is the units a stopless open asks for (ADR-097): a long in an
 	// equity or an ETF. Such an open is not sized from a stop: the strategy names
 	// its size, as at a broker, and only the margin, the instrument's unit limits

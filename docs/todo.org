@@ -61,6 +61,8 @@ Historical data for backtesting only; ES and MES first. ADR-103 (Accepted) has t
 - [ ] Owner approval of the ES/MES entry buffers measured for [[https://github.com/rustyeddy/trader/issues/939][#939]]: [[file:research/futures-939-entry-buffer.org][candidates and limits]] (none adopted; =h1= values are provisional, =d1= stays unset, and a buffer per interval needs a design decision).
 - [X] [[https://github.com/rustyeddy/trader/issues/936][#936]]: dated ES and MES positions are valued (P&L, notional, margin), and futures orders stay refused.
 - [X] [[https://github.com/rustyeddy/trader/issues/937][#937]]: ES/MES sizing, risk and fill checks apply the contract multiplier, and futures orders stay refused.
+- [X] [[https://github.com/rustyeddy/trader/issues/938][#938]], internal accounting only: a stated ES and MES fee per contract per side is charged on every fill, results report gross, fees and net, and a futures catalog is research-only with its settings and reason codes recorded.
+- [ ] Enable futures runs (not part of #938): futures orders, a public run path that takes the fees and the acceptance, and the expiry exit. Until then only a directly held position can close.
 - [X] Calendar and volume unit per series, and the wider trade schema, with no change to existing data.
 - [X] CME equity-index calendar for the first years.
 - [X] Download code with a cost check ([[https://github.com/rustyeddy/trader/issues/895][#895]]).

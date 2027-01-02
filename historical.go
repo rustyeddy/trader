@@ -41,6 +41,13 @@ type Summary struct {
 	Equity         num.Money  `json:"equity"`
 	Open           []Position `json:"open"`
 
+	// Fees is every fee the run's fills paid, the entry fees of positions still
+	// open included, and NetRealized is Realized less Fees, so that Balance is
+	// InitialBalance plus NetRealized. Realized stays gross. Both are absent when
+	// no fee is modelled; an explicit zero fee gives zero amounts.
+	Fees        *num.Money `json:"fees,omitempty"`
+	NetRealized *num.Money `json:"net_realized,omitempty"`
+
 	// NetReturnPct is (final equity - initial equity) / initial equity, in percent
 	// (1.5 is 1.5%). Equity counts open positions at their latest mark.
 	NetReturnPct num.Rate `json:"net_return_pct"`
@@ -53,8 +60,9 @@ type Summary struct {
 	// Trades (a break-even trade counts), null with no trades. ProfitFactor is gross
 	// profit / |gross loss|: zero when there are losses and no profit, null when
 	// there is no loss. Money rounds half-even at its scale. The P&L is from fills,
-	// so a quoted bid/ask spread is in it; no commission, financing or standalone
-	// slippage is modeled, and a bar without a quote has no spread.
+	// so a quoted bid/ask spread is in it; no financing or standalone slippage is
+	// modeled, and a bar without a quote has no spread. It is gross of fees: these
+	// statistics, Wins, Losses and BreakEven included, take none off (see Fees).
 	AverageWin   *num.Money `json:"average_win"`
 	AverageLoss  *num.Money `json:"average_loss"`
 	Expectancy   *num.Money `json:"expectancy"`
@@ -151,6 +159,10 @@ func (r *Result) Summary() Summary {
 		Open: []Position{},
 	}
 	s.NetReturnPct = x.netReturnPct
+	if x.fees.IsValid() {
+		fees, net := x.fees, x.net
+		s.Fees, s.NetRealized = &fees, &net
+	}
 	if x.trades > 0 {
 		// Wins and Trades are counts, so the rate is exact to the scale of num.Rate.
 		w := num.MustParseRate(strconv.Itoa(x.wins))
@@ -280,6 +292,17 @@ func newRunBroker(source string) (*broker, *account, error) {
 	return br, br.addAccount(runAccount, num.MustParseMoney(runBalance, usdCurrency)), nil
 }
 
+// requireAccepted refuses, with ErrResearchOnly, a run on bars from source whose
+// result is research-only and was not accepted as such. A run with no evidence
+// needs no acceptance.
+func requireAccepted(source string, evidence *Evidence, accepted bool) error {
+	if evidence == nil || accepted {
+		return nil
+	}
+	return fmt.Errorf("run: %w: %s bars are %s (%s)", ErrResearchOnly, source,
+		evidence.Class, strings.Join(evidence.Reasons, ", "))
+}
+
 // RunSeriesWith is RunSeries with options. A run with the zero RunOptions is a
 // RunSeries run, and what it trades does not depend on the options: a journal only
 // records.
@@ -300,9 +323,8 @@ func RunSeriesWith(ctx context.Context, opts RunOptions, name string, tradeFrom 
 		return nil, fmt.Errorf("run: %w", err)
 	}
 	evidence := br.markets.evidence()
-	if evidence != nil && !opts.ResearchOnly {
-		return nil, fmt.Errorf("run: %w: %s bars are %s (%s)", ErrResearchOnly, source,
-			evidence.Class, strings.Join(evidence.Reasons, ", "))
+	if err := requireAccepted(source, evidence, opts.ResearchOnly); err != nil {
+		return nil, err
 	}
 	if err := opts.Policy.applyTo(act); err != nil {
 		return nil, fmt.Errorf("run: %w", err)

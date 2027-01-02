@@ -83,6 +83,7 @@ type journalLine struct {
 	RiskAtFill   *num.Money `json:"risk_at_fill,omitempty"`  // an open's filled line
 	OpenOrder    string     `json:"open_order,omitempty"`    // a close's filled line: the id of the open it closed
 	ExcessLoss   *num.Money `json:"excess_loss,omitempty"`   // a close's filled line, only when it lost more than planned
+	Fee          *num.Money `json:"fee,omitempty"`           // a filled line in a market with a fee: what this fill paid
 
 	// TargetUnits is what the sizing rule asked for before any limit or rounding,
 	// on the sized or rejected line of an open in a run with a research policy;
@@ -159,6 +160,7 @@ func (j *journal) record(o *order, e orderEvent) {
 	case stateFilled:
 		l.FillPrice, l.PriceBasis, l.Spread = o.fillPrice, o.priceBasis, o.spread
 		l.RiskAtFill = knownMoney(o.risk.atFill)
+		l.Fee = knownMoney(o.fee)
 		l.OpenOrder, l.ExcessLoss = o.risk.openOrder, knownMoney(o.risk.excess)
 		if o.action == open {
 			l.RiskRate, l.SpreadAllowance = o.risk.fillRate, o.risk.fillAllowance

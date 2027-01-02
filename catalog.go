@@ -3,8 +3,10 @@ package trader
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
+	"time"
 
 	instr "github.com/rustyeddy/trader/instrument"
 	"github.com/rustyeddy/trader/marketdata"
@@ -65,6 +67,13 @@ type tradingRules struct {
 	// and such a market's shorts are refused; a market that needs no conversion
 	// ignores it.
 	stopSpreadAllowance *num.Price
+
+	// fee is the fee of each fill, in USD per unit (contract) per side. Nil means
+	// no fee is modelled; a pointer to zero is an explicit zero. A future must set
+	// it (ADR-105), and only a USD-quoted market may. A market of another kind may
+	// carry one, but no production catalog sets it; tests use it to exercise entry
+	// fills.
+	fee *num.Price
 }
 
 // marketConfig is what a catalog entry is built from: one engine key, the
@@ -180,6 +189,12 @@ func newMarket(e marketConfig) (*market, error) {
 	}
 
 	r := e.rules
+	if e.instrument.Kind() == instr.KindFuture && r.fee == nil {
+		return nil, fmt.Errorf("%w: %q is a future and states no fee per contract per side", errCatalog, e.key)
+	}
+	if r.fee != nil && !quote.Equal(usdCurrency) {
+		return nil, fmt.Errorf("%w: %q has a fee in USD but is quoted in %s", errCatalog, e.key, quote)
+	}
 	if r.marginRate.Sign() <= 0 {
 		return nil, fmt.Errorf("%w: %q needs a positive margin rate", errCatalog, e.key)
 	}
@@ -440,6 +455,15 @@ func (c *catalog) keys() []string {
 	return keys
 }
 
+// fillFee is the fee of one fill of units of m, in currency. It is unset for a
+// market that models no fee, which is not a fee of zero.
+func (m *market) fillFee(units num.Quantity, currency num.Currency) (num.Money, error) {
+	if m.rules.fee == nil {
+		return num.Money{}, nil
+	}
+	return m.rules.fee.MulQuantity(units, currency)
+}
+
 // marginFor is the margin units of the market under key need at price p, in
 // currency: notional * marginRate, with the notional of market.notional. The
 // whole-unit product is exact, so the only rounding is the one at the end, on a
@@ -587,6 +611,68 @@ func catalogFor(source string) (*catalog, error) {
 	}
 	return defaultCatalog()
 }
+
+// futuresRoots are the roots futuresCatalog takes a fee for.
+var futuresRoots = []string{"ES", "MES"}
+
+// futuresCatalog is the markets of the given dated contracts, each under its
+// Trader symbol, at a 10% margin rate and at least one contract (ADR-105). fees
+// is the fee per contract per side in USD, by root: both ES and MES must be
+// stated, even when only one is traded, and an explicit zero is allowed. Every
+// run on these markets is research-only. Entry buffers are left unset.
+//
+// No production code calls it yet, and catalogFor holds no futures: orders for a
+// future are refused (account.size).
+func futuresCatalog(fees map[string]num.Price, contracts ...marketdata.FuturesContract) (*catalog, error) {
+	for _, root := range futuresRoots {
+		if _, ok := fees[root]; !ok {
+			return nil, fmt.Errorf("%w: no fee per contract per side for %s", errCatalog, root)
+		}
+	}
+	for _, root := range slices.Sorted(maps.Keys(fees)) {
+		if !slices.Contains(futuresRoots, root) {
+			return nil, fmt.Errorf("%w: a fee for %q, which is not a futures root", errCatalog, root)
+		}
+	}
+	var entries []marketConfig
+	for _, contract := range contracts {
+		root, symbol := contract.Root, contract.Symbol()
+		ins, err := instr.NewFuture(root.Root, time.Date(contract.Year, contract.Month, 1, 0, 0, 0, 0, time.UTC))
+		if err != nil {
+			return nil, fmt.Errorf("%w: %q: %w", errCatalog, symbol, err)
+		}
+		multiplier, err := num.ParseRate(strconv.Itoa(root.Multiplier))
+		if err != nil {
+			return nil, fmt.Errorf("%w: %q: %w", errCatalog, symbol, err)
+		}
+		spec, err := instr.NewSpec(root.Tick, oneUnit, multiplier, root.Currency)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %q: %w", errCatalog, symbol, err)
+		}
+		listing, err := instr.NewListing(instr.ListingParams{
+			Instrument: ins, Provider: "SIM", Symbol: symbol, Spec: spec, Tradable: true,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("%w: %q: %w", errCatalog, symbol, err)
+		}
+		fee := fees[root.Root]
+		entries = append(entries, marketConfig{key: symbol, instrument: ins, listing: listing,
+			rules: tradingRules{marginRate: futuresMarginRate, minUnits: oneUnit, fee: &fee}})
+	}
+	c, err := newCatalog(entries...)
+	if err != nil {
+		return nil, err
+	}
+	c.researchOnly = []string{ReasonNoBidOrAsk, ReasonAssumedMargin, ReasonNoDailySettlement}
+	if fees["ES"].IsZero() && fees["MES"].IsZero() {
+		c.researchOnly = append(c.researchOnly, ReasonCostsNone)
+	}
+	return c, nil
+}
+
+// futuresMarginRate is the margin rate of an ES or MES contract: an assumption,
+// not the exchange's margin (ADR-105, ReasonAssumedMargin).
+var futuresMarginRate = num.MustParseRate("0.1")
 
 // etfEntryBufferRate is the entry buffer of a US ETF market as a fraction of its
 // sizing price (ADR-099). The 2% was measured on SPY only: it is the smallest

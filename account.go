@@ -943,6 +943,10 @@ func (a *account) side(o *order) (buys, sided bool) {
 // limit with its risk from p to its stop, at current equity and marks. A fill over
 // either is rejected, never resized. Closes ignore it.
 //
+// A fill in a market with a fee is charged it, on the units filled, and the
+// order records it; a rejected or failed fill is charged nothing. Fees are no
+// part of sizing, margin, leverage or any risk amount, nor of a trade's pnl.
+//
 // The broker only reports the execution; it never touches the balance.
 func (a *account) applyFill(o *order, p num.Price, at time.Time, others reservation) error {
 	pos := a.positions[o.instrument]
@@ -968,6 +972,12 @@ func (a *account) applyFill(o *order, p num.Price, at time.Time, others reservat
 		if err != nil {
 			return err
 		}
+		// Charged only once every check has passed, so a rejected fill pays
+		// nothing; a stopless open pays it too.
+		fee, balance, err := a.charge(m, o.units, a.balance)
+		if err != nil {
+			return err
+		}
 		opened := &position{
 			instrument: o.instrument,
 			direction:  o.direction,
@@ -977,6 +987,7 @@ func (a *account) applyFill(o *order, p num.Price, at time.Time, others reservat
 			markPrice:  p,
 			markQuote:  o.fillQuote,
 			openOrder:  o.id,
+			entryFee:   fee,
 		}
 		if o.stopless() {
 			opened.stopless = true
@@ -984,6 +995,7 @@ func (a *account) applyFill(o *order, p num.Price, at time.Time, others reservat
 			o.risk.atFill, o.risk.fillRate = atFill, fillRate
 			opened.plannedRisk = o.risk.planned
 		}
+		a.balance, o.fee = balance, fee
 		a.positions[o.instrument] = opened
 	case close:
 		if pos == nil {
@@ -1006,8 +1018,19 @@ func (a *account) applyFill(o *order, p num.Price, at time.Time, others reservat
 		if err != nil {
 			return fmt.Errorf("excess loss of %s: %w", o.instrument, err)
 		}
+		fee, balance, err := a.charge(a.market(pos.instrument), pos.units, balance)
+		if err != nil {
+			return err
+		}
+		// The round trip's fees. A position held without a fill paid none to open.
+		fees := fee
+		if fee.IsValid() && pos.entryFee.IsValid() {
+			if fees, err = pos.entryFee.Add(fee); err != nil {
+				return fmt.Errorf("fees of %s: %w", o.instrument, err)
+			}
+		}
 		o.risk.openOrder, o.risk.excess, o.conversion = pos.openOrder, excess, conv
-		a.balance = balance
+		a.balance, o.fee = balance, fee
 		o.units = pos.units
 		a.trades = append(a.trades, trade{
 			instrument: pos.instrument,
@@ -1020,6 +1043,7 @@ func (a *account) applyFill(o *order, p num.Price, at time.Time, others reservat
 			openOrder:  pos.openOrder,
 			reason:     o.reason,
 			pnl:        pnl,
+			fees:       fees,
 		})
 		delete(a.positions, o.instrument)
 	default:
@@ -1139,6 +1163,22 @@ func (a *account) checkOpenFill(o *order, m *market, p num.Price, others reserva
 	return atFill, fillRate, nil
 }
 
+// charge is the fee of a fill of units of m and what balance is once it is paid.
+// It changes nothing: the caller commits both. In a market with no fee the fee is
+// unset and the balance as it was.
+func (a *account) charge(m *market, units num.Quantity, balance num.Money) (fee, after num.Money, err error) {
+	if fee, err = m.fillFee(units, a.currency); err != nil {
+		return num.Money{}, num.Money{}, fmt.Errorf("fee of %s: %w", m.key, err)
+	}
+	if !fee.IsValid() {
+		return fee, balance, nil
+	}
+	if after, err = balance.Sub(fee); err != nil {
+		return num.Money{}, num.Money{}, fmt.Errorf("fee of %s: %w", m.key, err)
+	}
+	return fee, after, nil
+}
+
 // riskToStop is what units entered at entry, in direction d, lose if closed at
 // stop: units times the distance from entry down to the stop for a long, up to it
 // for a short. It is zero when entry is at or beyond the stop, where no such
@@ -1207,9 +1247,10 @@ func (act *account) pnlAt(pos *position, exit num.Price, q bidAsk) (num.Money, c
 // quantity times a price difference needs no rounding. Cents appear only when
 // it is printed, floored toward a larger loss (ADR-086).
 //
-// It excludes spread and commission, and any contract multiplier. It is in
-// currency, the market's quote currency; account.pnlAt applies the multiplier and
-// converts it into the account's.
+// It is gross: it excludes any fee, which account.applyFill charges apart, and
+// any contract multiplier. A spread is in it only as far as it is in the prices.
+// It is in currency, the market's quote currency; account.pnlAt applies the
+// multiplier and converts it into the account's.
 func (p *position) pnlAt(exit num.Price, currency num.Currency) (num.Money, error) {
 	dist, above, err := priceDiff(exit, p.entryPrice)
 	if err != nil {

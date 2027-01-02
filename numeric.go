@@ -114,6 +114,24 @@ func formatCents(cents int64) string {
 	return fmt.Sprintf("%s$%d.%02d", sign, abs/100, abs%100)
 }
 
+// formatExact prints m as formatCents prints cents, but keeping every digit past
+// the cent: $45.00, -$0.125.
+func formatExact(m num.Money) (string, error) {
+	if !m.IsValid() {
+		return "", num.ErrMissingCurrency
+	}
+	text, _, _ := strings.Cut(m.String(), " ")
+	sign := ""
+	if rest, negative := strings.CutPrefix(text, "-"); negative {
+		sign, text = "-", rest
+	}
+	whole, frac, _ := strings.Cut(text, ".")
+	if len(frac) < 2 {
+		frac += strings.Repeat("0", 2-len(frac))
+	}
+	return sign + "$" + whole + "." + frac, nil
+}
+
 // formatPrice prints p with the bars schema's five decimals, truncating any
 // further digits (a price is always at that resolution).
 func formatPrice(p num.Price) string {

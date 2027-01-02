@@ -2,6 +2,7 @@ package trader
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -29,7 +30,8 @@ func rawFuture(key, root string, year int, month time.Month) rawMarket {
 		r.multiplier = rt(5_000_000)
 	}
 	r.rules.marginRate = rt(100_000)
-	r.rules.unbounded = false // a future may not bypass the price bound
+	r.rules.unbounded = false  // a future may not bypass the price bound
+	r.rules.fee = &num.Price{} // an explicit zero: a future must state its fee
 	return r
 }
 
@@ -74,6 +76,109 @@ func TestMarket_RiskToStop_AppliesTheMultiplier(t *testing.T) {
 	assert.Equal(t, usd(500), es)
 	assert.Equal(t, usd(50), mes)
 	assert.Equal(t, usd(0), past, "a short entered beyond its stop")
+}
+
+// contracts are the futures contracts the symbols name.
+func contracts(t *testing.T, symbols ...string) []marketdata.FuturesContract {
+	t.Helper()
+	var out []marketdata.FuturesContract
+	for _, s := range symbols {
+		c, err := marketdata.ParseFuturesContract(s)
+		require.NoError(t, err)
+		out = append(out, c)
+	}
+	return out
+}
+
+// feesPerSide are ES's and MES's fees per contract per side.
+func feesPerSide(es, mes string) map[string]num.Price {
+	return map[string]num.Price{"ES": num.MustParsePrice(es), "MES": num.MustParsePrice(mes)}
+}
+
+func TestNewCatalog_ChecksTheFee(t *testing.T) {
+	fee := num.MustParsePrice("0.001")
+
+	future := rawFuture("ESH2024", "ES", 2024, time.March)
+	future.rules.fee = nil
+	_, err := newCatalog(future.config(t))
+	require.ErrorIs(t, err, errCatalog, "no silent zero fee for a future")
+
+	cad := goodRaw("USDCAD")
+	cad.base, cad.quote, cad.settle = "USD", "CAD", "CAD"
+	cad.rules.fee = &fee
+	_, err = newCatalog(cad.config(t))
+	require.ErrorIs(t, err, errCatalog, "a fee is in USD")
+
+	eur := goodRaw("EURUSD")
+	eur.rules.fee = &fee
+	_, err = newCatalog(eur.config(t))
+	require.NoError(t, err)
+}
+
+func TestFuturesCatalog_NeedsAFeeForESAndForMESOnly(t *testing.T) {
+	zero := num.Price{}
+	for _, tc := range []struct {
+		name  string
+		fees  map[string]num.Price
+		names string
+	}{
+		{"nil", nil, "for ES"},
+		{"empty", map[string]num.Price{}, "for ES"},
+		{"ES only", map[string]num.Price{"ES": zero}, "for MES"},
+		{"MES only", map[string]num.Price{"MES": zero}, "for ES"},
+		{"another root", map[string]num.Price{"ES": zero, "MES": zero, "CL": zero}, `"CL"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := futuresCatalog(tc.fees, contracts(t, "ESH2024")...)
+
+			require.ErrorIs(t, err, errCatalog)
+			assert.Contains(t, err.Error(), tc.names)
+			assert.Nil(t, c)
+		})
+	}
+}
+
+func TestFuturesCatalog_HoldsTheContractsAndIsResearchOnly(t *testing.T) {
+	base := []string{ReasonNoBidOrAsk, ReasonAssumedMargin, ReasonNoDailySettlement}
+	for _, tc := range []struct {
+		name, es, mes string
+		reasons       []string
+	}{
+		{"both charged", "2.50", "0.62", base},
+		{"ES zero", "0", "0.62", base},
+		{"MES zero", "2.50", "0", base},
+		{"both zero", "0", "0", append(slices.Clone(base), ReasonCostsNone)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := futuresCatalog(feesPerSide(tc.es, tc.mes), contracts(t, "ESH2024", "MESH2024")...)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.reasons, c.researchOnly)
+			assert.Equal(t, []string{"ESH2024", "MESH2024"}, c.keys())
+			for key, want := range map[string]struct {
+				root, fee  string
+				multiplier rate
+			}{
+				"ESH2024":  {"ES", tc.es, rt(50_000_000)},
+				"MESH2024": {"MES", tc.mes, rt(5_000_000)},
+			} {
+				m := c.byKey[key]
+				assert.Equal(t, instr.FutureID(want.root, time.Date(2024, time.March, 1, 0, 0, 0, 0, time.UTC)), m.instrument.ID())
+				assert.Equal(t, "SIM", m.listing.Provider())
+				assert.True(t, m.listing.Tradable())
+				assert.Equal(t, want.multiplier, m.multiplier)
+				assert.Equal(t, num.MustParsePrice("0.25"), m.tick)
+				assert.Equal(t, oneUnit, m.unitStep)
+				assert.Equal(t, oneUnit, m.rules.minUnits)
+				assert.Equal(t, rt(100_000), m.rules.marginRate)
+				require.NotNil(t, m.rules.fee)
+				assert.Equal(t, num.MustParsePrice(want.fee), *m.rules.fee)
+				assert.Nil(t, m.rules.entryBuffer)
+				assert.Nil(t, m.rules.entryBufferRate)
+				assert.False(t, m.rules.unbounded)
+			}
+		})
+	}
 }
 
 func TestNewCatalog_ValuesADatedESOrMESContract(t *testing.T) {

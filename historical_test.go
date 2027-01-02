@@ -984,6 +984,18 @@ func TestRunSeriesWith_AStooqRunMustBeAcceptedAsResearchOnly(t *testing.T) {
 	assert.Empty(t, journal.String(), "nothing is traded")
 }
 
+func TestRequireAccepted_AFuturesRunNeedsAcceptance(t *testing.T) {
+	c, err := futuresCatalog(feesPerSide("2.50", "0.62"), contracts(t, "ESH2024")...)
+	require.NoError(t, err)
+
+	err = requireAccepted("databento", c.evidence(), false)
+
+	require.ErrorIs(t, err, ErrResearchOnly)
+	assert.Contains(t, err.Error(), "databento bars are research-only (no-bid-or-ask, assumed-margin, no-daily-settlement)")
+	assert.NoError(t, requireAccepted("databento", c.evidence(), true))
+	assert.NoError(t, requireAccepted("oanda", nil, false), "no evidence needs no acceptance")
+}
+
 func TestRunSeriesWith_TheSourceChoosesTheMarkets(t *testing.T) {
 	captureLogs(t)
 	fx := spyScenario
