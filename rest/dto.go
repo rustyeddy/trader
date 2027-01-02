@@ -28,18 +28,27 @@ type barJSON struct {
 	Ask         *ohlcJSON `json:"ask,omitempty"`
 	Mid         *ohlcJSON `json:"mid,omitempty"`
 	Trade       *ohlcJSON `json:"trade,omitempty"`
+	// Contract and Adjusted are of a continuous futures series only (ADR-104):
+	// the dated contract the bar is of, and its prices for indicators. Trade is
+	// that contract's actual prices, which fills and profit use.
+	Contract string    `json:"contract,omitempty"`
+	Adjusted *ohlcJSON `json:"adjusted,omitempty"`
 }
 
 type monthJSON struct {
-	Year   int    `json:"year"`
-	Month  int    `json:"month"`
-	State  string `json:"state"`
-	Good   int    `json:"good"`
-	Bad    int    `json:"bad"`
-	Reason string `json:"reason,omitempty"`
+	// Instrument is the contract, in a continuous read only.
+	Instrument string `json:"instrument,omitempty"`
+	Year       int    `json:"year"`
+	Month      int    `json:"month"`
+	State      string `json:"state"`
+	Good       int    `json:"good"`
+	Bad        int    `json:"bad"`
+	Reason     string `json:"reason,omitempty"`
 }
 
 type gapJSON struct {
+	// Instrument is the contract, in a continuous read only.
+	Instrument string `json:"instrument,omitempty"`
 	// Kind is "closure" (a year-end holiday), "known_hole" (bars the provider does not
 	// have, on a reviewed list) or "unexplained". Weekends are not reported.
 	Kind string `json:"kind"`
@@ -110,6 +119,9 @@ type barsJSON struct {
 	NextCursor string       `json:"next_cursor,omitempty"`
 	Coverage   coverageJSON `json:"coverage"`
 	Data       *dataJSON    `json:"data,omitempty"`
+	// Continuity is the choices, contracts and rolls of a continuous futures
+	// series (ADR-104); absent for any other.
+	Continuity *marketdata.Continuity `json:"continuity,omitempty"`
 }
 
 // dataJSON describes a trade-price series. It is absent for quote data.
@@ -204,10 +216,10 @@ func coverageOf(c service.BarsCoverage) coverageJSON {
 		out.MissingTail = &missingTailJSON{LastBar: t.LastBar, Bars: t.Bars}
 	}
 	for _, m := range c.Months {
-		out.Months = append(out.Months, monthJSON{Year: m.Year, Month: int(m.Month), State: string(m.State), Good: m.Good, Bad: m.Bad, Reason: m.Reason})
+		out.Months = append(out.Months, monthJSON{Instrument: m.Instrument, Year: m.Year, Month: int(m.Month), State: string(m.State), Good: m.Good, Bad: m.Bad, Reason: m.Reason})
 	}
 	for _, g := range c.Gaps {
-		out.Gaps = append(out.Gaps, gapJSON{Kind: string(g.Kind), Start: g.Start.UTC(), End: g.End.UTC(), Bars: g.Bars})
+		out.Gaps = append(out.Gaps, gapJSON{Instrument: g.Instrument, Kind: string(g.Kind), Start: g.Start.UTC(), End: g.End.UTC(), Bars: g.Bars})
 	}
 	return out
 }

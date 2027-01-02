@@ -3,23 +3,26 @@
 
 * Status
 
-Proposed (2027-01-01, #924). Nothing is implemented. Simulated futures orders
-stay refused (=errUnsupportedInstrument=) until the owner accepts this ADR and an
-implementation is approved and merged. Nothing here concerns live trading.
+Accepted (owner approval 2027-01-02, #924): all twelve choices under "Owner
+decisions", and the one =AvailableAt= cutoff of section 6, as the *initial
+research model*.
 
-If accepted it amends ADR-088 and ADR-099 in part: a dated ES or MES future with
-its contract multiplier becomes a supported valuation. Currency pairs, shares,
-their runs and the EMAX checksum do not change. ADR-093 (Trader sizes and admits
-every order) is unchanged.
+Nothing is implemented. Acceptance does not approve an implementation, which has
+its own issues, and simulated futures orders stay refused
+(=errUnsupportedInstrument=) until one is approved and merged. Nothing here
+concerns live trading.
 
-ADR-104 (roll rule and continuous series, #925) is a separate decision: the owner
-accepted it on 2027-01-01, but its PR #929 is not yet merged and nothing of it is
-implemented. This ADR is still Proposed and does not depend on it; section 7 says
-where the two meet.
+It amends ADR-088 and ADR-099 in part: a dated ES or MES future with its contract
+multiplier becomes a supported valuation. Currency pairs, shares, their runs and
+the EMAX checksum do not change. ADR-093 (Trader sizes and admits every order) is
+unchanged.
 
-Accepting this ADR would approve the research model below. Implementing it is a
-separate approval. A caller's research-only acknowledgement of a run (section 8)
-is neither.
+ADR-104 (roll rule and continuous series, #925) is a separate, accepted decision;
+its continuous read is implemented (#930, #931). It does not let the engine trade
+a future. Section 7 says where the two meet.
+
+A caller's research-only acknowledgement of a run (section 8) is neither approval
+of this model nor of an implementation.
 
 * Context
 
@@ -45,8 +48,8 @@ directory *outside the data root*; it opens no file of the root. Its two inputs:
   the read-only =GET /v1/marketdata/bars= of =trader serve= (without
   =--manage-data=), and saved as JSON.
 - *Settlement evidence:* copies of the four ES =d1-statistics= files, taken from the
-  existing same-host backup (=~/databento-backup=, =docs/futures-inventory.org= in PR
-  #928). Trader has no read interface for evidence, which is not a series. That
+  existing same-host backup (=~/databento-backup=,
+  [[file:../futures-inventory.org][futures-inventory.org]]). Trader has no read interface for evidence, which is not a series. That
   backup is on the same machine: it is *not* off-machine protection or proof.
 
 From the repository root (the windows start a month before each contract's first
@@ -186,7 +189,7 @@ ES and for MES. There is no silent zero: a stated zero is allowed and recorded.
 ** 4. Margin
 
 Admission and closeout use the engine's existing rules with one fixed margin rate
-of notional for ES and MES. The proposed rate is *10%*. It is a *simulator
+of notional for ES and MES. The rate is *10%*. It is a *simulator
 assumption*, not CME's performance bond or any broker's requirement: CME sets a
 dollar amount per contract and changes it, and no history of it is held.
 
@@ -241,7 +244,7 @@ broker one.
 | MES price             | Its own rows, or ES rounded to tick | MES statistics are not held                        |
 | Expiry quotation      | Same schema on the expiry date    | What the held value is has not been verified          |
 
-The evidence's provenance gap (=docs/futures-inventory.org=, PR #928) would have
+The evidence's provenance gap ([[file:../futures-inventory.org][futures-inventory.org]]) would have
 to be settled before it is built into a series. A bar close is never used under
 the name of a settlement.
 
@@ -331,8 +334,8 @@ quarter of tradable time.
 
 ** 7. Rolls
 
-ADR-104 (accepted, not yet merged or implemented) leaves what the engine does at a
-switch to this ADR. The proposal is that the first implementation *does not roll*: section 6 ends the old
+ADR-104 leaves what the engine does at a switch to this ADR. The first
+implementation *does not roll*: section 6 ends the old
 position, and no order is moved to the next contract. =R= equals ADR-104's
 default switch date, but is fixed here as an expiry rule and does not follow a
 consumer's switch choice.
@@ -355,7 +358,7 @@ marking basis and the expiry rule.
 
 A market or stop entry needs an entry buffer (#754). ES and MES get one measured
 on the held next-bar openings, per bar interval, and approved by the owner before
-orders are enabled. The proposal is that a replay uses a buffer calibrated only on
+orders are enabled. A replay uses a buffer calibrated only on
 bars available before the run's start (for example calibrated on the March and
 June 2024 contracts and used from September). A run that overlaps its calibration
 window is allowed and records =buffer-in-sample=. Until a buffer is approved it is
@@ -418,7 +421,7 @@ balance 100,000, 10% rate, no fees. Equity is
 One ES contract entered at 5000.00 and closed at 5006.00 on day 3.
 
 Every money column is that *day's change*, not a balance. "Last trade" is equity
-marked as this ADR proposes; "settlement" is the daily variation cash of a model
+marked as this ADR decides; "settlement" is the daily variation cash of a model
 that is not built, which is also its equity change at settlement marks. No fees.
 
 | Day   | Last trade | Settlement | Long, last trade | Long, settlement | Short, last trade | Short, settlement |
@@ -472,9 +475,9 @@ fees. The price of 2024-03-15 plays no part.
   stops and signals; not needed to value one.
 - *A separate futures account or broker.* A second engine for one multiplier.
 
-* Decisions for the owner
+* Owner decisions (approved 2027-01-02)
 
-| #  | Question                  | Recommendation                                                      | Other choices                                          |
+| #  | Question                  | Decided                                                             | Not adopted                                            |
 |----+---------------------------+---------------------------------------------------------------------+--------------------------------------------------------|
 |  1 | Scope                     | Section 1: dated contracts, no roll                                 | Include a roll in the first implementation             |
 |  2 | Mark                      | Last trade, no variation settlement                                 | Daily settlement first, with its series                |

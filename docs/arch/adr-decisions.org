@@ -241,8 +241,9 @@ ADR-096 partially amends ADR-087: a pair whose base is the account currency is
 valued at its own quotes, where ADR-087 required the quote currency to be the
 account's. ADR-087's remaining decisions are unchanged.
 
-ADR-105 (Proposed, not in force) would partially amend ADR-088 and ADR-099: the
-simulator could value dated ES and MES contracts with their multipliers
+ADR-105 (Accepted, not implemented) partially amends ADR-088 and ADR-099: the
+simulator may value dated ES and MES contracts with their multipliers, as a
+research model
 ([[file:adr-105-futures-valuation.org][adr-105]]).
 
 ADR-099 (Accepted) partially amends ADR-088: an equity or an ETF with a multiplier
@@ -257,6 +258,11 @@ decisions are unchanged.
 ADR-103 (Accepted) partially amends ADR-090 and ADR-095: a series' profile names its
 calendar and volume unit, and =canonical-trade-v1= may hold CME futures bars at =h1=
 and =d1=. Their remaining decisions are unchanged.
+
+ADR-104 (Accepted) partially amends ADR-103: a read, never a
+build, may join the contracts of one futures root into a continuous series,
+with switch timing and price adjustment chosen per request
+([[file:adr-104-futures-roll-continuous-series.org][adr-104]]).
 
 ADR-097 partially amends ADR-093: a long open of an equity or an ETF may carry the
 strategy's quantity and no stop, and is admitted on margin, the unit limits and

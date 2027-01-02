@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rustyeddy/trader/marketdata"
 	"github.com/rustyeddy/trader/service"
 )
 
@@ -128,7 +129,7 @@ func (h *handler) authenticated(next http.Handler) http.Handler {
 var params = map[string]bool{
 	"source": true, "instrument": true, "interval": true, "from": true, "to": true,
 	"as_of": true, "limit": true, "cursor": true, "partial": true,
-	"session": true,
+	"session": true, "switch": true, "adjustment": true,
 }
 
 func (h *handler) bars(w http.ResponseWriter, r *http.Request) {
@@ -171,6 +172,9 @@ func (h *handler) bars(w http.ResponseWriter, r *http.Request) {
 		cov := coverageOf(page.Coverage)
 		writeError(w, http.StatusUnprocessableEntity, "mixed_series", err.Error(), &cov)
 		return
+	case errors.Is(err, service.ErrNoRollOffset):
+		writeError(w, http.StatusUnprocessableEntity, "no_roll_offset", err.Error(), nil)
+		return
 	case errors.Is(err, context.DeadlineExceeded):
 		writeError(w, http.StatusGatewayTimeout, "timeout", "the request took too long", nil)
 		return
@@ -189,8 +193,19 @@ func (h *handler) bars(w http.ResponseWriter, r *http.Request) {
 		asOf := page.AsOf.UTC()
 		out.AsOf = &asOf
 	}
+	out.Continuity = page.Continuity
 	for _, b := range page.Bars {
-		out.Bars = append(out.Bars, barOf(b))
+		row := barOf(b)
+		if page.Continuity != nil {
+			adjusted, err := page.Continuity.Adjust(b)
+			if err != nil {
+				h.cfg.Log.Error("bars request failed", "error", err)
+				writeError(w, http.StatusInternalServerError, "internal", "the request could not be completed", nil)
+				return
+			}
+			row.Contract, row.Adjusted = b.Instrument, ohlcOf(adjusted)
+		}
+		out.Bars = append(out.Bars, row)
 	}
 	if !page.NextAfter.IsZero() {
 		out.NextCursor = encodeCursor(page.NextAfter, query.fingerprint)
@@ -260,6 +275,9 @@ func parseBarsRequest(r *http.Request) (service.BarsRequest, query, *paramError)
 		}
 	}
 	req.Strict = !partial
+	// What is built, and on which series, is the service's to say.
+	req.Switch = marketdata.SwitchRule(strings.ToLower(get("switch")))
+	req.Adjustment = marketdata.PriceAdjustment(strings.ToLower(get("adjustment")))
 	switch s := strings.ToLower(get("session")); s {
 	case "", service.SessionRegular:
 	case service.SessionAsRecorded:
@@ -295,6 +313,10 @@ func fingerprint(req service.BarsRequest) string {
 	key := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%t|%s", req.Source, req.Instrument, req.Interval,
 		req.From.UTC().Format(time.RFC3339Nano), req.To.UTC().Format(time.RFC3339Nano), req.AsOf.UTC().Format(time.RFC3339Nano), req.Strict,
 		service.SessionSelection(req.AsRecorded))
+	// Added only when chosen, so a cursor issued before these choices still fits.
+	if req.Switch != "" || req.Adjustment != "" {
+		key += fmt.Sprintf("|%s|%s", req.Switch, req.Adjustment)
+	}
 	sum := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:])[:16]
 }
@@ -334,7 +356,7 @@ func decodeCursor(token, fingerprint string) (time.Time, error) {
 		return time.Time{}, errors.New("cursor is not a cursor this API issued")
 	}
 	if c.Q != fingerprint {
-		return time.Time{}, errors.New("cursor belongs to a different query: keep instrument, interval, from, to, as_of, partial and session the same")
+		return time.Time{}, errors.New("cursor belongs to a different query: keep instrument, interval, from, to, as_of, partial, session, switch and adjustment the same")
 	}
 	return after, nil
 }

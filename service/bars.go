@@ -72,6 +72,12 @@ type BarsRequest struct {
 	// default is the regular session, which leaves out the bars that open in the
 	// weekly close (marketdata/service.LoadRequest.AsRecorded).
 	AsRecorded bool
+	// Switch and Adjustment choose how a continuous futures series is read
+	// (ADR-104), each on its own; empty takes the default. Instrument ES or MES,
+	// with source databento or none, reads one. On any other read they must be
+	// empty.
+	Switch     marketdata.SwitchRule
+	Adjustment marketdata.PriceAdjustment
 }
 
 // CoverageSummary counts what the loaded range came to, from the start of the page
@@ -162,6 +168,11 @@ type BarsPage struct {
 	// Data describes a trade-price series; nil for quote data (oanda). Compare it
 	// between pages: a rebuild between requests changes the snapshot.
 	Data *DataInfo
+	// Continuity is set for a continuous futures series only (ADR-104): the
+	// choices used, the contracts, the rolls and how to adjust a bar's prices
+	// for indicators. The bars hold actual prices and name their contracts. It
+	// describes the whole range, the same on every page.
+	Continuity *marketdata.Continuity
 }
 
 // ReadBars returns one page of canonical bars for the request, with the coverage of
@@ -181,6 +192,13 @@ func ReadBars(ctx context.Context, log *slog.Logger, req BarsRequest) (BarsPage,
 		log = slog.New(slog.DiscardHandler)
 	}
 	source, err := readableSource(req.Source, []string{req.Instrument}, req.Interval)
+	_, root := marketdata.FuturesRootOf(req.Instrument)
+	continuous := root && (req.Source == "" || req.Source == SourceDatabento)
+	if continuous {
+		source, err = SourceDatabento, nil
+	} else if err == nil && (req.Switch != "" || req.Adjustment != "") {
+		err = fmt.Errorf("a switch rule and a price adjustment apply to a continuous series (ES or MES from databento), not to %s from %s", req.Instrument, source)
+	}
 	switch {
 	case err != nil:
 		return BarsPage{}, fmt.Errorf("%w: %w", ErrInvalidBarsRequest, err)
@@ -196,6 +214,9 @@ func ReadBars(ctx context.Context, log *slog.Logger, req BarsRequest) (BarsPage,
 		limit = DefaultBarsLimit
 	}
 	from, to := req.From.UTC(), req.To.UTC()
+	if continuous {
+		return readContinuous(ctx, log, req, limit)
+	}
 	start := from // the load also takes the bar the page continues from, to see a gap after it
 	if !req.After.IsZero() {
 		start = req.After.UTC()

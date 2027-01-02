@@ -1,0 +1,214 @@
+#+TITLE: ES and MES history: inventory of the paid Databento inputs
+#+OPTIONS: toc:2
+
+Inventory of the eight ES and MES contracts of 2024 (ADR-103) and of the paid
+Databento inputs they were built from. It records what is on the host and what
+is copied elsewhere. It holds no paid content: counts, sizes, names, digests and
+costs only. Issue #923; the build and its checks are #919 (and #901, #900, #915).
+
+* Status (manifest as of 2027-01-02T07:52Z)
+
+- The eight contracts are built and current: 14,303 hourly bars and 609 daily
+  bars. One series is not clean: ESZ2024 h1 has one unexplained hour, which is not
+  classified (see Known gap). ESZ2024 d1 loads strictly and is complete from its first
+  stored bar; it is one trade date short of MESZ2024 (see Contracts).
+- Every copy confirmed so far is on this host. The Dropbox upload of =databento/=
+  is not confirmed, and the backup check ran and failed on it (see Backup status). No
+  off-machine copy or restore has been verified. An unconfirmed upload is not
+  evidence that a remote copy is absent.
+- Command evidence below was produced by a binary built from revision 73d8074
+  (see How this was checked). The =trader= on the PATH does not accept =--source databento= for
+  =status= and =audit=, so it is not used.
+
+* Contracts
+
+Bounds are stored bounds of the current versions (=trader data manifest=): h1
+bars open on the hour, d1 bars open at the 18:00 New York trade-date open the
+evening before (ADR-103 section 8). Counts are whole-file counts. Bar counts
+match the expected table in [[file:market-data-backup.org][market-data-backup.org]].
+
+| Contract | h1 bars | h1 first (UTC open) | h1 last (UTC open) | h1 qualification | d1 bars | d1 first (UTC open) | d1 last (UTC open) | d1 qualification | Snapshot |
+|---|---:|---|---|---|---:|---|---|---|---|
+| ESH2024  | 1687 | 2023-11-30T23:00Z | 2024-03-15T13:00Z | complete | 72 | 2023-11-30T23:00Z | 2024-03-14T22:00Z | complete | 4adc098d77ff |
+| ESM2024  | 1825 | 2024-02-29T23:00Z | 2024-06-21T13:00Z | complete | 78 | 2024-02-29T23:00Z | 2024-06-20T22:00Z | complete | 3a5eb2ec5156 |
+| ESU2024  | 1818 | 2024-06-02T22:00Z | 2024-09-20T13:00Z | complete | 77 | 2024-06-02T22:00Z | 2024-09-19T22:00Z | complete | 59a0f8b99274 |
+| ESZ2024  | 1821 | 2024-09-01T22:00Z | 2024-12-20T14:00Z | *incomplete*: 1 unexplained | 77 | 2024-09-03T22:00Z | 2024-12-19T23:00Z | complete | a375f91b357e |
+| MESH2024 | 1687 | 2023-11-30T23:00Z | 2024-03-15T13:00Z | complete | 72 | 2023-11-30T23:00Z | 2024-03-14T22:00Z | complete | 1d010f2980e5 |
+| MESM2024 | 1825 | 2024-02-29T23:00Z | 2024-06-21T13:00Z | complete | 78 | 2024-02-29T23:00Z | 2024-06-20T22:00Z | complete | ba66e5538efa |
+| MESU2024 | 1818 | 2024-06-02T22:00Z | 2024-09-20T13:00Z | complete | 77 | 2024-06-02T22:00Z | 2024-09-19T22:00Z | complete | 5b05fd97db07 |
+| MESZ2024 | 1822 | 2024-09-01T22:00Z | 2024-12-20T14:00Z | complete | 78 | 2024-09-01T22:00Z | 2024-12-19T23:00Z | complete | 798148527d96 |
+| total    | 14303 |  |  | | 609 |  |  |  |  |
+
+Every series has 0 bad records and 0 missing or stale months. The d1 series are
+built from the h1 version named in each instrument's data line. ESZ2024 d1
+has 77 bars, one fewer than MESZ2024 (78), because trade date 2024-09-03 is
+absent (see Known gap). MESZ2024 has no gap.
+
+Current versions (=versions/<contract>/<interval>/current.json=), published
+2027-01-01 to 2027-01-02 UTC:
+
+| Contract | h1 version | d1 version |
+|---|---|---|
+| ESH2024  | 20270102T014944.219895775Z-4adc098d77ff | 20270102T030354.269805211Z-4adc098d77ff |
+| ESM2024  | 20270102T014944.262163938Z-3a5eb2ec5156 | 20270102T030354.293598026Z-3a5eb2ec5156 |
+| ESU2024  | 20270102T030347.879272241Z-59a0f8b99274 | 20270102T030354.323475844Z-59a0f8b99274 |
+| ESZ2024  | 20270102T030354.090948784Z-a375f91b357e | 20270102T030354.352894356Z-a375f91b357e |
+| MESH2024 | 20270102T014944.309121656Z-1d010f2980e5 | 20270102T030354.381011941Z-1d010f2980e5 |
+| MESM2024 | 20270102T014944.351698455Z-ba66e5538efa | 20270102T030354.410594941Z-ba66e5538efa |
+| MESU2024 | 20270102T030354.149375414Z-5b05fd97db07 | 20270102T030354.439926428Z-5b05fd97db07 |
+| MESZ2024 | 20270102T030354.211547903Z-798148527d96 | 20270102T030354.465058936Z-798148527d96 |
+
+** Download windows and in-range counts
+
+Each contract was read with its ADR-103 section 1 download window. For the March
+and June contracts (ESH and ESM, with their MES pairs) the query window starts
+after the first stored bar, so that bar falls outside the query. The September
+and December windows start before their first stored bar and exclude nothing.
+
+| Contract | Window (--from, --to exclusive) | Effect |
+|---|---|---|
+| ESH2024, MESH2024 | 2023-12-01 to 2024-03-16 | h1 1686 (stored 1687), d1 71 (stored 72): the 2023-11-30 23:00Z bar is outside |
+| ESM2024, MESM2024 | 2024-03-01 to 2024-06-22 | h1 1824 (stored 1825), d1 77 (stored 78): the 2024-02-29 23:00Z bar is outside |
+| ESU2024, MESU2024 | 2024-06-01 to 2024-09-21 | no clip |
+| ESZ2024, MESZ2024 | 2024-09-01 to 2024-12-21 | no clip |
+
+* Known gap: ESZ2024, 2024-09-02 10:00 UTC (not classified)
+
+- *What is missing:* one hourly bar, 2024-09-02 10:00 to 11:00 UTC (06:00 to 07:00
+  New York, Labor Day). It is an unexplained gap: it is not on the known-holes list
+  (=marketdata/internal/canonical/known_holes.csv=, which has no ES or MES entry).
+- *Strict h1 load fails.* =trader data status= and =trader data audit= for ESZ2024
+  h1 exit 1 with "series not loadable", and report *0* bars loaded, not one fewer.
+  The manifest shows the same gap as qualification =incomplete=; its dataset state
+  =current= describes freshness, not qualification.
+- *Strict d1 load passes.* ESZ2024 d1 from 2024-09-03 to 2024-12-21: exit 0, 77 bars,
+  no interior gap, qualification =complete=. From 2024-09-01 the same command also
+  exits 0 with 77 bars, but reports =incomplete, 1 unexplained bars=: the missing
+  trade date 2024-09-03 lies before the first stored daily bar (2024-09-03 22:00Z,
+  which is trade date 2024-09-04). Both statements describe the same missing trade date.
+- *Size:* across the eight contracts, 1 trade date of 610 is missing (609 stored,
+  #919). ESZ2024 alone misses 1 of 78 trade dates (77 stored). On that UTC day
+  Databento's volume equals the sum of our other hours, so nothing traded in the
+  missing hour (#919 check 1). This is a measurement, not a classification.
+- *What would change the result* (ADR-103 section 7): a reviewed known hole, with its
+  reason and source, added to =known_holes.csv= under a separately approved change
+  would classify the hour as a known hole. The strict h1 load would then pass, and
+  the series would be qualified, not complete. Owner review alone does not do this.
+- *What does not change it:* recording the hour as an unexplained gap, or reviewing
+  it, leaves strict loads failing (=marketdata/service/load.go=: an unexplained gap
+  fails the load unless the caller sets =AllowMissing=). =--allow-missing= is a
+  caller override for one run. It is not a data classification.
+- *Not done here:* no data is changed, no gap is classified, the daily trade date is
+  not filled, and no roll or synthesis rule is applied.
+
+* Inputs: billed responses, raw files, snapshots and versions
+
+Counts and sizes of =/srv/data/databento=. Each category is compared with the two
+other copies on this host (see Where the inputs are held).
+
+| Tree | Files | Bytes | Notes |
+|---|---:|---:|---|
+| =responses/= | 42 | 2,152,648 | 21 response bodies (CSV) and their 21 records (JSON: quote, retrieval time, SHA-256, warnings). Every body matches its name (SHA-256 checked). |
+| =raw/= | 57 | 22,884,171 | Includes the 8 evidence files (below) and 8 definition and 5 status files. |
+| =snapshots/= | 16 | 1,623,593 | 8 snapshots: the build input (=.raw=, whose bytes match its name) and its record (=.json=). |
+| =versions/= | 104 | 1,618,567 | Published canonical files (h1 and d1) with a =manifest.json= per version and =current.json= per series. |
+
+Per contract, raw / responses / snapshots / versions:
+ESH2024 9/6/2/14, ESM2024 9/6/2/14, ESU2024 8/6/2/12, ESZ2024 8/6/2/12,
+MESH2024 6/4/2/14, MESM2024 6/4/2/14, MESU2024 5/4/2/12, MESZ2024 5/4/2/12.
+
+** Evidence (ADR-103 section 9)
+
+Eight raw files, 20,731,200 bytes: a UTC daily =ohlcv-1d= and a =statistics= file for
+each of the four ES contracts (ESH2024, ESM2024, ESU2024, ESZ2024), named
+=...-d1-utc.csv= and =...-d1-statistics.csv=. They are never built into a series.
+Their quoted cost is $0.015208 in total (#919 gives $0.0152).
+
+*Payloads recoverable: 8 of 8.* Each file begins with one header line beginning with
+=#=, which records =response_sha256=. The bytes after that line hash to the recorded
+digest in all eight files (checked on 2027-01-02). So the vendor payloads are
+present in =raw/= and can be verified against their recorded digests.
+
+*Standalone copies absent: 8 of 8, in the trees checked.* None of the eight digests
+is the name of a file in =responses/=. Those 21 bodies are other downloads. A name
+search of the Dropbox mirror, =~/databento-backup/=, the home directory, =/tmp=,
+=/var/tmp= and =/srv= found no file whose name begins with the first eight hex
+characters of any of the eight digests. This is a name search in those places, not
+a content search, not a search of the whole host, and not a check of the off-machine
+copy.
+
+*Ingestion path undocumented.* No command in this repository writes
+=-d1-utc= or =-d1-statistics= files or their response records. The databento code
+writes only =definition= and =status= variants (=provider/databento/raw.go=).
+The finding is therefore a missing standalone response record and an ingestion path
+that is not in the repository. It is not a lost payload. How these eight downloads
+were made is for the owner to record.
+
+** Extra input, outside the eight
+
+=raw/ESH2025/2025/03/ESH2025-2025-03-h1-status-20241201-20250101.csv= (12,068 bytes),
+with its response (11,907 bytes) and record. It is a status download of ESH2025 for
+2024-12-01 to 2025-01-01, quoted at $0.0000197 and retrieved 2027-01-01 23:56 UTC.
+ESH2025 is left out of the eight (ADR-103; #919), and this purchase is not in
+#919's cost record. The owner should confirm it was intended. Its raw body equals its
+response after the header line (byte-checked).
+
+* Where the inputs are held
+
+Three copies, all on one filesystem on this machine (device 10302):
+
+| Copy | Location | Holds | Checked |
+|---|---|---|---|
+| Source | =/srv/data/databento/= | all four trees (219 files) | n/a |
+| Dropbox mirror | =~/Dropbox/Trading/market-data/files/databento/= | all four trees | =diff -rq= identical to the source; the client reported the folder =syncing= (see Backup status) |
+| Second directory | =~/databento-backup/databento/= | =raw/= (57) and =responses/= (42) only | =diff -rq= identical for those two trees; no snapshots or versions |
+
+Confirmed copies are on this host only. The Dropbox upload is not confirmed, and
+this is not evidence that no remote copy exists. The second directory is not a
+separate disk and is not off-machine.
+
+* Backup status (dated)
+
+All times are local (PST) unless marked UTC.
+
+| When | Event | Source |
+|---|---|---|
+| 2027-01-01, before cutover | Same-host rehearsal with Trader 5f4ec3c: 219 files match locally; offline rebuild gives 609 d1 bars. Not a restore. Dropbox still said =syncing=. | Strategies #53, comment 8298146875 |
+| 2027-01-01 22:12–22:40 | Production cutover to Trader 832f391: scripts and units installed byte-identical to the merged revision; timers enabled. | Strategies #53, comment 8300983404 |
+| 2027-01-01 22:15:36–22:15:50 | First backup run under the new writer, invocation =7d8050f4aee3411eb2b858022b3dcf94=: success, 0 changed or missing immutable files. | same |
+| 2027-01-01 22:36 | Backup check for that run: *failed with one problem*, Dropbox has not uploaded 286 files. Passed: nothing pending, manifest matches, closed years packed, archive checksums verified. | same; =check-status.txt= |
+| 2027-01-02 07:52 UTC (this inventory) | Installed scripts and units are byte-identical to this repository (=etc/backup=, =etc/systemd=). Timers are enabled. The check unit exists; its last run failed. =check-status.txt= repeats the 22:36 result. =manifest.sha256= is at the Dropbox root. The Dropbox client reports the =databento/= folder =syncing=, while =dropbox status= says =Up to date=. | read-only host inspection |
+
+The inventory's own inspection at 22:12 PST, before the cutover, found no check
+unit and no root manifest. Those statements are superseded by the rows above.
+
+Verified: the installed writer and units match the merged revision byte for byte;
+the first new run succeeded; the check ran and recorded its result. Verified
+locally for the Dropbox mirror: byte equality with the source, at the dates above.
+
+Outstanding, not verified:
+
+- The Dropbox upload of the 286 files reported by the check, including all 219
+  Databento files. The check is failing because of it.
+- An off-machine restore from a download, verified independently (runbook in
+  =docs/market-data-backup.org=; tracked in Strategies #53). The same-host
+  rehearsal is not that proof.
+- Confirmation of who can see the Dropbox account and what version history its plan
+  keeps (Strategies #53, point 3).
+
+* How this was checked
+
+Read-only. No data root was written. Binary: =go build -o <scratch> ./cmd/trader= at
+revision 73d8074 (the PR head). The examples use that binary, not the one on the PATH.
+
+#+begin_src sh
+T=/tmp/opencode/923/trader-73d8074                     # built from 73d8074
+$T data manifest --data-root /srv/data --format json
+$T data status --data-root /srv/data --source databento --instrument <C> --interval <h1|d1> --from <a> --to <b>
+$T data audit  --data-root /srv/data --source databento --instrument <C> --interval <h1|d1> --from <a> --to <b>
+#+end_src
+
+The windows are each contract's download window from ADR-103 section 1 (see
+Download windows). Payload checks hashed the bytes after the header line of each evidence
+file. Copy checks used =diff -rq=; hash checks used =sha256sum=. Nothing was bought,
+downloaded, uploaded, restored or deployed for this inventory.
