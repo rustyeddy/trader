@@ -25,6 +25,8 @@ type position struct {
 	// stopless is set when a stopless open (ADR-097) made the position: it has
 	// no stop and no planned risk, and the aggregate risk limit leaves it out.
 	stopless bool
+	// entryFee is the fee the open paid, unset in a market with no fee.
+	entryFee num.Money
 }
 
 // trade is a position that actually closed. An open position is not a trade
@@ -42,4 +44,7 @@ type trade struct {
 	openOrder string
 	reason    orderReason // what closed it
 	pnl       num.Money   // realized, exact; floored to cents only when printed
+	// fees is what the entry and the exit fills paid, unset in a market with no
+	// fee. pnl is gross: it does not include them.
+	fees num.Money
 }

@@ -3,6 +3,7 @@ package trader
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"iter"
@@ -529,7 +530,88 @@ func TestBacktestRunSeries_SingleInstrumentMatchesThePerBarRun(t *testing.T) {
 	}
 }
 
-// first is the first of orders, or nil.
+// resultOf is the result of act as it stands, with its settings.
+func resultOf(t *testing.T, act *account) *result {
+	t.Helper()
+	br := newBroker("t", act.markets)
+	r, err := newResult("fees", 0, &trader{broker: br, account: act})
+	require.NoError(t, err)
+	r.settings = settingsOf(br, act)
+	return r
+}
+
+func TestNewResult_GrossFeesAndNetReconcileWithTheBalance(t *testing.T) {
+	act := newAccount("a", usd(10000), feeMarkets("0.001"))
+	require.NoError(t, fillOn(act, feeOpen(10000)))
+	require.NoError(t, fillOn(act, feeClose(px(111000))))
+	require.NoError(t, fillOn(act, feeOpen(5000))) // still open: its entry fee is paid
+
+	r := resultOf(t, act)
+	s := (&Result{r: r}).Summary()
+
+	assert.Equal(t, usd(100), s.Realized, "gross")
+	require.NotNil(t, s.Fees)
+	require.NotNil(t, s.NetRealized)
+	assert.Equal(t, usd(25), *s.Fees)
+	assert.Equal(t, usd(75), *s.NetRealized)
+	assert.Equal(t, usd(10075), s.Balance)
+	assert.Equal(t, madd(usd(10000), *s.NetRealized), s.Balance)
+}
+
+func TestNewResult_AZeroFeeIsReportedAsZero(t *testing.T) {
+	act := newAccount("a", usd(100000), futuresMarkets(t))
+	hold(act, "ESH2024", long, qty(1), "5000")
+
+	s := (&Result{r: resultOf(t, act)}).Summary()
+
+	require.NotNil(t, s.Fees)
+	require.NotNil(t, s.NetRealized)
+	assert.Equal(t, usd(0), *s.Fees)
+	assert.Equal(t, usd(0), *s.NetRealized)
+}
+
+func TestNewResult_WithoutFeesReportsNoCosts(t *testing.T) {
+	act := newAccount("a", usd(10000), testMarkets())
+	require.NoError(t, fillOn(act, feeOpen(10000)))
+	require.NoError(t, fillOn(act, feeClose(px(111000))))
+	r := resultOf(t, act)
+
+	s := (&Result{r: r}).Summary()
+	got, err := json.Marshal(s)
+	require.NoError(t, err)
+	var out bytes.Buffer
+	require.NoError(t, r.write(&out))
+
+	assert.Nil(t, s.Fees)
+	assert.Nil(t, s.NetRealized)
+	assert.NotContains(t, string(got), `"fees"`)
+	assert.NotContains(t, string(got), `"net_realized"`)
+	assert.NotContains(t, out.String(), "costs:")
+}
+
+// The costs line is exact, so that it adds up and the fees are what was paid.
+func TestResult_Write_CostsKeepSubCentAmounts(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		exit num.Price
+		want string
+	}{
+		{"a gain", px(111000), "  costs: gross $100.01, fees $2.50025, net $97.50975\n"},
+		{"flat", eurusd1_10, "  costs: gross $0.00, fees $2.50025, net -$2.50025\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			act := newAccount("a", usd(10000), feeMarkets("0.000125"))
+			require.NoError(t, fillOn(act, feeOpen(10001)))
+			require.NoError(t, fillOn(act, feeClose(tc.exit)))
+			var out bytes.Buffer
+
+			require.NoError(t, resultOf(t, act).write(&out))
+
+			assert.Contains(t, out.String(), tc.want)
+		})
+	}
+}
+
 // first is the first order a strategy's onBars returned, or nil. The strategies it
 // wraps cannot fail, so an error is a bug in the test.
 func first(orders []*order, err error) *order {

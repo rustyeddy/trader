@@ -900,6 +900,204 @@ func TestAccount_OrdersForAFutureAreRefused(t *testing.T) {
 
 	require.ErrorIs(t, br.submit(context.Background(), opening()), errUnsupportedInstrument)
 	assert.Empty(t, br.orders["ESH2024"])
+	assert.Equal(t, usd(100000), act.balance)
+}
+
+// chargedFutures is ESH2024 at 2.50 and MESH2024 at 0.62 per contract per side.
+func chargedFutures(t *testing.T) *catalog {
+	t.Helper()
+	c, err := futuresCatalog(feesPerSide("2.50", "0.62"), contracts(t, "ESH2024", "MESH2024")...)
+	require.NoError(t, err)
+	return c
+}
+
+func TestAccount_ApplyFill_AFutureCloseIsChargedPerContract(t *testing.T) {
+	for _, tc := range []struct {
+		key   string
+		units int64
+		fee   string
+	}{
+		{"ESH2024", 3, "7.50"},
+		{"MESH2024", 18, "11.16"},
+	} {
+		for _, d := range []direction{long, short} {
+			t.Run(fmt.Sprintf("%s/%s", tc.key, d), func(t *testing.T) {
+				act := newAccount("a", usd(100000), chargedFutures(t))
+				hold(act, tc.key, d, qty(tc.units), "5000")
+				o := &order{instrument: tc.key, action: close, fillPrice: num.MustParsePrice("5000")}
+
+				require.NoError(t, fillOn(act, o))
+
+				assert.Equal(t, dollars(tc.fee), o.fee)
+				require.Len(t, act.trades, 1)
+				assert.Equal(t, dollars(tc.fee), act.trades[0].fees)
+				assert.Equal(t, msub(usd(100000), dollars(tc.fee)), act.balance)
+			})
+		}
+	}
+}
+
+// ADR-105's example: one winning point on one contract, both sides charged.
+func TestAccount_ApplyFill_AFutureTradeIsGrossWithItsFeesApart(t *testing.T) {
+	for _, tc := range []struct {
+		key             string
+		d               direction
+		exit            string
+		gross, fee, net string
+	}{
+		{"ESH2024", long, "5001", "50", "2.50", "45"},
+		{"ESH2024", short, "4999", "50", "2.50", "45"},
+		{"MESH2024", long, "5001", "5", "0.62", "3.76"},
+		{"MESH2024", short, "4999", "5", "0.62", "3.76"},
+	} {
+		t.Run(fmt.Sprintf("%s/%s", tc.key, tc.d), func(t *testing.T) {
+			bare := newAccount("a", usd(100000), chargedFutures(t))
+			hold(bare, tc.key, tc.d, qty(1), "5000")
+			require.NoError(t, fillOn(bare, &order{instrument: tc.key, action: close, fillPrice: num.MustParsePrice(tc.exit)}))
+			assert.Equal(t, dollars(tc.gross), bare.trades[0].pnl)
+			assert.Equal(t, dollars(tc.fee), bare.trades[0].fees, "a held position paid no entry fee")
+			assert.Equal(t, msub(madd(usd(100000), dollars(tc.gross)), dollars(tc.fee)), bare.balance)
+
+			act := newAccount("a", usd(100000), chargedFutures(t))
+			hold(act, tc.key, tc.d, qty(1), "5000").entryFee = dollars(tc.fee)
+			require.NoError(t, fillOn(act, &order{instrument: tc.key, action: close, fillPrice: num.MustParsePrice(tc.exit)}))
+			assert.Equal(t, dollars(tc.net), msub(act.trades[0].pnl, act.trades[0].fees))
+		})
+	}
+}
+
+func TestAccount_ApplyFill_AZeroFeeIsKnownAndChangesNoAmount(t *testing.T) {
+	act := newAccount("a", usd(100000), futuresMarkets(t))
+	hold(act, "ESH2024", long, qty(1), "5000")
+
+	require.NoError(t, fillOn(act, &order{instrument: "ESH2024", action: close, fillPrice: num.MustParsePrice("5001")}))
+
+	assert.Equal(t, dollars("0"), act.trades[0].fees)
+	assert.Equal(t, usd(100050), act.balance)
+}
+
+// ADR-105's closeout example, charged: the forced exit pays its fee.
+func TestBroker_EnforceMargin_AForcedFutureExitIsCharged(t *testing.T) {
+	captureLogs(t)
+	br := newBroker("t", chargedFutures(t))
+	act := br.addAccount("a", usd(100000))
+	hold(act, "MESH2024", long, qty(18), "5000")
+	b := closingAt("MESH2024", "4093.50")
+	act.mark(b)
+
+	require.NoError(t, br.enforceMargin(context.Background(), frame{availableAt: b.AvailableAt, bars: []marketdata.Bar{b}}, act))
+
+	assert.Empty(t, act.positions)
+	require.Len(t, act.trades, 1)
+	assert.Equal(t, dollars("11.16"), act.trades[0].fees)
+	assert.Equal(t, dollars("18403.84"), act.balance)
+}
+
+// feeMarkets is testMarkets with a fee per unit per side on EURUSD: orders for a
+// future are refused, so a currency pair exercises entry fills.
+func feeMarkets(fee string) *catalog {
+	c := testMarkets()
+	f := num.MustParsePrice(fee)
+	c.byKey["EURUSD"].rules.fee = &f
+	return c
+}
+
+// feeOpen is a EURUSD long of units at 1.10000, ready to fill.
+func feeOpen(units int64) *order {
+	o := openOrderAt("EURUSD", long, eurusd1_10)
+	o.units, o.fillPrice = qty(units), eurusd1_10
+	return o
+}
+
+func feeClose(p num.Price) *order {
+	return &order{Time: testStart, instrument: "EURUSD", action: close, fillPrice: p}
+}
+
+func TestAccount_ApplyFill_AnOpenAndItsCloseAreEachChargedOnce(t *testing.T) {
+	for name, stopless := range map[string]bool{"with a stop": false, "stopless": true} {
+		t.Run(name, func(t *testing.T) {
+			act := newAccount("a", usd(10000), feeMarkets("0.001"))
+			o := feeOpen(10000)
+			if stopless {
+				o.stopLoss, o.quantity = num.Price{}, qty(10000)
+			}
+
+			require.NoError(t, fillOn(act, o))
+
+			assert.Equal(t, usd(10), o.fee)
+			assert.Equal(t, usd(10), act.positions["EURUSD"].entryFee)
+			assert.Equal(t, usd(9990), act.balance)
+
+			c := feeClose(px(111000))
+			require.NoError(t, fillOn(act, c))
+
+			assert.Equal(t, usd(10), c.fee)
+			assert.Equal(t, usd(100), act.trades[0].pnl, "gross")
+			assert.Equal(t, usd(20), act.trades[0].fees)
+			assert.Equal(t, usd(10080), act.balance)
+		})
+	}
+}
+
+// stopExitWithFees opens a EURUSD long through a broker, in a market with a fee,
+// and stops it out, journaling to j when it is not nil.
+func stopExitWithFees(t *testing.T, j *journal) *account {
+	t.Helper()
+	captureLogs(t)
+	br := newBroker("t", feeMarkets("0.001"))
+	act := br.addAccount("a", usd(10000))
+	o := openOrderAt("EURUSD", long, eurusd1_10)
+	o.accountID, o.journal = "a", j
+	require.NoError(t, br.submit(context.Background(), o))
+	require.NoError(t, br.onBar(context.Background(), fillBar(1, 110000)))
+	require.NoError(t, br.onBar(context.Background(), daily(marketdata.Bar{Instrument: "EURUSD", Time: testStart.AddDate(0, 0, 2),
+		Mid: marketdata.OHLC{Open: px(109500), High: px(109500), Low: px(108000), Close: px(108500)}})))
+	return act
+}
+
+func TestBroker_AStopExitIsCharged(t *testing.T) {
+	act := stopExitWithFees(t, nil)
+
+	require.Len(t, act.trades, 1)
+	assert.Equal(t, reasonStopLoss, act.trades[0].reason)
+	assert.Equal(t, usdText("-99.99"), act.trades[0].pnl)
+	assert.Equal(t, usdText("18.18"), act.trades[0].fees, "9,090 units, both sides")
+	assert.Equal(t, usdText("9881.83"), act.balance)
+}
+
+func TestAccount_ApplyFill_ARefusedFillIsNotCharged(t *testing.T) {
+	outside := feeOpen(10000)
+	outside.priceBound, outside.fillPrice = eurusd1_10, px(110001)
+	for name, tc := range map[string]struct {
+		balance money
+		o       *order
+		want    error
+	}{
+		"insufficient margin":    {usd(100), feeOpen(10000), errInsufficientMargin},
+		"past the price bound":   {usd(10000), outside, errPriceBound},
+		"a close of no position": {usd(10000), feeClose(eurusd1_10), errNoPosition},
+	} {
+		t.Run(name, func(t *testing.T) {
+			act := newAccount("a", tc.balance, feeMarkets("0.001"))
+
+			require.ErrorIs(t, fillOn(act, tc.o), tc.want)
+
+			assert.Equal(t, tc.balance, act.balance)
+			assert.Equal(t, money{}, tc.o.fee)
+			assert.Empty(t, act.positions)
+		})
+	}
+}
+
+func TestAccount_Size_AFeeChangesNoSize(t *testing.T) {
+	captureLogs(t)
+	without := openOrderAt("EURUSD", long, eurusd1_10)
+	require.NoError(t, newAccount("a", usd(10000), testMarkets()).size(without, noOthers()))
+	with := openOrderAt("EURUSD", long, eurusd1_10)
+	require.NoError(t, newAccount("a", usd(10000), feeMarkets("0.001")).size(with, noOthers()))
+
+	assert.Equal(t, without.units, with.units)
+	assert.Equal(t, without.risk, with.risk)
 }
 
 // bufferedFutures is ESH2024 and MESH2024 with a 1.00-point entry buffer: the

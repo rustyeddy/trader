@@ -61,12 +61,24 @@ const StoplessPolicyMarginOnly = "margin_only"
 // strategy closes, resting exits and margin closeouts; a market open is sized from
 // the decision bar's close on its side. Marks and equity stay on the mid. A bar
 // without both quotes trades everything on its own series. Fills are rounded to
-// whole ticks against the order (market.executable). No commission, financing or
-// slippage is modelled.
+// whole ticks against the order (market.executable). No financing or slippage is
+// modelled. A fee a market states per unit per side (InstrumentLimits.FeePerSide)
+// is charged apart from the fill price.
 //
 // Runs made between #750 and #761 recorded exit_price_policy "exit_side": only
 // resting exits traded on their side, and everything else on the mid.
 const FillPricePolicyTradingSide = "trading_side"
+
+// MarkingPolicyLastTrade is the value of Settings.MarkingPolicy: a futures
+// position is marked at the last trade of each bar, with no daily settlement
+// (ADR-105).
+const MarkingPolicyLastTrade = "last_trade"
+
+// ExpiryPolicyThirdFridayMonday is the value of Settings.ExpiryPolicy. It names
+// the rule of ADR-105 section 6, the exit of a position before its contract's
+// third Friday, from the Monday of that week. The exit is not yet implemented,
+// and no run can open a futures position until it is enabled.
+const ExpiryPolicyThirdFridayMonday = "third_friday_week_monday"
 
 // Settings are the risk and account settings a run is sized and admitted under,
 // read from the account, broker and markets the engine uses, and the source of
@@ -125,6 +137,11 @@ type Settings struct {
 	// are converted (ConversionPolicySide, ADR-096). It is empty in the record of a
 	// run made before there was conversion.
 	ConversionPolicy string `json:"conversion_policy,omitempty"`
+	// MarkingPolicy and ExpiryPolicy say how futures positions are marked
+	// (MarkingPolicyLastTrade) and left before expiry
+	// (ExpiryPolicyThirdFridayMonday). Both are absent for a run with no future.
+	MarkingPolicy string `json:"marking_policy,omitempty"`
+	ExpiryPolicy  string `json:"expiry_policy,omitempty"`
 	// Instruments are the limits of every market the run's engine could size an
 	// order for, in instrument order; it can hold more than the run's instruments.
 	Instruments []InstrumentLimits `json:"instruments"`
@@ -160,6 +177,13 @@ type InstrumentLimits struct {
 	// assumed to fill with when its planned loss is converted (ADR-096). Absent for
 	// a market whose amounts need no conversion.
 	StopSpreadAllowance *num.Price `json:"stop_spread_allowance,omitempty"`
+	// Multiplier is a future's money per unit of price and contract, and Tick its
+	// price tick (ADR-105). Both are absent for a market that is not a future.
+	Multiplier num.Rate  `json:"multiplier,omitzero"`
+	Tick       num.Price `json:"tick,omitzero"`
+	// FeePerSide is the USD fee of each fill per unit. "0" is an explicit zero;
+	// absent means no fee is modelled.
+	FeePerSide *num.Price `json:"fee_per_side,omitempty"`
 }
 
 // RunSettings returns the settings of a RunSeries run on the FX markets (an
@@ -264,8 +288,22 @@ func settingsOf(br *broker, act *account) Settings {
 			copied := *a
 			allowance = &copied
 		}
+		var multiplier num.Rate
+		var tick num.Price
+		if m.isFuture() {
+			multiplier, tick = m.multiplier, m.tick
+			s.MarkingPolicy, s.ExpiryPolicy = MarkingPolicyLastTrade, ExpiryPolicyThirdFridayMonday
+		}
+		var fee *num.Price
+		if f := m.rules.fee; f != nil {
+			copied := *f
+			fee = &copied
+		}
 		s.Instruments = append(s.Instruments, InstrumentLimits{
 			Instrument: key,
+			Multiplier: multiplier,
+			Tick:       tick,
+			FeePerSide: fee,
 			MarginRate: m.rules.marginRate,
 			MinUnits:   m.minUnits(),
 			UnitStep:   m.unitStep,
@@ -303,6 +341,12 @@ const (
 	// the earlier rebased onto the later's prices (ADR-100), so no one provider
 	// published the whole history.
 	ReasonComposedSources = "composed-sources"
+	// ReasonAssumedMargin: the margin rate is Trader's assumption, not the
+	// exchange's or a broker's margin requirement (ADR-105).
+	ReasonAssumedMargin = "assumed-margin"
+	// ReasonNoDailySettlement: futures positions are marked at trade prices, with
+	// no daily settlement or variation margin (ADR-105).
+	ReasonNoDailySettlement = "no-daily-settlement"
 )
 
 // ErrResearchOnly reports a run whose result can only be research-only

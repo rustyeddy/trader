@@ -54,6 +54,41 @@ func TestRunSeries_SummaryReportsTheSettingsTheRunUsed(t *testing.T) {
 	}`, string(got))
 }
 
+func TestSettingsOf_RecordsAFuturesRunsTerms(t *testing.T) {
+	c, err := futuresCatalog(feesPerSide("2.50", "0"), contracts(t, "ESH2024", "MESH2024")...)
+	require.NoError(t, err)
+	br := newBroker("sim", c)
+	act := br.addAccount("a", usd(100000))
+
+	s := settingsOf(br, act)
+
+	assert.Equal(t, MarkingPolicyLastTrade, s.MarkingPolicy)
+	assert.Equal(t, ExpiryPolicyThirdFridayMonday, s.ExpiryPolicy)
+	got, err := json.Marshal(s.Instruments)
+	require.NoError(t, err)
+	assert.JSONEq(t, `[
+		{"instrument": "ESH2024", "margin_rate": "0.1", "min_units": "1", "unit_step": "1", "quote_currency": "USD",
+		 "conversion": "none", "multiplier": "50", "tick": "0.25", "fee_per_side": "2.5"},
+		{"instrument": "MESH2024", "margin_rate": "0.1", "min_units": "1", "unit_step": "1", "quote_currency": "USD",
+		 "conversion": "none", "multiplier": "5", "tick": "0.25", "fee_per_side": "0"}
+	]`, string(got))
+
+	*s.Instruments[0].FeePerSide = num.Price{}
+	assert.Equal(t, num.MustParsePrice("2.50"), *c.byKey["ESH2024"].rules.fee, "the settings hold a copy")
+}
+
+func TestRunSettings_AnFXRunRecordsNoFuturesSettings(t *testing.T) {
+	s, err := RunSettings()
+	require.NoError(t, err)
+
+	got, err := json.Marshal(s)
+	require.NoError(t, err)
+
+	for _, key := range []string{"marking_policy", "expiry_policy", "multiplier", `"tick"`, "fee_per_side"} {
+		assert.NotContains(t, string(got), key)
+	}
+}
+
 // What a caller records before a run is what the run's summary then says.
 func TestRunSettings_AreTheOnesTheSummaryReports(t *testing.T) {
 	captureLogs(t)

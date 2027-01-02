@@ -138,6 +138,11 @@ type result struct {
 	realized, unrealized, balance, equity num.Money
 	open                                  []position
 
+	// fees is what every fill paid, the entries of open positions included, and
+	// net is realized (gross) less fees. Both are unset when no market of the run
+	// has a fee.
+	fees, net num.Money
+
 	// From the account observations, when the run made them (RunSeriesWith).
 	drawdown        *Drawdown // largest by amount
 	percentDrawdown *Drawdown // largest by percentage
@@ -281,6 +286,9 @@ func newResult(scenario string, bars int, tr *trader) (*result, error) {
 	if err := r.tradeStats(grossProfit, grossLoss); err != nil {
 		return nil, err
 	}
+	if err := r.addFees(act); err != nil {
+		return nil, err
+	}
 	if r.missing, err = tr.missing(); err != nil {
 		return nil, err
 	}
@@ -290,12 +298,52 @@ func newResult(scenario string, bars int, tr *trader) (*result, error) {
 	return r, nil
 }
 
+// addFees sets fees and net from what act paid, when a market of its catalog has
+// a fee. r.realized must already be added up.
+func (r *result) addFees(act *account) error {
+	modelled := false
+	for _, m := range act.markets.byKey {
+		modelled = modelled || m.rules.fee != nil
+	}
+	if !modelled {
+		return nil
+	}
+	total, err := zeroMoneyOf(act.currency)
+	if err != nil {
+		return err
+	}
+	paid := make([]num.Money, 0, len(act.trades)+len(act.positions))
+	for _, t := range act.trades {
+		paid = append(paid, t.fees)
+	}
+	for _, instrument := range act.positionSymbols() {
+		paid = append(paid, act.positions[instrument].entryFee)
+	}
+	for _, fee := range paid {
+		if !fee.IsValid() { // a market with no fee
+			continue
+		}
+		if total, err = total.Add(fee); err != nil {
+			return fmt.Errorf("fees: %w", err)
+		}
+	}
+	net, err := r.realized.Sub(total)
+	if err != nil {
+		return fmt.Errorf("net: %w", err)
+	}
+	r.fees, r.net = total, net
+	return nil
+}
+
 // write prints the summary. It holds nothing that varies between runs.
 //
 // Money is printed in cents, each amount floored toward negative infinity
 // (ADR-086). Equity is printed as the sum of the floored balance and
 // unrealized amounts, so the printed figures add up; it can be a cent below the
 // exact equity.
+//
+// A run that models fees has one more line, costs: gross realized, fees and net,
+// each exact (formatExact), so that they add up and the fees are what was paid.
 func (r *result) write(w io.Writer) error {
 	realized, err := floorCents(r.realized)
 	if err != nil {
@@ -317,6 +365,15 @@ func (r *result) write(w io.Writer) error {
 		r.trades, r.wins, r.losses, r.breakEven)
 	fmt.Fprintf(&b, "  money: realized %s, unrealized %s, balance %s, equity %s\n",
 		formatCents(realized), formatCents(unrealized), formatCents(balance), formatCents(balance+unrealized))
+	if r.fees.IsValid() {
+		var exact [3]string
+		for i, m := range []num.Money{r.realized, r.fees, r.net} {
+			if exact[i], err = formatExact(m); err != nil {
+				return err
+			}
+		}
+		fmt.Fprintf(&b, "  costs: gross %s, fees %s, net %s\n", exact[0], exact[1], exact[2])
+	}
 	if len(r.open) == 0 {
 		b.WriteString("  open: none\n")
 	}

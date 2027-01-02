@@ -249,6 +249,23 @@ func TestJournal_ATargetAddedByAnAmendIsJournaledFromItsFirstLine(t *testing.T) 
 	assert.Equal(t, "limit", target.str("type"))
 }
 
+func TestJournal_AFilledLineCarriesItsFee(t *testing.T) {
+	var buf bytes.Buffer
+
+	stopExitWithFees(t, newJournal(&buf))
+
+	var filled int
+	for _, l := range readJournal(t, &buf) {
+		if l.str("state") != "filled" {
+			assert.NotContains(t, l, "fee")
+			continue
+		}
+		filled++
+		assert.Equal(t, "9.09", l.amount(t, "fee"), l.str("action"))
+	}
+	assert.Equal(t, 2, filled, "the entry and the stop exit")
+}
+
 // riskRun is a trader on a 10,000 USD account whose orders are journaled.
 func riskRun(t *testing.T) (*trader, *bytes.Buffer) {
 	t.Helper()
