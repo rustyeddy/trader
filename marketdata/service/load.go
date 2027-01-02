@@ -113,9 +113,12 @@ type LoadRequest struct {
 
 // MonthStatus is what one UTC month of the range came to.
 type MonthStatus struct {
-	Year  int
-	Month time.Month
-	State MonthState
+	// Instrument is the contract of the month in a continuous read
+	// (LoadContinuous); empty otherwise.
+	Instrument string `json:",omitempty"`
+	Year       int
+	Month      time.Month
+	State      MonthState
 	// Path is the canonical file's path relative to the data root.
 	Path string
 	// Good and Bad count the bars and the kept bad records of a file that was read.

@@ -1221,3 +1221,16 @@ func counts(q marketdata.Qualification) marketdata.Qualification {
 	q.ValidatedAt = time.Time{}
 	return q
 }
+
+func TestBars_RefusesAContinuousFuturesSeriesUntilItCanDescribeIt(t *testing.T) {
+	h := NewHandler(Config{ReadBars: func(context.Context, service.BarsRequest) (service.BarsPage, error) {
+		t.Fatal("the request was read")
+		return service.BarsPage{}, nil
+	}})
+	for _, query := range []string{"instrument=es", "instrument=MES&source=databento"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, BarsPath+"?interval=h1&from=2024-03-01&to=2024-03-02&"+query, nil))
+		assert.Equal(t, http.StatusBadRequest, w.Code, query)
+		assert.Contains(t, w.Body.String(), "not served here yet")
+	}
+}
