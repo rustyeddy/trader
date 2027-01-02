@@ -17,8 +17,9 @@ import (
 	"github.com/rustyeddy/trader/service"
 )
 
-// errBadRecords fails a Stooq build whose series holds rejected rows, after it has
-// published them as bad records: such a series does not load strictly.
+// errBadRecords fails a Stooq or Databento build whose series holds rejected
+// rows, after it has published them as bad records: such a series does not load
+// strictly.
 var errBadRecords = errors.New("build: the series has bad records and is not complete data")
 
 // runBuildStooq resolves the options of `trader data build --source stooq` and

@@ -461,7 +461,7 @@ func inRegularSession(c canonical.Closure) bool { return c != canonical.Weekend 
 // those this function has always had. For a series of another policy, such as
 // Alpaca's, use SeriesFirstExpectedSession.
 func FirstExpectedSession(from, to, now time.Time) (time.Time, bool, error) {
-	return firstExpectedSession(canonical.CalendarUSEquityV3, canonical.PolicyUSEquityCloseV2, from, to, now)
+	return firstExpectedSession(canonical.CalendarUSEquityV3, "", canonical.PolicyUSEquityCloseV2, from, to, now)
 }
 
 // SeriesFirstExpectedSession is FirstExpectedSession for one trade-price series:
@@ -469,15 +469,15 @@ func FirstExpectedSession(from, to, now time.Time) (time.Time, bool, error) {
 // the series' profile (us-equity-overnight-v1 for Alpaca SPY d1, ADR-098). A
 // series without a profile is ErrUnsupportedSeries.
 func SeriesFirstExpectedSession(source, instrument, interval string, from, to, now time.Time) (time.Time, bool, error) {
-	p, ok := profiles[seriesID{source, instrument, interval}]
+	p, ok := profileOf(seriesID{source, instrument, interval})
 	if !ok {
 		return time.Time{}, false, fmt.Errorf("%w: %s %s %s", ErrUnsupportedSeries, source, instrument, interval)
 	}
-	return firstExpectedSession(p.calendar, p.policy, from, to, now)
+	return firstExpectedSession(p.calendar, instrument, p.policy, from, to, now)
 }
 
-func firstExpectedSession(calendar, policy string, from, to, now time.Time) (time.Time, bool, error) {
-	s, ok, err := canonical.FirstTradeSessionIn(calendar, policy, from.UTC(), to.UTC(), now)
+func firstExpectedSession(calendar, instrument, policy string, from, to, now time.Time) (time.Time, bool, error) {
+	s, ok, err := canonical.FirstTradeSessionIn(calendar, instrument, policy, from.UTC(), to.UTC(), now)
 	return s.Open, ok, err
 }
 
@@ -520,7 +520,7 @@ func MissingTail(req MissingTailRequest) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		return canonical.CountTradeExpected(calendar, req.Data.AvailabilityPolicy, from, req.To.UTC(), req.AsOf, known)
+		return canonical.CountTradeExpected(calendar, req.Instrument, req.Data.AvailabilityPolicy, from, req.To.UTC(), req.AsOf, known)
 	}
 	return canonical.CountExpected(interval, from, req.To.UTC(), req.AsOf, known)
 }
@@ -568,7 +568,7 @@ func interiorGaps(source, instrument string, interval canonical.Interval, trade 
 		if err != nil {
 			return nil, err
 		}
-		return canonical.TradeGapsWith(calendar, bars, known)
+		return canonical.TradeGapsWith(calendar, instrument, bars, known)
 	}
 	return canonical.GapsWith(interval, bars, known)
 }
@@ -725,7 +725,7 @@ func staleReason(k canonical.Key, m canonical.Meta) string {
 	profiled := false
 	if m.Trade != nil {
 		policy, builder, validator = canonical.PolicyUSEquityCloseV2, TradeBuilderVersion, TradeValidatorVersion
-		if profile, profiled = profiles[seriesID{k.Source, k.Symbol, string(k.Interval)}]; profiled {
+		if profile, profiled = profileOf(seriesID{k.Source, k.Symbol, string(k.Interval)}); profiled {
 			policy = profile.policy
 		}
 	}

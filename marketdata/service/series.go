@@ -52,10 +52,34 @@ type seriesProfile struct {
 	calendar, volumeUnit string
 }
 
+// sourceDatabento names the source of futures contracts (ADR-103). The domain
+// service imports no provider, so it is spelled here.
+const sourceDatabento = "databento"
+
+// profileOf is the profile of a series: its entry in profiles, or, for an h1
+// series of source databento whose instrument is a futures contract, the profile
+// every such contract shares (ADR-103), with the currency of its root. Contracts
+// have no entries of their own: a market adds one every quarter.
+func profileOf(id seriesID) (seriesProfile, bool) {
+	if p, ok := profiles[id]; ok {
+		return p, true
+	}
+	if id.source != sourceDatabento || id.interval != string(canonical.H1) {
+		return seriesProfile{}, false
+	}
+	c, err := marketdata.ParseFuturesContract(id.instrument)
+	if err != nil {
+		return seriesProfile{}, false
+	}
+	return seriesProfile{currency: c.Root.Currency.String(), adjustment: canonical.AdjustmentUnadjusted,
+		evidence: canonical.EvidenceDocumented, policy: canonical.PolicyScheduledCloseV1,
+		calendar: canonical.CalendarCMEEquityIndexV1, volumeUnit: canonical.VolumeContracts}, true
+}
+
 // tradeCalendar is the calendar of a series' profile. A series with no profile
 // is ErrUnsupportedSeries: there is no default calendar.
 func tradeCalendar(source, instrument, interval string) (string, error) {
-	p, ok := profiles[seriesID{source, instrument, interval}]
+	p, ok := profileOf(seriesID{source, instrument, interval})
 	if !ok {
 		return "", fmt.Errorf("%w: %s %s %s", ErrUnsupportedSeries, source, instrument, interval)
 	}
@@ -138,12 +162,14 @@ var (
 
 // SupportsSeries reports whether BuildSeries has the market rules of a series.
 func SupportsSeries(source, instrument, interval string) bool {
-	_, ok := profiles[seriesID{source, instrument, interval}]
+	_, ok := profileOf(seriesID{source, instrument, interval})
 	return ok
 }
 
 // SupportedInstruments lists, in order, the instruments of the source whose
-// series at interval BuildSeries has the market rules of.
+// series at interval BuildSeries has the market rules of and that are listed one
+// by one. Futures contracts (source databento) are not: they are known by their
+// symbol (SupportsSeries), so that source lists none.
 func SupportedInstruments(source, interval string) []string {
 	var out []string
 	for id := range profiles {
@@ -184,8 +210,14 @@ type Snapshot struct {
 	// with every month on disk, keeps every bar the series on disk has, and leaves
 	// no session missing that the series on disk does not already lack (a new
 	// gap); any other is archived and ErrNotPublished, and the series on disk
-	// stays as it was.
+	// stays as it was. AllowIncomplete relaxes the first and the last of these.
 	Strict bool
+	// AllowIncomplete, valid only with Strict, also publishes a snapshot with bad
+	// records or new gaps: what is good is published, and the bad records and the
+	// missing bars stay as they are, for a read to report. A snapshot that lacks
+	// bars the series on disk has (Changes.Removed), or that cannot be compared
+	// with every month on disk (Changes.Unreadable), is still ErrNotPublished.
+	AllowIncomplete bool
 	// Composition is the identity of a composed series (Compose, ParseComposite),
 	// recorded in every file; it is required for such a series and must be zero
 	// for any other.
@@ -268,18 +300,21 @@ type SeriesBuild struct {
 	Version, PreviousVersion string
 }
 
-// BuildSeries converts one snapshot of a trade-price daily series to
+// BuildSeries converts one snapshot of a trade-price series to
 // canonical-trade-v1 files, all months at once (ADR-095): a series is one
 // snapshot, so there is no building of a single month or range.
 //
-// Each row becomes a bar opening and available as its session does under the
-// calendar of the series' profile (canonical.TradeSession), or a bad record kept
-// in its month's file with its reason and raw row: incomplete, non-session (a
-// weekend or listed closure), invalid (unrepresentable, quoted prices where there
-// should be none, or a bar that fails marketdata.Bar.Validate), duplicate or out
-// of order, judged over the whole history. A date outside the calendar, or a
-// calendar Trader does not know (canonical.ErrUnknownCalendar), fails the build.
-// The files record the profile's calendar and volume unit.
+// Each row becomes a bar or a bad record kept in its month's file with its reason
+// and raw row. A bar of a daily series opens and is available as its session does
+// under the calendar of the series' profile (canonical.TradeSession); an hourly
+// bar of a futures contract opens on an hour the calendar expects of the contract
+// and is available when the hour ends (ADR-103). The reasons are: incomplete,
+// non-session (no bar is expected then: a weekend, a listed closure, the daily
+// break or after the contract's last trade), invalid (unrepresentable, quoted
+// prices where there should be none, or a bar that fails marketdata.Bar.Validate),
+// duplicate or out of order, judged over the whole history. A time outside the
+// calendar, or a calendar Trader does not know (canonical.ErrUnknownCalendar),
+// fails the build. The files record the profile's calendar and volume unit.
 //
 // Everything is converted and checked before anything is written. Then the bytes
 // are archived with their record (never overwritten), and the months are
@@ -342,7 +377,7 @@ func BuildSeries(ctx context.Context, s Snapshot, builtAt time.Time) (SeriesBuil
 	if err != nil {
 		return SeriesBuild{}, err
 	}
-	previous, changes, err := compareOnDisk(ctx, profile.calendar, from, files)
+	previous, changes, err := compareOnDisk(ctx, profile.calendar, id.instrument, from, files)
 	if err != nil {
 		return SeriesBuild{}, err
 	}
@@ -370,13 +405,13 @@ func BuildSeries(ctx context.Context, s Snapshot, builtAt time.Time) (SeriesBuil
 			bad += len(f.Bad)
 		}
 		switch {
-		case bad > 0:
+		case bad > 0 && !s.AllowIncomplete:
 			return out, fmt.Errorf("%w: it has %d bad records", ErrNotPublished, bad)
 		case changes.Unreadable > 0:
 			return out, fmt.Errorf("%w: %d months on disk could not be read, so it cannot be shown to keep their bars", ErrNotPublished, changes.Unreadable)
 		case changes.Removed > 0:
 			return out, fmt.Errorf("%w: it lacks %d bars the series on disk has", ErrNotPublished, changes.Removed)
-		case changes.NewGaps > 0:
+		case changes.NewGaps > 0 && !s.AllowIncomplete:
 			return out, fmt.Errorf("%w: it leaves %d sessions missing that the series on disk does not lack", ErrNotPublished, changes.NewGaps)
 		}
 	}
@@ -403,9 +438,12 @@ func checkSnapshot(s Snapshot) (seriesID, seriesProfile, error) {
 	if s.Rebuild && s.Strict {
 		return none, seriesProfile{}, fmt.Errorf("%w: a rebuild has its own checks; it is not also Strict", ErrInvalidRequest)
 	}
+	if s.AllowIncomplete && !s.Strict {
+		return none, seriesProfile{}, fmt.Errorf("%w: AllowIncomplete applies only to a Strict build", ErrInvalidRequest)
+	}
 	first := s.Partitions[0]
 	id := seriesID{first.Source, first.Instrument, first.Interval}
-	profile, ok := profiles[id]
+	profile, ok := profileOf(id)
 	if !ok {
 		return none, seriesProfile{}, fmt.Errorf("%w: %s %s %s", ErrUnsupportedSeries, id.source, id.instrument, id.interval)
 	}
@@ -436,7 +474,8 @@ func checkSnapshot(s Snapshot) (seriesID, seriesProfile, error) {
 
 // convertSeries classifies every row, in raw-file order across the months, and
 // returns one file per partition (without TradeMeta and build time) and the
-// latest date of any row.
+// latest date of any row, at UTC midnight. A row of a daily series is a date; a
+// row of a futures series (the CME calendar) is an hour.
 func convertSeries(ctx context.Context, id seriesID, profile seriesProfile, partitions []marketdata.SourcePartition) ([]canonical.File, time.Time, error) {
 	type placed struct {
 		row   marketdata.SourceRow
@@ -456,6 +495,12 @@ func convertSeries(ctx context.Context, id seriesID, profile seriesProfile, part
 	}
 	slices.SortStableFunc(rows, func(a, b placed) int { return a.row.Row - b.row.Row })
 
+	// The step a row's time must be a whole number of, and the classification.
+	step, unit, classify := 24*time.Hour, "day", classifyTrade
+	if profile.calendar == canonical.CalendarCMEEquityIndexV1 {
+		step, unit, classify = time.Hour, "hour", classifyFutures
+	}
+
 	var prev, last time.Time
 	seen := make(map[int64]bool, len(rows))
 	for n, r := range rows {
@@ -467,11 +512,11 @@ func convertSeries(ctx context.Context, id seriesID, profile seriesProfile, part
 		}
 		f := &files[r.month]
 		date := r.row.Bar.Time.UTC()
-		if date.Year() != f.Key.Year || date.Month() != f.Key.Month || !date.Equal(date.Truncate(24*time.Hour)) {
-			return nil, time.Time{}, fmt.Errorf("%w: row %d is dated %s, not a day of %04d-%02d", marketdata.ErrInvalidSource,
-				r.row.Row, date.Format(time.RFC3339), f.Key.Year, int(f.Key.Month))
+		if date.Year() != f.Key.Year || date.Month() != f.Key.Month || !date.Equal(date.Truncate(step)) {
+			return nil, time.Time{}, fmt.Errorf("%w: row %d is dated %s, not a %s of %04d-%02d", marketdata.ErrInvalidSource,
+				r.row.Row, date.Format(time.RFC3339), unit, f.Key.Year, int(f.Key.Month))
 		}
-		bar, reason, err := classifyTrade(id.instrument, profile, r.row, date)
+		bar, reason, err := classify(id.instrument, profile, r.row, date)
 		if err != nil {
 			return nil, time.Time{}, fmt.Errorf("row %d: %w", r.row.Row, err)
 		}
@@ -494,7 +539,8 @@ func convertSeries(ctx context.Context, id seriesID, profile seriesProfile, part
 		seen[date.Unix()] = true
 		f.Bars = append(f.Bars, bar)
 	}
-	return files, last, nil
+	// The as-of date is compared with the last row's date, not its hour.
+	return files, last.Truncate(24 * time.Hour), nil
 }
 
 // classifyTrade decides one row on its own merits: a finished bar and no reason,
@@ -517,19 +563,50 @@ func classifyTrade(symbol string, profile seriesProfile, r marketdata.SourceRow,
 	if err != nil {
 		return marketdata.Bar{}, "", err
 	}
-	b := r.Bar
-	b.Instrument, b.Time, b.AvailableAt = symbol, session.Open, available
-	if r.Unrepresentable || !b.Bid.IsZero() || !b.Ask.IsZero() || !b.Mid.IsZero() || b.Trade.IsZero() || b.Validate() != nil {
-		return marketdata.Bar{}, canonical.ReasonInvalid, nil
+	bar, reason := finishBar(symbol, r, session.Open, available)
+	return bar, reason, nil
+}
+
+// classifyFutures is classifyTrade for one hourly row of a futures contract,
+// which opens at open. An hour the calendar does not cover is an error.
+func classifyFutures(symbol string, profile seriesProfile, r marketdata.SourceRow, open time.Time) (marketdata.Bar, canonical.Reason, error) {
+	c, err := marketdata.ParseFuturesContract(symbol)
+	if err != nil {
+		return marketdata.Bar{}, "", err
 	}
-	return b, "", nil
+	expected, err := canonical.CMEEquityIndexExpected(canonical.CMEContract{Year: c.Year, Month: c.Month}, open)
+	switch {
+	case err != nil:
+		return marketdata.Bar{}, "", err
+	case !r.Complete:
+		return marketdata.Bar{}, canonical.ReasonIncomplete, nil
+	case !expected:
+		return marketdata.Bar{}, canonical.ReasonNonSession, nil
+	}
+	available, err := canonical.AvailableAt(canonical.H1, open)
+	if err != nil {
+		return marketdata.Bar{}, "", err
+	}
+	bar, reason := finishBar(symbol, r, open, available)
+	return bar, reason, nil
+}
+
+// finishBar makes the row the bar opening at open and available at available, or
+// says it is invalid.
+func finishBar(symbol string, r marketdata.SourceRow, open, available time.Time) (marketdata.Bar, canonical.Reason) {
+	b := r.Bar
+	b.Instrument, b.Time, b.AvailableAt = symbol, open, available
+	if r.Unrepresentable || !b.Bid.IsZero() || !b.Ask.IsZero() || !b.Mid.IsZero() || b.Trade.IsZero() || b.Validate() != nil {
+		return marketdata.Bar{}, canonical.ReasonInvalid
+	}
+	return b, ""
 }
 
 // compareOnDisk refuses a snapshot that leaves out a month the series has (the
 // new version would silently drop it), and compares the
 // snapshot's bars, and the sessions missing between them, with those on disk.
 // previous is the snapshot of the latest month on disk that could be read.
-func compareOnDisk(ctx context.Context, calendar string, from canonical.Series, files []canonical.File) (previous string, c Changes, err error) {
+func compareOnDisk(ctx context.Context, calendar, instrument string, from canonical.Series, files []canonical.File) (previous string, c Changes, err error) {
 	existing, err := from.Months()
 	if err != nil {
 		return "", Changes{}, err
@@ -560,7 +637,7 @@ func compareOnDisk(ctx context.Context, calendar string, from canonical.Series, 
 			old[b.Time.Unix()] = b
 		}
 	}
-	oldGaps, err := canonical.TradeGapsWith(calendar, sortedBars(old), nil)
+	oldGaps, err := canonical.TradeGapsWith(calendar, instrument, sortedBars(old), nil)
 	if err != nil {
 		return "", Changes{}, err
 	}
@@ -579,7 +656,7 @@ func compareOnDisk(ctx context.Context, calendar string, from canonical.Series, 
 		}
 	}
 	c.Removed = len(old)
-	gaps, err := canonical.TradeGapsWith(calendar, bars, nil)
+	gaps, err := canonical.TradeGapsWith(calendar, instrument, bars, nil)
 	if err != nil {
 		return "", Changes{}, err
 	}

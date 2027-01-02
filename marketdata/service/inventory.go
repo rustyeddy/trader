@@ -315,7 +315,7 @@ func latestExpected(source, instrument string, interval canonical.Interval, m ca
 	if err != nil {
 		return time.Time{}, firstLine(err), nil
 	}
-	session, err := canonical.LatestTradeSession(calendar, m.AvailabilityPolicy, now)
+	session, err := canonical.LatestTradeSession(calendar, instrument, m.AvailabilityPolicy, now)
 	if errors.Is(err, canonical.ErrOutsideCalendar) {
 		return time.Time{}, firstLine(err), nil
 	}

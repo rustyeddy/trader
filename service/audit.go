@@ -19,8 +19,9 @@ import (
 var ErrAuditFailed = errors.New("service: audit failed")
 
 // AuditRequest asks for the audit of every instrument's canonical data from one
-// source at one interval over [From, To). Source is SourceOANDA (the default when
-// empty) or SourceStooq. AllowBad and AllowMissing mean what they do for a
+// source at one interval over [From, To). Source is SourceOANDA, SourceStooq,
+// SourceAlpaca, SourceComposite or SourceDatabento (ES and MES contracts, h1);
+// empty means the instruments' default (DefaultSource). AllowBad and AllowMissing mean what they do for a
 // load: they accept months with bad records, and months with no file or bars
 // missing that the calendar does not explain. Sample, when positive, limits the
 // raw cross-check to that many months per instrument (see VerifyRequest); the
@@ -327,8 +328,9 @@ func auditTail(req AuditRequest, source string, r SeriesResult) (*MissingTail, e
 // noCoverage is why a strict audit of a trade-price series that observed no bar
 // in [from, to) fails, or "" when the range expects no session by now (only
 // weekends, exchange closures, or sessions not yet available): Load judges only
-// the gaps between bars, so an empty range would otherwise pass. A range the US
-// equity calendar does not cover cannot be judged and fails too.
+// the gaps between bars, so an empty range would otherwise pass. A range the
+// series' calendar does not cover cannot be judged and fails too. For a futures
+// contract a session is one hourly bar, and none is expected after it expires.
 func noCoverage(source, instrument, interval string, from, to, now time.Time) string {
 	open, ok, err := mdservice.SeriesFirstExpectedSession(source, instrument, interval, from, to, now)
 	switch {

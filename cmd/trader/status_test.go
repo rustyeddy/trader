@@ -303,7 +303,7 @@ func TestDataStatus_RefusesABadSourceOrFormatBeforeReading(t *testing.T) {
 		"--source", "stooq", "--from", "2024-03-01", "--to", "2024-04-01"}
 	for want, args := range map[string][]string{
 		`--format "yaml"`: statusArgs(t, root, "2024-02-01", "--format", "yaml"),
-		`source "bogus" (oanda, stooq, alpaca or composite)`:                                                              statusArgs(t, root, "2024-02-01", "--source", "bogus"),
+		`source "bogus" (oanda, stooq, alpaca, databento or composite)`:                                                   statusArgs(t, root, "2024-02-01", "--source", "bogus"),
 		"stooq has only EFA, GLD, IWM, NVDA, PSQ, QQQ, SH, SHY, SPY, TLT, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY d1": statusArgs(t, root, "2024-02-01", "--source", "stooq"),
 		"--source stooq needs --instrument":                                                                               noInstrument,
 	} {

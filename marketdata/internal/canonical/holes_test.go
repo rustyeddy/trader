@@ -241,6 +241,6 @@ func TestKnownHolesIn_CutsTheRunsToTheRangeAndCountsTheirBars(t *testing.T) {
 	assert.Empty(t, unknown)
 
 	// An unknown calendar is refused even with no run to count.
-	_, err = KnownHolesIn("alpaca", "IWM", D1, "cme-equity-index-v1", minute(2011, 1, 1, 0, 0), minute(2012, 1, 1, 0, 0))
+	_, err = KnownHolesIn("alpaca", "IWM", D1, "no-such-calendar", minute(2011, 1, 1, 0, 0), minute(2012, 1, 1, 0, 0))
 	assert.ErrorIs(t, err, ErrUnknownCalendar)
 }

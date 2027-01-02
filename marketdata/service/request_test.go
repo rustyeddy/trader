@@ -172,7 +172,7 @@ func TestUnfetchedHistory(t *testing.T) {
 }
 
 func TestUnfetchedHistory_AsksTheProfilesCalendar(t *testing.T) {
-	setProfileCalendar(t, seriesID{"alpaca", "SPY", "d1"}, "cme-equity-index-v1")
+	setProfileCalendar(t, seriesID{"alpaca", "SPY", "d1"}, "no-such-calendar")
 	spy := SeriesKey{Source: "alpaca", Instrument: "SPY", Interval: "d1"}
 
 	_, err := UnfetchedHistory(spy, "2025-12-01", time.Date(2026, 1, 2, 14, 30, 0, 0, time.UTC),

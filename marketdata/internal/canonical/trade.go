@@ -13,8 +13,13 @@ import (
 // PriceBasisTrade is the price basis of a canonical-trade-v1 file: traded prices.
 const PriceBasisTrade = "trade"
 
-// VolumeShares is the volume unit of a canonical-trade-v1 file: whole shares.
+// VolumeShares is the volume unit of a canonical-trade-v1 file of US equities:
+// whole shares.
 const VolumeShares = "shares"
+
+// VolumeContracts is the volume unit of a canonical-trade-v1 file of futures:
+// whole contracts.
+const VolumeContracts = "contracts"
 
 // Adjustment says how a source rewrote past prices for corporate actions.
 type Adjustment string
@@ -165,10 +170,12 @@ type tradeCombination struct {
 	volumeUnit string
 }
 
-// tradeCombinations are the valid combinations: US equity daily bars.
+// tradeCombinations are the valid combinations: US equity daily bars, and CME
+// equity-index futures hourly bars (ADR-103).
 var tradeCombinations = []tradeCombination{
 	{D1, PolicyUSEquityCloseV2, CalendarUSEquityV3, VolumeShares},
 	{D1, PolicyUSEquityOvernightV1, CalendarUSEquityV3, VolumeShares},
+	{H1, PolicyScheduledCloseV1, CalendarCMEEquityIndexV1, VolumeContracts},
 }
 
 // checkTradeMeta holds the file-level rules of canonical-trade-v1.
@@ -181,6 +188,11 @@ func (f File) checkTradeMeta() error {
 	if !slices.Contains(tradeCombinations, got) {
 		return bad("interval %q, availability policy %q, calendar %q and volume unit %q are not a valid combination",
 			string(got.interval), got.policy, got.calendar, got.volumeUnit)
+	}
+	if m.Calendar == CalendarCMEEquityIndexV1 {
+		if _, err := marketdata.ParseFuturesContract(f.Key.Symbol); err != nil {
+			return bad("%v", err)
+		}
 	}
 	if m.PriceBasis != PriceBasisTrade {
 		return bad("price basis %q, want %s", m.PriceBasis, PriceBasisTrade)
@@ -214,11 +226,15 @@ func (f File) checkTradeMeta() error {
 }
 
 // checkTradeBar holds the rules of canonical-trade-v1 for one bar: the trade
-// series alone, opening and available when its session does.
+// series alone, opening and available when its session does, or, under the CME
+// calendar, at an expected hour of the contract and available when it ends.
 func (f File) checkTradeBar(b marketdata.Bar) error {
 	at := b.Time.UTC().Format(time.RFC3339)
 	if !b.Bid.IsZero() || !b.Ask.IsZero() || !b.Mid.IsZero() {
 		return fmt.Errorf("%w: bar %s has a bid, ask or mid series, which %s does not store", ErrMalformedData, at, SchemaTrade)
+	}
+	if f.Meta.Trade.Calendar == CalendarCMEEquityIndexV1 {
+		return f.checkCMEBar(b)
 	}
 	s, err := TradeSessionAt(f.Meta.Trade.Calendar, b.Time)
 	if err != nil {
@@ -231,6 +247,31 @@ func (f File) checkTradeBar(b marketdata.Bar) error {
 	if !b.AvailableAt.Equal(available) {
 		return fmt.Errorf("%w: bar %s is available at %s, but %s gives %s", ErrMalformedData, at,
 			b.AvailableAt.UTC().Format(time.RFC3339), f.Meta.AvailabilityPolicy, available.Format(time.RFC3339))
+	}
+	return nil
+}
+
+// checkCMEBar holds the calendar rules of an hourly futures bar.
+func (f File) checkCMEBar(b marketdata.Bar) error {
+	at := b.Time.UTC().Format(time.RFC3339)
+	c, err := cmeContractOf(f.Key.Symbol)
+	if err != nil {
+		return err
+	}
+	expected, err := CMEEquityIndexExpected(c, b.Time)
+	if err != nil {
+		return fmt.Errorf("%w: bar %s: %w", ErrMalformedData, at, err)
+	}
+	if !expected {
+		return fmt.Errorf("%w: bar %s: no bar is expected then under %s", ErrMalformedData, at, CalendarCMEEquityIndexV1)
+	}
+	available, err := AvailableAt(H1, b.Time)
+	if err != nil {
+		return fmt.Errorf("%w: bar %s: %w", ErrMalformedData, at, err)
+	}
+	if !b.AvailableAt.Equal(available) {
+		return fmt.Errorf("%w: bar %s is available at %s, but %s gives %s", ErrMalformedData, at,
+			b.AvailableAt.UTC().Format(time.RFC3339), f.Meta.AvailabilityPolicy, available.UTC().Format(time.RFC3339))
 	}
 	return nil
 }

@@ -33,20 +33,20 @@ func TestTradeCalendar_USEquityGivesWhatTheUSEquityFunctionsGive(t *testing.T) {
 
 	bars := []marketdata.Bar{{Time: want.Open}, {Time: minute(2024, 3, 6, 14, 30)}}
 	wantGaps, werr := USEquityGapsWith(bars, nil)
-	gotGaps, gerr := TradeGapsWith(cal, bars, nil)
+	gotGaps, gerr := TradeGapsWith(cal, "SPY", bars, nil)
 	require.NoError(t, werr)
 	require.NoError(t, gerr)
 	require.NotEmpty(t, wantGaps)
 	assert.Equal(t, wantGaps, gotGaps)
 
 	wantLatest, werr := LatestUSEquitySession(policy, now)
-	gotLatest, gerr := LatestTradeSession(cal, policy, now)
+	gotLatest, gerr := LatestTradeSession(cal, "SPY", policy, now)
 	require.NoError(t, werr)
 	require.NoError(t, gerr)
 	assert.Equal(t, wantLatest, gotLatest)
 
 	wantFirst, wantOK, werr := FirstUSEquitySessionIn(policy, from, to, now)
-	gotFirst, gotOK, gerr := FirstTradeSessionIn(cal, policy, from, to, now)
+	gotFirst, gotOK, gerr := FirstTradeSessionIn(cal, "SPY", policy, from, to, now)
 	require.NoError(t, werr)
 	require.NoError(t, gerr)
 	assert.True(t, gotOK)
@@ -54,7 +54,7 @@ func TestTradeCalendar_USEquityGivesWhatTheUSEquityFunctionsGive(t *testing.T) {
 	assert.Equal(t, wantFirst, gotFirst)
 
 	wantN, werr := CountUSEquityExpected(policy, from, to, now, nil)
-	gotN, gerr := CountTradeExpected(cal, policy, from, to, now, nil)
+	gotN, gerr := CountTradeExpected(cal, "SPY", policy, from, to, now, nil)
 	require.NoError(t, werr)
 	require.NoError(t, gerr)
 	assert.Positive(t, gotN)
@@ -67,7 +67,7 @@ func TestTradeCalendar_USEquityGivesWhatTheUSEquityFunctionsGive(t *testing.T) {
 	assert.Equal(t, wantTo, gotTo)
 
 	wantNext, werr := NextUSEquityOpening(from)
-	gotNext, gerr := NextTradeOpening(cal, from)
+	gotNext, gerr := NextTradeOpening(cal, "SPY", from)
 	require.NoError(t, werr)
 	require.NoError(t, gerr)
 	assert.Equal(t, wantNext, gotNext)
@@ -76,25 +76,25 @@ func TestTradeCalendar_USEquityGivesWhatTheUSEquityFunctionsGive(t *testing.T) {
 func TestTradeCalendar_AnUnknownNameIsNeverAFallback(t *testing.T) {
 	at := minute(2024, 3, 1, 14, 30)
 	policy := PolicyUSEquityCloseV2
-	for _, cal := range []string{"", "cme-equity-index-v1"} {
+	for _, cal := range []string{"", "no-such-calendar"} {
 		for name, call := range map[string]func() error{
 			"TradeSession":   func() error { _, err := TradeSession(cal, 2024, time.March, 1); return err },
 			"TradeSessionAt": func() error { _, err := TradeSessionAt(cal, at); return err },
-			"TradeGapsWith":  func() error { _, err := TradeGapsWith(cal, nil, nil); return err },
+			"TradeGapsWith":  func() error { _, err := TradeGapsWith(cal, "ESH2024", nil, nil); return err },
 			"LatestTradeSession": func() error {
-				_, err := LatestTradeSession(cal, policy, at)
+				_, err := LatestTradeSession(cal, "ESH2024", policy, at)
 				return err
 			},
 			"FirstTradeSessionIn": func() error {
-				_, _, err := FirstTradeSessionIn(cal, policy, at, at.AddDate(0, 0, 1), at)
+				_, _, err := FirstTradeSessionIn(cal, "ESH2024", policy, at, at.AddDate(0, 0, 1), at)
 				return err
 			},
 			"CountTradeExpected": func() error {
-				_, err := CountTradeExpected(cal, policy, at, at.AddDate(0, 0, 1), at, nil)
+				_, err := CountTradeExpected(cal, "ESH2024", policy, at, at.AddDate(0, 0, 1), at, nil)
 				return err
 			},
 			"TradeCalendarSpan": func() error { _, _, err := TradeCalendarSpan(cal); return err },
-			"NextTradeOpening":  func() error { _, err := NextTradeOpening(cal, at); return err },
+			"NextTradeOpening":  func() error { _, err := NextTradeOpening(cal, "ESH2024", at); return err },
 		} {
 			assert.ErrorIs(t, call(), ErrUnknownCalendar, "%s %q", name, cal)
 		}

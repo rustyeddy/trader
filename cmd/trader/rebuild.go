@@ -26,8 +26,9 @@ func newRebuildCmd(a *app) *cobra.Command {
 	var f rebuildFlags
 	cmd := &cobra.Command{
 		Use:   "rebuild",
-		Short: "Rebuild a Stooq, Alpaca or composite series from its archived input, as a new version",
-		Long: `Rebuild one published trade-price series (a US fund's Stooq, Alpaca or composite series; d1) from
+		Short: "Rebuild a Stooq, Alpaca, Databento or composite series from its archived input, as a new version",
+		Long: `Rebuild one published trade-price series (a US fund's Stooq, Alpaca or composite series, d1;
+or an ES or MES contract's Databento series, h1) from
 the archived input it was built from, under the builder, calendar and availability
 policy of this binary, and publish it as a new version, keeping the previous one
 (ADR-098):
@@ -56,7 +57,7 @@ disk that can still be read. A rebuild takes no network and no token.`,
 	fl := cmd.Flags()
 	fl.StringVar(&f.config, "config", "", configFlagUsage)
 	fl.StringVar(&f.dataRoot, "data-root", "", "data root (default: "+envDataRoot+", then marketdata.root in the config file, then "+store.DefaultRoot+")")
-	fl.StringVar(&f.source, "source", "", "stooq, alpaca or composite (required)")
+	fl.StringVar(&f.source, "source", "", "stooq, alpaca, databento or composite (required)")
 	fl.StringVar(&f.instrument, "instrument", "", "the series' symbol, such as SPY (required)")
 	fl.StringVar(&f.snapshot, "snapshot", "", "the archived input to rebuild from: sha256:<hex> (required)")
 	return cmd
@@ -68,8 +69,9 @@ func (a *app) runRebuild(cmd *cobra.Command, f rebuildFlags) error {
 	source := strings.ToLower(strings.TrimSpace(f.source))
 	symbol := strings.ToUpper(strings.TrimSpace(f.instrument))
 	switch {
-	case source != service.SourceStooq && source != service.SourceAlpaca && source != service.SourceComposite:
-		return fmt.Errorf("--source %q is not stooq, alpaca or composite", f.source)
+	case source != service.SourceStooq && source != service.SourceAlpaca && source != service.SourceComposite &&
+		source != service.SourceDatabento:
+		return fmt.Errorf("--source %q is not stooq, alpaca, databento or composite", f.source)
 	case symbol == "":
 		return errors.New("--instrument is required")
 	case strings.TrimSpace(f.snapshot) == "":

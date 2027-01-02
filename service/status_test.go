@@ -131,7 +131,7 @@ func TestStatus_RefusesWhatItCannotRun(t *testing.T) {
 		req  func(*LoadRequest)
 		want string
 	}{
-		"another source":     {req: func(r *LoadRequest) { r.Source = "bogus" }, want: `source "bogus" (oanda, stooq, alpaca or composite)`},
+		"another source":     {req: func(r *LoadRequest) { r.Source = "bogus" }, want: `source "bogus" (oanda, stooq, alpaca, databento or composite)`},
 		"another instrument": {req: func(r *LoadRequest) { r.Instruments = []string{"SPY", "DIA"} }, want: `stooq has only EFA, GLD, IWM, NVDA, PSQ, QQQ, SH, SHY, SPY, TLT, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY d1, not "DIA" "d1"`},
 		"another interval":   {req: func(r *LoadRequest) { r.Interval = "h1" }, want: "stooq has only EFA, GLD, IWM, NVDA, PSQ, QQQ, SH, SHY, SPY, TLT, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY d1"},
 		"no instrument":      {req: func(r *LoadRequest) { r.Instruments = nil }, want: "no instrument"},
