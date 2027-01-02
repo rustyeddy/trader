@@ -9,7 +9,9 @@
 # <market-data directory> holds manifest.sha256 and files/ (a download of the
 # backup, see docs/market-data-backup.org). --only restores the entries under a
 # prefix of the data root, such as databento/. The target must not exist or be
-# empty; it becomes a data root without the raw archives.
+# empty and outside the data root (MARKET_DATA_SRC, else TRADER_DATA_ROOT, else
+# /srv/data): no script here writes there (ADR-089). The target holds the data
+# root's layout without the raw archives.
 # Exit: 0 restored and verified; 1 error or a file did not verify; 2 usage.
 set -euo pipefail
 
@@ -24,13 +26,22 @@ if [[ ${1:-} == --only ]]; then
 fi
 (($# == 2)) || usage
 from=$1 to=$2
+root=$(realpath -m -- "${MARKET_DATA_SRC:-${TRADER_DATA_ROOT:-/srv/data}}")
+case $(realpath -m -- "$to")/ in "$root"/*) die "$to is inside the data root $root" ;; esac
 [[ -s $from/manifest.sha256 ]] || die "$from/manifest.sha256 not found"
 [[ ! -e $to || (-d $to && -z $(ls -A "$to")) ]] || die "$to is not empty"
+
+# The whole inventory must be well formed before any of it is used: a bad line
+# must not become a file silently left out.
+if grep -qvE '^[0-9a-f]{64}  files/.' "$from/manifest.sha256" ||
+	grep -qE '(^|/)\.\.(/|$)' <(cut -c67- "$from/manifest.sha256"); then
+	die "$from/manifest.sha256 has a malformed line; nothing restored"
+fi
 
 lists=$(mktemp -d)
 trap 'rm -rf "$lists"' EXIT
 # "<64 hex>  files/<path>": keep the paths under the prefix, relative to files/.
-awk -v want="files/$only" 'substr($0, 65, 2) == "  " && index(substr($0, 67), want) == 1 {
+awk -v want="files/$only" 'index(substr($0, 67), want) == 1 {
 	print substr($0, 1, 64) "  " substr($0, 73) }' "$from/manifest.sha256" >"$lists/sums"
 [[ -s $lists/sums ]] || die "the manifest lists nothing under files/$only"
 cut -c67- "$lists/sums" >"$lists/paths"

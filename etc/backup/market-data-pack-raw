@@ -40,6 +40,13 @@ while (($#)); do
 	shift
 done
 
+# The backup may only read the data root (ADR-089): nothing it writes may be in it.
+for p in "$dest" "$cache/market-data-pack" "${TMPDIR:-/tmp}/market-data-pack"; do
+	at=$(realpath -m -- "$p") root=$(realpath -m -- "$src")
+	case $at/ in "$root"/*) echo "market-data-pack-raw: $p is inside the data root $src" >&2; exit 1 ;; esac
+	case $root/ in "$at"/*) echo "market-data-pack-raw: the data root $src is inside $p" >&2; exit 1 ;; esac
+done
+
 [[ -d $(dirname "$dest") ]] || { echo "market-data-pack-raw: $(dirname "$dest") not found; is Dropbox running?" >&2; exit 1; }
 # Refuse rather than pack nothing from a data root that is not there.
 [[ -d $src/oanda/canonical ]] || { echo "market-data-pack-raw: $src/oanda/canonical not found" >&2; exit 1; }

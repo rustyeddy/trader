@@ -16,15 +16,17 @@
 # A version directory without manifest.json is an unfinished build: skipped.
 #
 # After a copy, manifest.sha256 in the destination lists the SHA-256 of every
-# current source file (files/...). For a "changed:" or "missing:" file it lists
-# the backup copy's. A restore verifies against it and restores only the files it
-# lists.
+# current source file (files/...). The digest recorded for an immutable file is
+# kept from then on, never recomputed. Before the manifest and the time of the
+# copy are published, every file it lists is verified in the destination: a copy
+# that does not match, or a changed or missing immutable file with no recorded
+# digest, fails the run and leaves both as they were.
 #
 # The source is MARKET_DATA_SRC, else TRADER_DATA_ROOT (the data root the refresh
 # uses, from ~/.config/trader/root.env), else /srv/data; MARKET_DATA_BACKUP
 # overrides the destination.
-# Exit: 0 ok; 1 error; 2 usage; 3 copied, but an immutable file changed or went
-# missing at the source.
+# Exit: 0 ok; 1 error or the copy does not verify; 2 usage; 3 copied and
+# verified, but an immutable file changed or went missing at the source.
 set -euo pipefail
 
 src=${MARKET_DATA_SRC:-${TRADER_DATA_ROOT:-/srv/data}}
@@ -37,6 +39,13 @@ case "${1:-}" in
 --dry-run | -n) dry=(--dry-run --itemize-changes) temp=() ;;
 *) echo "usage: market-data-backup [--dry-run]" >&2; exit 2 ;;
 esac
+
+# The backup may only read the data root (ADR-089): nothing it writes may be in it.
+for p in "$dest" "$stage" "${TMPDIR:-/tmp}/market-data-backup"; do
+	at=$(realpath -m -- "$p") root=$(realpath -m -- "$src")
+	case $at/ in "$root"/*) echo "market-data-backup: $p is inside the data root $src" >&2; exit 1 ;; esac
+	case $root/ in "$at"/*) echo "market-data-backup: the data root $src is inside $p" >&2; exit 1 ;; esac
+done
 
 # Refuse rather than copy nothing or into a folder Dropbox is not syncing.
 [[ -d $src/oanda/canonical ]] || { echo "market-data-backup: $src/oanda/canonical not found" >&2; exit 1; }
@@ -119,13 +128,41 @@ if ((${#dry[@]} == 0)); then
 		[[ -s $2 ]] || return 0
 		(cd "$1" && xargs -0 sha256sum -- <"$2") | sed "s|  |  $3|"
 	}
-	LC_ALL=C sort -z "$lists/changed" >"$lists/flagged"
-	LC_ALL=C comm -z -23 "$lists/source" "$lists/flagged" >"$lists/from-source"
-	cat "$lists/flagged" "$lists/missing" >"$lists/from-backup"
+	# The digests already recorded, which must all be readable.
+	: >"$lists/old"
+	if [[ -e $dest/manifest.sha256 ]]; then
+		! grep -qvE '^[0-9a-f]{64}  files/.' "$dest/manifest.sha256" ||
+			{ echo "market-data-backup: $dest/manifest.sha256 has a malformed line; nothing published" >&2; exit 1; }
+		cp "$dest/manifest.sha256" "$lists/old"
+	fi
+	# Keep the recorded digest of every immutable file; hash the rest from the
+	# source. A changed or missing one without a digest cannot be certified.
+	: >"$lists/kept-lines"
+	: >"$lists/todo"
+	cat "$lists/fixed" "$lists/missing" | LC_ALL=C sort -zu >"$lists/all-fixed"
+	awk -v kept="$lists/kept-lines" -v todo="$lists/todo" '
+		FILENAME == ARGV[1] { line[substr($0, 73)] = $0; next }
+		$0 in line { print line[$0] >> kept; next }
+		{ printf "%s%c", $0, 0 >> todo }' "$lists/old" RS='\0' "$lists/all-fixed"
+	cat "$lists/changed" "$lists/missing" | LC_ALL=C sort -z >"$lists/flagged"
+	LC_ALL=C sort -z "$lists/todo" >"$lists/new-fixed"
+	LC_ALL=C comm -z -12 "$lists/new-fixed" "$lists/flagged" >"$lists/uncertified"
+	if [[ -s $lists/uncertified ]]; then
+		tr '\0' '\n' <"$lists/uncertified" |
+			sed 's/^/uncertified: /; s/$/ (differs or is gone, and no digest was recorded)/' >&2
+		echo "market-data-backup: nothing published" >&2
+		exit 1
+	fi
+	cat "$lists/mutable" "$lists/new-fixed" | LC_ALL=C sort -z >"$lists/from-source"
 	{
 		sums "$src" "$lists/from-source" files/
-		sums "$dest/files" "$lists/from-backup" files/
-	} >"$stage/manifest.sha256"
+		cat "$lists/kept-lines"
+	} | LC_ALL=C sort -k2 >"$stage/manifest.sha256"
+	# The destination itself, so damage that keeps size and time is seen.
+	if ! (cd "$dest" && sha256sum -c --quiet "$stage/manifest.sha256") >&2; then
+		echo "market-data-backup: the copy does not match; nothing published" >&2
+		exit 1
+	fi
 	mv "$stage/manifest.sha256" "$dest/manifest.sha256"
 	date -u +"%Y-%m-%dT%H:%M:%SZ market-data-backup from $src: $differences changed or missing immutable files" >"$dest/last-backup.txt"
 fi

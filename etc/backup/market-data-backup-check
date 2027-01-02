@@ -7,7 +7,8 @@
 #   - the last market-data-backup.service run succeeded, started after the last
 #     refresh ended, and stamped last-backup.txt within 26 hours;
 #   - a dry run of the backup has nothing left to copy and no immutable file
-#     changed or missing, and manifest.sha256 is there;
+#     changed or missing, and every file in manifest.sha256 is in the backup
+#     with that content;
 #   - no closed year of raw downloads is unpacked or stale;
 #   - every archive matches its SHA256SUMS line (every 30 days, and each run
 #     until they pass);
@@ -25,6 +26,11 @@
 # programs read those two lines (docs/market-data-backup.org). Exit 1 when
 # anything is not ok.
 #
+# market-data-backup-check --wait [SECONDS] checks nothing: it waits (2700) for
+# the report of the current market-data-backup.service run, prints it, and exits
+# 0 only if it is ok. Use it after starting the backup by hand, which returns
+# before the check has run.
+#
 # MARKET_DATA_SRC / TRADER_DATA_ROOT and MARKET_DATA_BACKUP are as in
 # market-data-backup. CHECK_WAIT (1200), CHECK_POLL (30), CHECK_MAX_AGE (93600)
 # and CHECK_CALL_MIN (180) are seconds; CHECKSUM_EVERY_DAYS is 30.
@@ -41,11 +47,35 @@ call_min=${CHECK_CALL_MIN:-180}
 max_age=${CHECK_MAX_AGE:-93600}
 every=${CHECKSUM_EVERY_DAYS:-30}
 
+if [[ ${1:-} == --wait ]]; then
+	run=$(systemctl --user show market-data-backup.service -p InvocationID --value)
+	[[ -n $run ]] || { echo "market-data-backup-check: no backup run to wait for" >&2; exit 1; }
+	deadline=$(($(date +%s) + ${2:-2700}))
+	until [[ $(sed -n 2p "$status" 2>/dev/null) == "backup run $run" ]]; do
+		(($(date +%s) < deadline)) ||
+			{ echo "market-data-backup-check: no report of backup run $run in time" >&2; exit 1; }
+		sleep "$poll"
+	done
+	cat "$status"
+	[[ $(head -1 "$status") == "market data backup check "*": ok" ]]
+	exit
+elif (($#)); then
+	echo "usage: market-data-backup-check [--wait [SECONDS]]" >&2
+	exit 2
+fi
+
 problems=()
 details=()
 problem() { problems+=("$1"); }
 detail() { details+=("$1"); }
 show() { systemctl --user show "$1" -p "$2" --value; }
+
+# The check may only read the data root (ADR-089): its report goes elsewhere.
+for p in "$status" "$state/checksums-ok"; do
+	case $(realpath -m -- "$p")/ in "$(realpath -m -- "$MARKET_DATA_SRC")"/*)
+		echo "market-data-backup-check: $p is inside the data root $MARKET_DATA_SRC" >&2; exit 1 ;;
+	esac
+done
 
 # The backup run.
 unit=market-data-backup.service
@@ -80,7 +110,14 @@ else
 	problem "backup dry run failed"
 	detail "$pending"
 fi
-[[ -s $dest/manifest.sha256 ]] || problem "no manifest"
+if [[ ! -s $dest/manifest.sha256 ]]; then
+	problem "no manifest"
+elif bad=$(cd "$dest" && sha256sum -c --quiet --strict manifest.sha256 2>&1); then
+	detail "manifest: every listed file matches"
+else
+	problem "the copy does not match the manifest"
+	while IFS= read -r line; do detail "$line"; done < <(head -20 <<<"$bad")
+fi
 
 # Raw archives of closed years.
 if packs=$(market-data-pack-raw --dry-run 2>&1) &&
@@ -108,7 +145,9 @@ if [[ ! -e $sums_ok ]] || [[ -n $(find "$sums_ok" -mmin +$((every * 1440))) ]]; 
 			detail "$bad"
 		}
 	done
-	if ((good && lists)); then
+	if ((!lists)) && [[ -z $(find "$dest/raw" -name '*.tar*' -print -quit 2>/dev/null) ]]; then
+		detail "archive checksums: no archives"
+	elif ((good && lists)); then
 		mkdir -p "$state" && touch "$sums_ok"
 		detail "archive checksums: verified now"
 	else
@@ -132,13 +171,17 @@ total=${#files[@]}
 deadline=$(($(date +%s) + wait_for))
 pending=("${files[@]}")
 why=""
+first=1
 ((total)) || why="the backup holds no files"
 command -v dropbox >/dev/null || why="no dropbox command"
 while [[ -z $why ]]; do
 	# One answer line per path, "<path>: <status>", in the order asked.
 	# The timeout bounds the whole pass, not each batch.
 	budget=$((deadline - $(date +%s)))
-	((budget >= call_min)) || budget=$call_min
+	# Only the first pass is promised a minimum; later ones keep the deadline.
+	if ((first)); then ((budget >= call_min)) || budget=$call_min; fi
+	((budget > 0)) || break
+	first=0
 	if ! answer=$(printf '%s\0' "${pending[@]}" | timeout "$budget" xargs -0 -n 2000 dropbox filestatus 2>&1); then
 		why="dropbox filestatus failed or ran out of time"
 		break
