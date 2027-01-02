@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rustyeddy/trader/marketdata"
 	"github.com/rustyeddy/trader/service"
 )
 
@@ -149,6 +150,13 @@ func (h *handler) bars(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		req.After = after
+	}
+
+	// A continuous series names its contracts and gives adjusted prices, which
+	// this API does not carry yet (#931).
+	if _, root := marketdata.FuturesRootOf(req.Instrument); root && (req.Source == "" || req.Source == service.SourceDatabento) {
+		writeError(w, http.StatusBadRequest, "invalid_request", "a continuous futures series is not served here yet; name a contract, such as ESH2024", nil)
+		return
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), h.cfg.Timeout)
